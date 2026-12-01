@@ -91,18 +91,18 @@
         <button type="button" data-view="insights"><svg aria-hidden="true"><use href="#i-list"/></svg><span>记录</span></button>
       </nav>
       <input id="settings-search" type="search" class="settings-search" placeholder="搜索设置" aria-label="搜索设置" hidden>
-      <div class="settings-sidebar-head"><h2 id="settings-page-title">设置</h2><button id="settings-close" type="button" class="secondary-button" aria-label="返回对话"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg><span>返回对话</span></button></div>
-    </aside>
-    <div class="settings-main">
-      <header class="settings-view-header">
-        <div class="band-title-wrap"><span class="band-hero-icon" aria-hidden="true"></span><div class="band-title-col"><span class="band-kicker" aria-hidden="true"></span><h1 id="settings-view-heading">助手</h1></div></div>
+      <div class="settings-topbar-right">
         <div class="settings-header-actions">
           <span id="header-actions-role" class="header-action-group" hidden><span id="role-dirty-state" class="header-dirty-note">设置已同步</span><button id="assistant-reset" type="button" class="secondary-button">取消</button><button id="tts-save" type="submit" form="assistant-form" class="primary-button" disabled>保存</button></span>
           <span id="header-actions-connections" class="header-action-group" hidden><span id="dirty-state" class="header-dirty-note">接入已同步</span><button id="settings-api-cancel" type="button" class="secondary-button">取消</button><button id="save" type="submit" form="config-form" class="primary-button" disabled>保存</button></span>
           <button id="tool-new" type="button" class="secondary-button" hidden>+ 新建 HTTP 工具</button>
           <button id="capability-refresh" type="button" class="text-button" hidden>刷新</button>
         </div>
-      </header>
+        <div class="settings-sidebar-head"><h2 id="settings-page-title">设置</h2><button id="settings-close" type="button" class="secondary-button" aria-label="返回对话"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg><span>返回对话</span></button></div>
+      </div>
+    </aside>
+    <div class="settings-main">
+      <h1 id="settings-view-heading" class="sr-only">助手</h1>
       <div id="settings-notice" class="notice" role="status" aria-live="polite" hidden></div>
       <div class="settings-dialog-body">
       <section id="settings-view" class="page-view" aria-label="助手" hidden><div class="page-content assistant-content">
