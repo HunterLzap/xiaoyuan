@@ -282,7 +282,7 @@ def test_desktop_computer_use_screenshot_vision_and_scaling(tmp_path):
         gui_tool = DesktopGuiActionTool(hub)
         click_res = await gui_tool.run({"action": "click", "x": 640, "y": 360, "coord_space": "image"})
         assert click_res["screen_coords"] == {"x": 1280, "y": 720}
-        assert recorded_gui == [{"action": "click", "x": 1280, "y": 720}]
+        assert recorded_gui == [{"action": "click", "x": 1280, "y": 720, "capture_after": True}]
 
         # Credential reads stay rejected even before RPC.
         read_tool = DesktopReadFileTool(hub)
@@ -1884,3 +1884,138 @@ def test_desktop_model_test_endpoint_and_bailian_vision_models(tmp_path):
         assert data["native_vision"] is True
         assert data["reply"] == "OK"
     assert captured == {"model": "qwen3.8-max-0902", "provider": "bailian", "closed": True}
+
+
+def test_capture_after_updates_state_and_populates_direct_vision(tmp_path, monkeypatch):
+    from backend.app.desktop import DesktopNodeConnection
+    from backend.app.desktop_tools import DesktopOpenTool
+
+    sleeps: list[float] = []
+    monkeypatch.setattr("desktop_node.client.time.sleep", sleeps.append)
+    monkeypatch.setattr(
+        "desktop_node.client.annotate_screenshot_som",
+        lambda raw, elems, **kw: (b"SOMJPEG-" + raw, True),
+    )
+
+    shot_calls: list[dict] = []
+
+    class _AfterAdapter(DesktopAdapter):
+        os_name = "macos"
+
+        def screen_size(self):
+            return {"width": 1440, "height": 900}
+
+        def active_window(self):
+            return {"app": "Feishu", "title": "Feishu"}
+
+        def capture_screenshot(self, max_width=1280, max_height=800, quality=80):
+            shot_calls.append({"max_width": max_width, "max_height": max_height, "quality": quality})
+            return {
+                "image_base64": base64.b64encode(b"RAW-AFTER").decode("ascii"),
+                "mime_type": "image/jpeg",
+                "image_width": 1280,
+                "image_height": 800,
+                "screen_width": 1440,
+                "screen_height": 900,
+                "active_window": {"app": "Feishu", "title": "Chat"},
+                "focused_element": {"role": "AXTextField", "name": "Search", "value": "hi"},
+                "ui_elements": [
+                    {"role": "AXButton", "name": "Send", "x": 500, "y": 600, "width": 80, "height": 32},
+                ],
+            }
+
+        def clipboard_get(self):
+            return {"text": ""}
+
+        def clipboard_set(self, text):
+            return {"ok": True}
+
+        def open_target(self, target, kind="auto"):
+            return {"ok": True, "opened": target}
+
+        def gui_action(self, action, *, x=None, y=None, text=None, keys=None, scroll_y=0, submit=False, wait_seconds=1.5):
+            return {"ok": True, "action": action, "active_window": {"app": "Old", "title": "Old"}}
+
+    adapter = _AfterAdapter()
+    plain_shot = execute_rpc(adapter, "screenshot", {})
+    assert shot_calls[-1] == {"max_width": 1280, "max_height": 800, "quality": 70}
+    assert plain_shot["som_annotated"] is True
+
+    click_res = execute_rpc(adapter, "gui_action", {"action": "click", "x": 10, "y": 20})
+    assert sleeps[-1] == 0.45
+    assert shot_calls[-1] == {"max_width": 1280, "max_height": 800, "quality": 70}
+    assert click_res["after_screenshot"]["som_annotated"] is True
+
+    sleeps.clear()
+    wait_res = execute_rpc(adapter, "gui_action", {"action": "wait", "wait_seconds": 0.2})
+    assert sleeps == []
+    assert "after_screenshot" in wait_res
+
+    sleeps.clear()
+    open_res = execute_rpc(adapter, "open", {"target": "Feishu"})
+    assert sleeps == [1.0]
+    assert open_res["after_screenshot"]["som_annotated"] is True
+
+    sleeps.clear()
+    no_cap = execute_rpc(adapter, "open", {"target": "Feishu", "capture_after": False})
+    assert sleeps == []
+    assert "after_screenshot" not in no_cap
+
+    # End-to-end backend tool ingestion: updates conn state, populates trace["vision_image"], strips base64.
+    hub = DesktopHub(path=tmp_path / "desktop_nodes.json")
+
+    class _DummyWS:
+        async def send_json(self, _data):
+            return None
+
+        async def close(self, code=1000):
+            return None
+
+    conn = DesktopNodeConnection(
+        ws=_DummyWS(), hub=hub, node_id="mac-after", name="Mac",  # type: ignore[arg-type]
+        os_name="macos", screen={"width": 1440, "height": 900},
+    )
+
+    async def _fake_rpc(action, params=None, timeout=15.0):
+        assert params and params.get("capture_after") is True
+        if action == "gui_action":
+            return execute_rpc(adapter, "gui_action", params)
+        if action == "open":
+            return execute_rpc(adapter, "open", params)
+        raise AssertionError(f"unexpected rpc {action}")
+
+    monkeypatch.setattr(conn, "rpc", _fake_rpc)
+    hub.active["mac-after"] = conn
+
+    async def _verify_tools():
+        gui_trace: dict = {"direct_vision": True}
+        gui_out = await DesktopGuiActionTool(hub).run(
+            {"action": "click", "x": 100, "y": 100, "coord_space": "screen"},
+            trace=gui_trace,
+        )
+        assert conn.last_screenshot is not None and conn.last_screenshot["bytes"] == b"RAW-AFTER"
+        assert len(conn.last_ui_elements) == 1 and conn.last_ui_elements[0]["name"] == "Send"
+        assert conn.last_som_screenshot is not None
+        assert gui_trace.get("vision_image") == conn.last_som_screenshot
+        assert base64.b64encode(b"SOMJPEG-RAW-AFTER").decode("ascii") in gui_trace["vision_image"]["data_url"]
+        assert gui_out["active_window"] == {"app": "Feishu", "title": "Chat"}
+        assert gui_out["focused_element"]["name"] == "Search"
+        assert gui_out["ui_elements"][0]["name"] == "Send"
+        serialized_gui = json.dumps(gui_out, ensure_ascii=False)
+        assert "after_screenshot" not in serialized_gui
+        assert "image_base64" not in serialized_gui
+        assert "som_image_base64" not in serialized_gui
+
+        # When direct_vision is False, still ingests & strips base64, without setting trace["vision_image"].
+        plain_trace: dict = {"direct_vision": False}
+        open_out = await DesktopOpenTool(hub).run({"target": "Feishu"}, trace=plain_trace)
+        assert "vision_image" not in plain_trace
+        assert open_out["active_window"] == {"app": "Feishu", "title": "Chat"}
+        assert open_out["ui_elements"][0]["name"] == "Send"
+        assert "after_screenshot" not in json.dumps(open_out, ensure_ascii=False)
+
+        open_vision_trace: dict = {"direct_vision": True}
+        await DesktopOpenTool(hub).run({"target": "Feishu"}, trace=open_vision_trace)
+        assert open_vision_trace.get("vision_image") == conn.last_som_screenshot
+
+    asyncio.run(_verify_tools())

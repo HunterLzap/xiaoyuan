@@ -185,6 +185,27 @@ class _DesktopBaseTool:
     def __init__(self, hub: DesktopHub):
         self.hub = hub
 
+    def _consume_after_screenshot(
+        self, conn, out: dict, trace: dict | None,
+    ) -> dict:
+        after_shot = out.pop("after_screenshot", None)
+        if not isinstance(after_shot, dict):
+            return out
+        ingested = self.hub.ingest_after_screenshot(conn, after_shot)
+        if ingested.get("active_window") or "active_window" not in out:
+            out["active_window"] = ingested.get("active_window") or {}
+        if ingested.get("focused_element") is not None or "focused_element" not in out:
+            out["focused_element"] = ingested.get("focused_element")
+        out["ui_elements"] = ingested.get("ui_elements") or []
+        out["som_annotated"] = ingested["som_annotated"]
+        out["captured_at"] = ingested["captured_at"]
+        out["screenshot_url"] = ingested["screenshot_url"]
+        if isinstance(trace, dict) and trace.get("direct_vision"):
+            frame = self.hub.latest_vision_frame(conn.node_id)
+            if frame is not None:
+                trace["vision_image"] = frame
+        return out
+
 
 class DesktopListNodesTool(_DesktopBaseTool):
     spec = DESKTOP_LIST_NODES_SPEC
@@ -290,16 +311,22 @@ class DesktopOpenTool(_DesktopBaseTool):
         conn = self.hub.resolve_node(arguments.get("node_id"))
         res = await conn.rpc(
             "open",
-            {"target": target, "kind": arguments.get("kind") or "auto"},
+            {"target": target, "kind": arguments.get("kind") or "auto", "capture_after": True},
             timeout=15.0,
         )
-        return {
+        has_after = isinstance(res.get("after_screenshot"), dict)
+        out = {
             "node_id": conn.node_id,
             "node_name": conn.name,
             "os": conn.os_name,
             **res,
-            "next_step_note": "应用/目标已触发启动，请调用 desktop_inspect_screen 确认其窗口已真实前置并定位输入框或按钮，不要只打开应用就停下。",
+            "next_step_note": (
+                "应用/目标已触发启动并已附带操作后画面与控件树，请直接核对前景窗口与元素，无需重复截图。"
+                if has_after else
+                "应用/目标已触发启动，请调用 desktop_inspect_screen 确认其窗口已真实前置并定位输入框或按钮，不要只打开应用就停下。"
+            ),
         }
+        return self._consume_after_screenshot(conn, out, trace)
 
 
 class DesktopGuiActionTool(_DesktopBaseTool):
@@ -328,7 +355,7 @@ class DesktopGuiActionTool(_DesktopBaseTool):
         else:
             coord_space = arguments.get("coord_space") or "image"
             scr_x, scr_y = self.hub.convert_coordinates(conn, x, y, coord_space=coord_space)
-        payload: dict = {"action": action}
+        payload: dict = {"action": action, "capture_after": True}
         if scr_x is not None and scr_y is not None:
             payload["x"] = scr_x
             payload["y"] = scr_y
@@ -343,23 +370,27 @@ class DesktopGuiActionTool(_DesktopBaseTool):
         if arguments.get("submit") is not None:
             payload["submit"] = bool(arguments["submit"])
         res = await conn.rpc("gui_action", payload, timeout=15.0)
+        has_after = isinstance(res.get("after_screenshot"), dict)
         out = {
             "node_id": conn.node_id,
             "node_name": conn.name,
             "os": conn.os_name,
             "screen_coords": {"x": scr_x, "y": scr_y} if scr_x is not None and scr_y is not None else None,
             **res,
-            "verified_on_screen": False,
+            "verified_on_screen": has_after,
             "next_step_note": (
-                "请根据 active_window 和 focused_element 核对当前界面。"
-                if action in {"focus_window", "wait"} else
-                "底层键鼠信号已发送（focused_element 为即时回读结果）；在向用户说‘已找到/已输入/已完成’之前，"
-                "如聚焦元素尚未确认匹配，请再调用 desktop_inspect_screen 截图核实画面确实达到目标。"
+                "已附带操作后画面与最新控件树，请直接核对当前窗口与元素，无需重复截图。"
+                if has_after else (
+                    "请根据 active_window 和 focused_element 核对当前界面。"
+                    if action in {"focus_window", "wait"} else
+                    "底层键鼠信号已发送（focused_element 为即时回读结果）；在向用户说‘已找到/已输入/已完成’之前，"
+                    "如聚焦元素尚未确认匹配，请再调用 desktop_inspect_screen 截图核实画面确实达到目标。"
+                )
             ),
         }
         if matched_element is not None:
             out["matched_element"] = matched_element
-        return out
+        return self._consume_after_screenshot(conn, out, trace)
 
 
 class DesktopRunCommandTool(_DesktopBaseTool):

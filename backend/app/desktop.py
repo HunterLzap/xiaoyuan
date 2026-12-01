@@ -209,6 +209,89 @@ def _extract_vision_screen_coords(
     return out
 
 
+def _ingest_screenshot_payload(conn: DesktopNodeConnection, raw_shot: dict) -> dict:
+    """Normalize a node screenshot payload and refresh cached UI tree & frames on conn."""
+    shot = raw_shot if isinstance(raw_shot, dict) else {}
+    b64 = shot.get("image_base64") or ""
+    mime = str(shot.get("mime_type") or "image/jpeg")
+    som_b64 = shot.get("som_image_base64") or ""
+    som_mime = str(shot.get("som_mime_type") or mime)
+    som_annotated = bool(shot.get("som_annotated") and som_b64)
+    img_w = int(shot.get("image_width") or shot.get("width") or 0)
+    img_h = int(shot.get("image_height") or shot.get("height") or 0)
+    scr_w = int(shot.get("screen_width") or conn.screen.get("width") or img_w or 0)
+    scr_h = int(shot.get("screen_height") or conn.screen.get("height") or img_h or 0)
+    active_window = shot.get("active_window") or {}
+    raw_focused = shot.get("focused_element")
+    focused_element = raw_focused if isinstance(raw_focused, dict) else None
+    raw_ui = shot.get("ui_elements")
+    raw_elements: list = raw_ui if isinstance(raw_ui, list) else []
+    clean_elements: list[dict] = []
+    for elem in raw_elements[:70]:
+        if not isinstance(elem, dict):
+            continue
+        try:
+            cx = int(elem["x"])
+            cy = int(elem["y"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        item = {
+            "index": len(clean_elements),
+            "role": str(elem.get("role") or "")[:32],
+            "name": str(elem.get("name") or "")[:64],
+            "value": str(elem.get("value") or "")[:60],
+            "x": cx,
+            "y": cy,
+            "focused": bool(elem.get("focused")),
+        }
+        if elem.get("width") is not None and elem.get("height") is not None:
+            with suppress(TypeError, ValueError):
+                item["width"] = int(elem["width"])
+                item["height"] = int(elem["height"])
+        clean_elements.append(item)
+    conn.last_ui_elements = clean_elements.copy()
+    captured_at = _utc_now()
+    if b64:
+        with suppress(ValueError, TypeError):
+            raw_bytes = base64.b64decode(b64)
+            conn.last_screenshot = {
+                "bytes": raw_bytes,
+                "mime_type": mime,
+                "image_width": img_w,
+                "image_height": img_h,
+                "screen_width": scr_w,
+                "screen_height": scr_h,
+                "active_window": active_window,
+                "captured_at": captured_at,
+            }
+    vision_b64 = som_b64 or b64
+    vision_mime = som_mime if som_b64 else mime
+    if vision_b64:
+        conn.last_som_screenshot = {
+            "data_url": f"data:{vision_mime};base64,{vision_b64}",
+            "width": img_w,
+            "height": img_h,
+            "screen_width": scr_w,
+            "screen_height": scr_h,
+            "som_annotated": som_annotated,
+            "captured_at": captured_at,
+        }
+    else:
+        conn.last_som_screenshot = None
+    return {
+        "active_window": active_window,
+        "focused_element": focused_element,
+        "screen": {"width": scr_w, "height": scr_h},
+        "image": {"width": img_w, "height": img_h, "mime_type": mime},
+        "captured_at": captured_at,
+        "som_annotated": som_annotated,
+        "screenshot_url": f"/api/desktop/nodes/{conn.node_id}/screenshot",
+        "ui_elements": clean_elements,
+        "_vision_b64": vision_b64,
+        "_vision_mime": vision_mime,
+    }
+
+
 class DesktopHub:
     """Manages cross-platform Windows/macOS Desktop Nodes connected over WebSocket."""
 
@@ -436,6 +519,13 @@ class DesktopHub:
             await self._vision_client.aclose()
         self._vision_client = None
 
+    def ingest_after_screenshot(self, conn: DesktopNodeConnection, raw_shot: dict) -> dict:
+        """Ingest a post-action screenshot payload and return metadata without raw base64."""
+        ingested = _ingest_screenshot_payload(conn, raw_shot)
+        ingested.pop("_vision_b64", None)
+        ingested.pop("_vision_mime", None)
+        return ingested
+
     async def inspect_screen(
         self,
         node_id: str | None = None,
@@ -446,86 +536,23 @@ class DesktopHub:
         conn = self.resolve_node(node_id)
         shot = await conn.rpc(
             "screenshot",
-            {"max_width": 1280, "max_height": 800, "quality": 80, "som": include_som},
+            {"max_width": 1280, "max_height": 800, "quality": 70, "som": include_som},
             timeout=25.0,
         )
-        b64 = shot.get("image_base64") or ""
-        mime = str(shot.get("mime_type") or "image/jpeg")
-        som_b64 = shot.get("som_image_base64") or ""
-        som_mime = str(shot.get("som_mime_type") or mime)
-        som_annotated = bool(shot.get("som_annotated") and som_b64)
-        img_w = int(shot.get("image_width") or shot.get("width") or 0)
-        img_h = int(shot.get("image_height") or shot.get("height") or 0)
-        scr_w = int(shot.get("screen_width") or conn.screen.get("width") or img_w or 0)
-        scr_h = int(shot.get("screen_height") or conn.screen.get("height") or img_h or 0)
-        active_window = shot.get("active_window") or {}
-        raw_focused = shot.get("focused_element")
-        focused_element = raw_focused if isinstance(raw_focused, dict) else None
-        raw_ui = shot.get("ui_elements")
-        raw_elements: list = raw_ui if isinstance(raw_ui, list) else []
-        clean_elements: list[dict] = []
-        for elem in raw_elements[:70]:
-            if not isinstance(elem, dict):
-                continue
-            try:
-                cx = int(elem["x"])
-                cy = int(elem["y"])
-            except (KeyError, TypeError, ValueError):
-                continue
-            item = {
-                "index": len(clean_elements),
-                "role": str(elem.get("role") or "")[:32],
-                "name": str(elem.get("name") or "")[:64],
-                "value": str(elem.get("value") or "")[:60],
-                "x": cx,
-                "y": cy,
-                "focused": bool(elem.get("focused")),
-            }
-            if elem.get("width") is not None and elem.get("height") is not None:
-                with suppress(TypeError, ValueError):
-                    item["width"] = int(elem["width"])
-                    item["height"] = int(elem["height"])
-            clean_elements.append(item)
-        conn.last_ui_elements = clean_elements.copy()
-        captured_at = _utc_now()
-        if b64:
-            with suppress(ValueError, TypeError):
-                raw_bytes = base64.b64decode(b64)
-                conn.last_screenshot = {
-                    "bytes": raw_bytes,
-                    "mime_type": mime,
-                    "image_width": img_w,
-                    "image_height": img_h,
-                    "screen_width": scr_w,
-                    "screen_height": scr_h,
-                    "active_window": active_window,
-                    "captured_at": captured_at,
-                }
-        vision_b64 = som_b64 or b64
-        vision_mime = som_mime if som_b64 else mime
-        if vision_b64:
-            conn.last_som_screenshot = {
-                "data_url": f"data:{vision_mime};base64,{vision_b64}",
-                "width": img_w,
-                "height": img_h,
-                "screen_width": scr_w,
-                "screen_height": scr_h,
-                "som_annotated": som_annotated,
-                "captured_at": captured_at,
-            }
-        else:
-            conn.last_som_screenshot = None
+        ingested = _ingest_screenshot_payload(conn, shot)
+        vision_b64 = ingested.pop("_vision_b64", "")
+        vision_mime = ingested.pop("_vision_mime", "image/jpeg")
+        clean_elements = ingested.pop("ui_elements", [])
+        img_w = ingested["image"]["width"]
+        img_h = ingested["image"]["height"]
+        scr_w = ingested["screen"]["width"]
+        scr_h = ingested["screen"]["height"]
+        som_annotated = ingested["som_annotated"]
         out: dict = {
             "node_id": conn.node_id,
             "node_name": conn.name,
             "os": conn.os_name,
-            "active_window": active_window,
-            "focused_element": focused_element,
-            "screen": {"width": scr_w, "height": scr_h},
-            "image": {"width": img_w, "height": img_h, "mime_type": mime},
-            "captured_at": captured_at,
-            "som_annotated": som_annotated,
-            "screenshot_url": f"/api/desktop/nodes/{conn.node_id}/screenshot",
+            **ingested,
         }
         if clean_elements:
             out["ui_elements"] = clean_elements

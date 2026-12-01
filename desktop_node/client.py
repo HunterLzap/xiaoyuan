@@ -36,6 +36,60 @@ def default_node_id(os_name: str, host: str) -> str:
     return f"{os_name}-{slug}"[:64]
 
 
+def _capture_som_screenshot(adapter: DesktopAdapter, params: dict | None = None) -> dict:
+    opts = params or {}
+    shot = adapter.capture_screenshot(
+        max_width=int(opts.get("max_width") or 1280),
+        max_height=int(opts.get("max_height") or 800),
+        quality=int(opts.get("quality") or 70),
+    )
+    if opts.get("som", True) and shot.get("image_base64") and shot.get("ui_elements"):
+        try:
+            raw_bytes = base64.b64decode(shot["image_base64"])
+            som_bytes, annotated = annotate_screenshot_som(
+                raw_bytes,
+                shot["ui_elements"],
+                image_width=int(shot.get("image_width") or shot.get("width") or 0),
+                image_height=int(shot.get("image_height") or shot.get("height") or 0),
+                screen_width=int(shot.get("screen_width") or 0),
+                screen_height=int(shot.get("screen_height") or 0),
+            )
+            if annotated:
+                shot["som_image_base64"] = base64.b64encode(som_bytes).decode("ascii")
+                shot["som_mime_type"] = "image/jpeg"
+                shot["som_annotated"] = True
+        except Exception as err:
+            logger.debug("som_annotate_skipped err=%s", type(err).__name__)
+    return shot
+
+
+def _attach_after_screenshot(
+    adapter: DesktopAdapter, result: dict, params: dict, settle_seconds: float,
+) -> dict:
+    if not params.get("capture_after", True):
+        return result
+    if settle_seconds > 0:
+        time.sleep(settle_seconds)
+    try:
+        shot = _capture_som_screenshot(
+            adapter,
+            {
+                "max_width": int(params.get("max_width") or 1280),
+                "max_height": int(params.get("max_height") or 800),
+                "quality": int(params.get("quality") or 70),
+                "som": params.get("som", True),
+            },
+        )
+    except Exception as err:
+        logger.debug("capture_after_skipped err=%s", type(err).__name__)
+        return result
+    if isinstance(shot, dict) and shot:
+        out = dict(result)
+        out["after_screenshot"] = shot
+        return out
+    return result
+
+
 def execute_rpc(
     adapter: DesktopAdapter,
     action: str,
@@ -45,29 +99,7 @@ def execute_rpc(
     allow_gui: bool = True,
 ) -> dict:
     if action == "screenshot":
-        shot = adapter.capture_screenshot(
-            max_width=int(params.get("max_width") or 1280),
-            max_height=int(params.get("max_height") or 800),
-            quality=int(params.get("quality") or 80),
-        )
-        if params.get("som", True) and shot.get("image_base64") and shot.get("ui_elements"):
-            try:
-                raw_bytes = base64.b64decode(shot["image_base64"])
-                som_bytes, annotated = annotate_screenshot_som(
-                    raw_bytes,
-                    shot["ui_elements"],
-                    image_width=int(shot.get("image_width") or shot.get("width") or 0),
-                    image_height=int(shot.get("image_height") or shot.get("height") or 0),
-                    screen_width=int(shot.get("screen_width") or 0),
-                    screen_height=int(shot.get("screen_height") or 0),
-                )
-                if annotated:
-                    shot["som_image_base64"] = base64.b64encode(som_bytes).decode("ascii")
-                    shot["som_mime_type"] = "image/jpeg"
-                    shot["som_annotated"] = True
-            except Exception as err:
-                logger.debug("som_annotate_skipped err=%s", type(err).__name__)
-        return shot
+        return _capture_som_screenshot(adapter, params)
     if action == "clipboard_get":
         return adapter.clipboard_get()
     if action == "clipboard_set":
@@ -81,12 +113,13 @@ def execute_rpc(
             limit=int(params.get("limit") or 6000),
         )
     if action == "open":
-        return adapter.open_target(str(params.get("target") or ""), kind=str(params.get("kind") or "auto"))
+        res = adapter.open_target(str(params.get("target") or ""), kind=str(params.get("kind") or "auto"))
+        return _attach_after_screenshot(adapter, res, params, 1.0)
     if action == "gui_action":
         if not allow_gui:
             raise DesktopRpcError("gui_disabled", "该桌面节点已启动 --no-gui，禁止鼠标与键盘自动化。")
         gui_action = str(params.get("action") or "")
-        return adapter.gui_action(
+        res = adapter.gui_action(
             gui_action,
             x=params.get("x"),
             y=params.get("y"),
@@ -96,6 +129,8 @@ def execute_rpc(
             submit=bool(params.get("submit")),
             **({"wait_seconds": params.get("wait_seconds", 1.5)} if gui_action == "wait" else {}),
         )
+        settle = 0.0 if gui_action == "wait" else 0.45
+        return _attach_after_screenshot(adapter, res, params, settle)
     if action == "run_command":
         if not allow_shell:
             raise DesktopRpcError("shell_disabled", "该桌面节点已启动 --no-shell，禁止执行终端命令。")
