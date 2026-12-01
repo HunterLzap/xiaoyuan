@@ -1422,13 +1422,64 @@ function syncRealtimeVoices() {
   const selected = picker.selectedOptions[0];
   el("rt-sample-button").disabled = !selected?.dataset.sample && !selected?.dataset.qwenClone && !(selected?.dataset.unlisted && field.value);
   el("rt-delete-clone").hidden = !selected?.dataset.qwenClone;
+  renderVoiceGrid();
 }
 el("rt-voice-picker").addEventListener("input", () => {
   stopRealtimeSample(); el("rt_voice").value = el("rt-voice-picker").value;
   const selected = el("rt-voice-picker").selectedOptions[0];
   el("rt-delete-clone").hidden = !selected?.dataset.qwenClone;
-  dirty();
+  dirty(); renderVoiceGrid();
 });
+let voiceGridExpanded = false;
+function voiceCardLabel(opt) { return (opt.textContent || opt.value || "").replace(/（默认）|（复刻）|（百炼复刻）$/g, "").trim() || opt.value; }
+function selectVoiceOption(value, sample) {
+  const picker = el("rt-voice-picker"); if (!picker) return;
+  picker.value = value;
+  picker.dispatchEvent(new Event("input", { bubbles: true }));
+  picker.dispatchEvent(new Event("change", { bubbles: true }));
+  if (typeof dirty === "function") dirty();
+  renderVoiceGrid();
+  if (sample) { const sb = el("rt-sample-button"); if (sb) sb.click(); }
+}
+function renderVoiceGrid() {
+  const grid = el("voice-grid"), picker = el("rt-voice-picker");
+  if (!grid || !picker) return;
+  const opts = Array.from(picker.options);
+  const current = picker.value;
+  const currentOpt = opts.find(o => o.value === current) || null;
+  const cloned = opts.filter(o => o.dataset.qwenClone && o.value !== current);
+  const presets = opts.filter(o => !o.dataset.qwenClone && !o.dataset.unlisted && o.value !== current);
+  const shown = [];
+  const push = o => { if (o && !shown.includes(o)) shown.push(o); };
+  push(currentOpt);
+  cloned.forEach(push);
+  const desired = 4;
+  const presetLimit = voiceGridExpanded ? presets.length : Math.max(0, desired - shown.length);
+  presets.slice(0, presetLimit).forEach(push);
+  grid.replaceChildren();
+  for (const o of shown) {
+    const card = node("div", "voice-card" + (o.value === current ? " selected" : ""));
+    card.setAttribute("role", "button"); card.tabIndex = 0;
+    const name = node("span", "voice-card-name", voiceCardLabel(o));
+    const side = node("span", "voice-card-side");
+    if (o.value === current) side.append(node("span", "soft-badge green", "已选用"));
+    const sampleBtn = node("button", "voice-card-sample", "试听"); sampleBtn.type = "button";
+    sampleBtn.addEventListener("click", e => { e.stopPropagation(); selectVoiceOption(o.value, true); });
+    side.append(sampleBtn);
+    card.append(name, side);
+    card.addEventListener("click", () => selectVoiceOption(o.value, false));
+    card.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); selectVoiceOption(o.value, false); } });
+    grid.append(card);
+  }
+  const hasMore = !voiceGridExpanded && (presets.length > presetLimit);
+  if (voiceGridExpanded || hasMore) {
+    const more = node("button", "voice-more", voiceGridExpanded ? "收起音色" : "展开全部 " + opts.length + " 个音色");
+    more.type = "button"; more.addEventListener("click", () => { voiceGridExpanded = !voiceGridExpanded; renderVoiceGrid(); });
+    grid.append(more);
+  }
+}
+if (el("role-clone-button")) el("role-clone-button").addEventListener("click", () => { const b = el("rt-clone-button"); if (b) b.click(); });
+renderVoiceGrid();
 for (const id of ["rt_model","rt_provider"]) el(id).addEventListener("input",stopRealtimeSample);
 el("rt-sample-button").addEventListener("click", async () => {
   const audio = el("rt-sample"), button = el("rt-sample-button");
@@ -2074,7 +2125,7 @@ function desktopToolCard(tool) {
   const active = isSkillActive(tool);
   const card = node("div", "capability-item"), header = node("div", "capability-item-header");
   const titleWrap = node("div", "capability-item-title");
-  titleWrap.append(node("h3", "", "个人电脑操控（Windows / Mac）"));
+  titleWrap.append(node("h3", "", "个人电脑操控"));
   header.append(titleWrap);
   const { label: toggleLabel } = makeSkillSwitch(active, (toggle, previous) => {
     const enabled = toggle.checked; toggle.checked = previous;
@@ -2119,22 +2170,48 @@ function capabilityItems() {
   }
   return items;
 }
+function capabilityCardIcon(item) {
+  const k = item.key;
+  if (k === "desktop_control") return { href: "#i-laptop", tone: "blue" };
+  if (k === "web_search") return { href: "#i-search", tone: "blue" };
+  if (k === "search_m5stack") return { href: "#i-book", tone: "green" };
+  return { href: "#i-wrench", tone: "neutral" };
+}
+function capabilityStatusBadge(item) {
+  const b = node("span", "soft-badge status-soft-badge" + (item.enabled ? " green" : ""), !item.available ? "不可用" : item.enabled ? "已就绪" : "已停用");
+  return b;
+}
+function buildCapabilityCard(item) {
+  let card;
+  if (item.type === "weather") card = item.available ? weatherToolCard(item.tool) : weatherUnavailableCard("天气工具当前不可用。");
+  else if (item.type === "desktop") card = desktopToolCard(item.tool);
+  else if (item.key === "web_search") card = webSearchToolCard(item.tool);
+  else card = toolDetailCard(item.tool);
+  if (!card) return null;
+  card.classList.add("cap-card");
+  const titleWrap = card.querySelector(".capability-item-title");
+  if (titleWrap && !titleWrap.querySelector(".ic-badge")) {
+    const ic = capabilityCardIcon(item);
+    const badge = node("span", "ic-badge " + ic.tone);
+    badge.innerHTML = '<svg><use href="' + ic.href + '"/></svg>';
+    titleWrap.insertBefore(badge, titleWrap.firstChild);
+  }
+  card.querySelectorAll(".skill-switch").forEach(function (lbl) {
+    Array.from(lbl.children).forEach(function (k) { if (k.tagName === "SPAN" && !k.classList.contains("skill-switch-track")) k.remove(); });
+  });
+  const head = card.querySelector(".capability-item-header");
+  if (head && !head.querySelector(".status-soft-badge")) {
+    head.insertBefore(capabilityStatusBadge(item), head.lastElementChild);
+  }
+  return card;
+}
 function renderCapabilityTools() {
-  const list = el("capability-tools"); list.replaceChildren();
+  const grid = el("capability-tools"); if (!grid) return;
+  grid.replaceChildren(); grid.classList.add("cap-grid");
   const items = capabilityItems();
-  if (!capabilityState.selectedCapability || !items.some(item => item.key === capabilityState.selectedCapability)) {
-    capabilityState.selectedCapability = items.length ? items[0].key : null;
-  }
-  for (const item of items) {
-    const row = node("button","cap-list-item"); row.type = "button"; row.dataset.key = item.key;
-    if (item.key === capabilityState.selectedCapability) row.classList.add("active");
-    const state = node("span","cap-list-state", !item.available ? "不可用" : item.enabled ? "已开启" : "已停用");
-    state.dataset.state = !item.available ? "unavailable" : item.enabled ? "on" : "off";
-    row.append(node("span","cap-list-title", item.title), state);
-    row.addEventListener("click", () => { capabilityState.selectedCapability = item.key; renderCapabilityTools(); });
-    list.append(row);
-  }
-  renderCapabilityDetail(items.find(item => item.key === capabilityState.selectedCapability));
+  if (!items.length) grid.append(node("p", "small-note", "暂无技能。"));
+  for (const item of items) { const card = buildCapabilityCard(item); if (card) grid.append(card); }
+  const detail = el("capability-detail"); if (detail) { detail.hidden = true; detail.replaceChildren(); }
 }
 function renderCapabilityDetail(item) {
   const detail = el("capability-detail"); detail.replaceChildren();
@@ -2246,7 +2323,7 @@ function webSearchToolCard(tool) {
   header.append(toggleLabel);
 
   const testBar = node("div", "search-test-bar");
-  const testBtn = node("button", "secondary-button", "测试");
+  const testBtn = node("button", "btn-sticker yellow sm", "测试");
   testBtn.type = "button";
   testBtn.disabled = !tool.enabled;
   testBtn.dataset.requiresEnabled = String(tool.enabled);
@@ -2267,7 +2344,7 @@ function toolDetailCard(tool) {
   const header = node("div","capability-item-header");
   const titleWrap = node("div","capability-item-title");
   titleWrap.append(node("h3","", CAPABILITY_LABELS[tool.name] || tool.name));
-  const subtitle = tool.kind === "http" ? (tool.description || "") : ({ search_m5stack: "本地官方文档检索索引" }[tool.name] || "");
+  const subtitle = tool.kind === "http" ? (tool.description || "") : "";
   if (subtitle) titleWrap.append(node("p","small-note",subtitle));
   header.append(titleWrap);
   const { label: toggleLabel } = makeSkillSwitch(active, (toggle, previous) => {
@@ -2313,15 +2390,17 @@ function renderKbLibraries() {
   }
   for (const lib of capabilityState.libraries) {
     const row = node("div","kb-lib-item" + (lib.id === capabilityState.activeLibraryId ? " active" : ""));
+    const top = node("div","kb-lib-top");
     const name = node("button","kb-lib-name","" + lib.name); name.type = "button"; name.title = "切换到此知识库";
     name.addEventListener("click", () => { capabilityState.activeLibraryId = lib.id; renderKbLibraries(); reloadKnowledgeDocuments().catch(error => capabilityNotice(error.message,true)); });
-    row.append(name);
-    row.append(node("span","kb-lib-count", `${lib.document_count != null ? lib.document_count : "?"} 份`));
+    top.append(name);
+    row.append(top);
+    const meta = node("div","kb-lib-meta");
+    meta.append(node("span","kb-lib-count", (lib.document_count != null ? lib.document_count : "?") + " 份"));
     if (capabilityState.selectionSupported) {
-      const useWrap = node("label", "kb-lib-use"), cb = node("input");
+      const switchLabel = node("label","switch"), cb = node("input"), track = node("span","switch-track");
       cb.type = "checkbox"; cb.checked = capabilityState.selectedKbs.includes(lib.id);
-      cb.setAttribute("aria-label", `允许 Agent 检索知识库 ${lib.name}`);
-      const badge = node("span", "", cb.checked ? "已挂载" : "未挂载");
+      cb.setAttribute("aria-label", "允许 Agent 检索知识库 " + lib.name);
       cb.addEventListener("click", event => event.stopPropagation());
       cb.addEventListener("change", () => {
         const nextChecked = cb.checked; cb.checked = !nextChecked;
@@ -2331,25 +2410,22 @@ function renderKbLibraries() {
             : capabilityState.selectedKbs.filter(id => id !== lib.id);
           await syncAssistantSelection(capabilityState.selectedTools, nextKbs);
           renderKbLibraries();
-          capabilityNotice(nextChecked ? `已将「${lib.name}」挂载给 Agent 检索。` : `已取消挂载「${lib.name}」。`);
+          capabilityNotice(nextChecked ? "已将「" + lib.name + "」挂载给 Agent 检索。" : "已取消挂载「" + lib.name + "」。");
         });
       });
-      useWrap.append(cb, badge);
-      row.append(useWrap);
+      switchLabel.append(cb, track);
+      meta.append(switchLabel);
     }
     if (!lib.is_default) {
       const acts = node("span","kb-lib-actions");
       const rename = capabilityButton("改名", () => openKbLibraryDialog(lib));
       const del = capabilityButton("删除", () => {
-        if (!confirm(`删除知识库「${lib.name}」？空库才能删，默认库不能删。`)) return;
+        if (!confirm("删除知识库「" + lib.name + "」？空库才能删，默认库不能删。")) return;
         capabilityAction(async () => {
           if (capabilityState.selectionSupported && capabilityState.selectedKbs.includes(lib.id)) {
-            await syncAssistantSelection(
-              capabilityState.selectedTools,
-              capabilityState.selectedKbs.filter(id => id !== lib.id),
-            );
+            await syncAssistantSelection(capabilityState.selectedTools, capabilityState.selectedKbs.filter(id => id !== lib.id));
           }
-          await request(`/api/knowledge/libraries/${encodeURIComponent(lib.id)}`,"DELETE");
+          await request("/api/knowledge/libraries/" + encodeURIComponent(lib.id),"DELETE");
           if (capabilityState.activeLibraryId === lib.id) capabilityState.activeLibraryId = null;
           await loadKbLibraries();
           await reloadKnowledgeDocuments().catch(() => {});
@@ -2357,8 +2433,9 @@ function renderKbLibraries() {
           capabilityNotice("知识库已删除。");
         });
       });
-      acts.append(rename, del); row.append(acts);
+      acts.append(rename, del); meta.append(acts);
     }
+    row.append(meta);
     box.append(row);
   }
 }
@@ -2952,28 +3029,22 @@ function renderKnowledgeDocuments() {
   const area = el("kb-documents"); area.replaceChildren();
   el("kb-total").textContent = capabilityState.total ? `共 ${capabilityState.total} 份` : "";
   if (!capabilityState.documents.length) {
-    area.append(node("p","kb-empty","还没有资料，先在上面的「上传资料」里传一份。"));
+    area.append(node("p","kb-empty","还没有资料，点右上角「上传文档」添加一份。"));
     el("kb-more").hidden = true; return;
   }
-  const table = node("table","kb-doc-table"), thead = node("thead"), hr = node("tr"), tbody = node("tbody");
-  for (const label of ["名称","分组","状态","片段","大小","更新时间","操作"]) hr.append(node("th","",label));
-  thead.append(hr);
   for (const doc of capabilityState.documents) {
-    const tr = node("tr");
-    const nameTd = node("td","kb-doc-name"), wrap = node("div","kb-doc-namewrap");
-    const titleSpan = node("span","kb-doc-title",doc.title || doc.filename || "未命名");
-    titleSpan.title = doc.title || doc.filename || "";
-    wrap.append(titleSpan);
-    if (doc.filename && doc.filename !== doc.title) wrap.append(node("span","kb-doc-file",doc.filename));
-    nameTd.append(wrap); tr.append(nameTd);
-    tr.append(node("td","",doc.group_name || "未分组"));
-    const stMeta = kbStatusMeta(doc.status), stTd = node("td"), tag = node("span","kb-status",stMeta.label);
-    tag.dataset.state = stMeta.state; stTd.append(tag); tr.append(stTd);
-    tr.append(node("td","kb-num",doc.chunks != null ? `${doc.chunks} 段` : "—"));
-    tr.append(node("td","kb-num",kbSizeText(doc.size)));
-    tr.append(node("td","kb-time",doc.updated_at ? insightTime(doc.updated_at) : "—"));
-    const actTd = node("td","kb-doc-actions");
-    actTd.append(capabilityButton("查看内容", () => openKbContent(doc)));
+    const row = node("div","doc-row");
+    const left = node("div","doc-left");
+    const badge = node("span","ic-badge green"); badge.innerHTML = '<svg><use href="#i-book"/></svg>';
+    const info = node("div","doc-info");
+    const title = node("div","doc-name", doc.title || doc.filename || "未命名");
+    title.title = doc.title || doc.filename || "";
+    const stMeta = kbStatusMeta(doc.status);
+    const metaText = [doc.group_name || "未分组", stMeta.label, doc.chunks != null ? doc.chunks + " 段" : "片段数未知", doc.updated_at ? insightTime(doc.updated_at) : ""].filter(Boolean).join(" · ");
+    info.append(title, node("div","doc-meta", metaText));
+    left.append(badge, info);
+    const right = node("div","doc-row-actions");
+    right.append(capabilityButton("查看内容", () => openKbContent(doc)));
     const more = node("details","kb-row-more"), moreSummary = node("summary","","更多");
     const menu = node("div","kb-row-menu");
     menu.append(capabilityButton("改名 / 分组", () => {
@@ -2984,11 +3055,11 @@ function renderKnowledgeDocuments() {
       if (!confirm(`删除资料「${doc.title}」及其索引？此操作无法撤销。`)) return;
       capabilityAction(async () => {await request(`/api/knowledge/personal/${encodeURIComponent(doc.id)}`,"DELETE"); el("kb-results").replaceChildren(); ++capabilityState.queryId; await reloadKnowledgeDocuments(); capabilityNotice("资料及其索引已删除。");});
     }));
-    more.append(moreSummary,menu);
-    actTd.append(more);
-    tr.append(actTd); tbody.append(tr);
+    more.append(moreSummary, menu);
+    right.append(more);
+    row.append(left, right);
+    area.append(row);
   }
-  table.append(thead,tbody); area.append(table);
   el("kb-more").hidden = capabilityState.offset >= capabilityState.total;
 }
 let kbContentDoc = null, kbChunksDocId = null, kbChunksStatus = "idle";
@@ -3089,7 +3160,13 @@ async function uploadKnowledgeFile(file, documentId = "") {
 }
 el("kb-upload-form").addEventListener("submit",event => {
   event.preventDefault(); const file = el("kb-file").files[0];
-  capabilityAction(async () => {await uploadKnowledgeFile(file); el("kb-upload-form").reset();});
+  capabilityAction(async () => {await uploadKnowledgeFile(file); el("kb-upload-form").reset(); el("kb-upload-form").hidden = true;});
+});
+if (el("kb-upload-button")) el("kb-upload-button").addEventListener("click", () => { const f = el("kb-file"); if (f) f.click(); });
+el("kb-file").addEventListener("change", () => {
+  const f = el("kb-file").files[0];
+  el("kb-upload-form").hidden = !f;
+  if (f) el("kb-file-types").textContent = f.name;
 });
 el("kb-replacement").addEventListener("change", () => {
   const file = el("kb-replacement").files[0], id = el("kb-replacement").dataset.documentId; if (!file || !id) return;
@@ -3305,7 +3382,10 @@ function renderSessionTraceDetail(data) {
 
   const split = node("div", "trace-split");
   const treePane = node("aside", "trace-tree-pane");
-  treePane.append(node("div", "trace-tree-heading", "Agent 执行轨迹"));
+  const totalSteps = (data.turns || []).reduce((n, t) => n + ((t.tool_calls || []).length), 0);
+  const treeHeading = node("div", "trace-tree-heading");
+  treeHeading.append(node("span", "", "Agent 执行轨迹"), node("span", "sticker-badge", "共 " + totalSteps + " 步"));
+  treePane.append(treeHeading);
   const inspectorPane = node("section", "trace-inspector-pane");
   split.append(treePane, inspectorPane);
   area.append(split);
@@ -3885,15 +3965,17 @@ function renderDesktopNodes(data) {
     const card = node("div", `desktop-node-card${item.online ? " online" : ""}`);
     const head = node("div", "desktop-node-head");
     const titleWrap = node("div", "desktop-node-title");
-    titleWrap.append(node("strong", "", item.name || item.node_id));
-    titleWrap.append(node("span", "desktop-os-badge", item.os === "macos" ? "macOS" : item.os === "windows" ? "Windows" : item.os));
+    const osLabel = item.os === "macos" ? "macOS" : item.os === "windows" ? "Windows" : (item.os || "");
+    const nodeBadge = node("span", "ic-badge " + (item.os === "windows" ? "neutral" : "blue"));
+    nodeBadge.innerHTML = '<svg><use href="#' + (item.os === "windows" ? "i-cpu" : "i-laptop") + '"/></svg>';
+    titleWrap.append(nodeBadge, node("strong", "", item.name || item.node_id));
+    if (osLabel) titleWrap.append(node("span", "desktop-os-badge", osLabel));
     if (item.is_default) titleWrap.append(node("span", "desktop-default-badge", "默认"));
     head.append(titleWrap);
     head.append(node("span", `desktop-status-dot ${item.online ? "online" : "offline"}`, item.online ? "在线" : "离线"));
     card.append(head);
-    const screenInfo = item.screen?.width ? `${item.screen.width}×${item.screen.height}` : "未知分辨率";
-    const meta = [item.hostname || item.node_id, screenInfo, ...(item.capabilities || [])].filter(Boolean).join(" · ");
-    card.append(node("p", "small-note", meta));
+    const screenInfo = item.screen?.width ? `${item.screen.width} × ${item.screen.height}` : "分辨率未知";
+    card.append(node("p", "doc-meta", screenInfo));
     const acts = node("div", "capability-item-actions");
     if (item.online) {
       const snapBtn = node("button", "secondary-button", "查看当前屏幕"); snapBtn.type = "button"; snapBtn.disabled = desktopBusy;
@@ -4158,4 +4240,33 @@ window.addEventListener("popstate", () => navigate(routeView(),false));
     await loadRuntimeStatus();
   } catch (error) { notice(error.message, "error"); }
   refreshControls();
+})();
+
+/* ---- v2：为所有 range 维护 --pct 进度变量（初始化 / 输入 / 程序赋值后） ---- */
+(function () {
+  function syncPct(inp) {
+    const min = parseFloat(inp.min || "0");
+    const max = parseFloat(inp.max || "100");
+    const val = parseFloat(inp.value || "0");
+    let ratio = max > min ? (val - min) / (max - min) : 0;
+    ratio = Math.max(0, Math.min(1, ratio));
+    inp.style.setProperty("--pct", (ratio * 100) + "%");
+    var pid = inp.getAttribute && inp.getAttribute("data-pill");
+    if (pid) { var pe = document.getElementById(pid); if (pe) pe.textContent = inp.value + (inp.getAttribute("data-suffix") || ""); }
+  }
+  document.querySelectorAll('input[type="range"]').forEach(function (inp) {
+    try {
+      const desc = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value");
+      if (desc && desc.get && desc.set) {
+        Object.defineProperty(inp, "value", {
+          configurable: true,
+          get: function () { return desc.get.call(this); },
+          set: function (v) { desc.set.call(this, v); syncPct(this); },
+        });
+      }
+    } catch (e) { /* ignore */ }
+    inp.addEventListener("input", function () { syncPct(inp); });
+    inp.addEventListener("change", function () { syncPct(inp); });
+    syncPct(inp);
+  });
 })();
