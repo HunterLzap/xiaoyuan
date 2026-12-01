@@ -1230,6 +1230,66 @@ class RealtimeAcknowledgements(unittest.IsolatedAsyncioTestCase):
         ]
         self.assertEqual(sent_outputs, ["c1", "c2"])
 
+    async def test_realtime_desktop_planner_acquires_and_releases_shared_provider(self):
+        from backend.app.llm import Completion
+
+        cfg = Settings(
+            _env_file=None,
+            voice_mode="realtime",
+            rt_provider="bailian",
+            rt_model="qwen-audio-3.1-realtime-flash",
+            rt_api_key="fixture-secret-key",
+            desktop_planner_model="qwen3.5-plus",
+            usage_log_path=None,
+            history_db_path=None,
+            assistant_db_path=None,
+        )
+        service = ChatService(cfg, None)
+        sid = service.new_session()
+        turn = RealtimeTurn(service, sid, "web_voice", AsyncMock(), False, config=cfg)
+        turn.continue_in_session = AsyncMock(return_value=False)
+        turn.finish_notice_as_text = AsyncMock()
+
+        entered = asyncio.Event()
+        proceed = asyncio.Event()
+
+        class _CachedPlanner:
+            def __init__(self, _cfg):
+                self.closed = False
+
+            async def complete_stream(self, messages, tools=None):
+                entered.set()
+                await proceed.wait()
+                yield "已处理"
+                yield Completion("已处理", None, "stop")
+
+            async def close(self):
+                self.closed = True
+
+        created = []
+
+        def make_planner(planner_cfg):
+            p = _CachedPlanner(planner_cfg)
+            created.append(p)
+            return p
+
+        with patch("backend.app.service.OpenAICompatibleProvider", side_effect=make_planner):
+            task = asyncio.create_task(turn._run_desktop_planner_turn("打开电脑", turn.turn_id))
+            await asyncio.wait_for(entered.wait(), timeout=2.0)
+            planner = created[0]
+            self.assertEqual(service.provider_users.get(id(planner)), 1)
+
+            # Mid-turn apply_settings retires the planner into retired_providers without closing it prematurely
+            service.apply_settings(cfg, None)
+            self.assertFalse(planner.closed)
+            self.assertIn(id(planner), service.retired_providers)
+
+            proceed.set()
+            await asyncio.wait_for(task, timeout=2.0)
+            self.assertTrue(planner.closed)
+            self.assertNotIn(id(planner), service.provider_users)
+            self.assertNotIn(id(planner), service.retired_providers)
+
 
 if __name__ == "__main__":
     unittest.main()

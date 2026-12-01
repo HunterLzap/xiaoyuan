@@ -1012,6 +1012,12 @@ class RealtimeTurn:
             if callable(getattr(self.service, "get_desktop_planner", None)):
                 planner_pair: Any = self.service.get_desktop_planner(planner_cfg)
                 turn_planner, should_close_planner = planner_pair
+                if (
+                    not should_close_planner
+                    and turn_planner is not None
+                    and callable(getattr(self.service, "acquire_provider", None))
+                ):
+                    self.service.acquire_provider(turn_planner)
             else:
                 planner_factory = getattr(self.service, "planner_factory", None)
                 turn_planner = (planner_factory or OpenAICompatibleProvider)(planner_cfg)
