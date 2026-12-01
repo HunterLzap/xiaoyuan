@@ -26,3 +26,9 @@ build*/
 /tmp_*.py
 /$null
 /firmware/xiaozhi-esp32/tmp*idf_*
+
+# Android build artifacts & local SDK/gradle caches
+android/**/build/
+android/.gradle/
+android/.kotlin/
+android/local.properties
