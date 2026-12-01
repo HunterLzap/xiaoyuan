@@ -80,43 +80,8 @@
           <div class="composer-footnote"><span id="input-hint">Enter 发送 · Shift + Enter 换行</span><button id="configure-link" class="text-button">连接你的 AI 服务</button><span id="context-note" class="sr-only" hidden>仅最近 6 轮参与上下文</span></div>
         </div>
       </section>
-    </main>
-  </div>
-  <section id="voice-panel" class="voice-workspace" aria-label="语音对话" hidden>
-    <header class="voice-header">
-      <div class="voice-wordmark"><span class="voice-dot" aria-hidden="true"></span><span>小圆语音</span></div>
-      <span id="voice-session-title" class="voice-session-title">当前对话</span>
-    </header>
-    <div class="voice-center">
-      <div class="orb-stage">
-        <span class="orb-ring" aria-hidden="true"></span>
-        <span class="orb-ring ring-2" aria-hidden="true"></span>
-        <div id="voice-orb" class="voice-orb" data-state="idle" aria-hidden="true">
-          <span class="orb-blob orb-blob-1"></span>
-          <span class="orb-blob orb-blob-2"></span>
-          <span class="orb-blob orb-blob-3"></span>
-          <span class="voice-wave"><i></i><i></i><i></i><i></i><i></i></span>
-        </div>
-      </div>
-      <p id="voice-stage" class="voice-stage" role="status" aria-live="polite">正在开启麦克风…</p>
-      <div class="voice-transcript">
-        <p id="voice-current-user" class="voice-user-line" hidden></p>
-        <p id="voice-current-assistant" class="voice-assistant-line" hidden></p>
-      </div>
-    </div>
-    <div class="voice-dock">
-      <button id="voice-record" type="button" class="voice-record">开始录音</button>
-      <div class="voice-dock-actions">
-        <button id="voice-stop" type="button" class="voice-circle-button voice-stop-button" aria-label="停止回答" title="停止回答" hidden disabled><svg aria-hidden="true"><use href="#i-stop"/></svg></button>
-        <button id="voice-keyboard" type="button" class="voice-circle-button" aria-label="切换到文字输入" title="文字输入"><svg aria-hidden="true"><use href="#i-keyboard"/></svg></button>
-        <button id="voice-exit" type="button" class="voice-circle-button voice-exit-button" aria-label="结束语音模式" title="结束语音模式"><svg aria-hidden="true"><use href="#i-close"/></svg></button>
-      </div>
-    </div>
-  </section>
   <div id="settings-page" class="settings-page" hidden>
     <aside class="settings-sidebar" aria-label="设置导航">
-      <div class="settings-sidebar-head"><h2 id="settings-page-title">设置</h2><button id="settings-close" type="button" class="icon-button" aria-label="关闭设置"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg></button></div>
-      <input id="settings-search" type="search" class="settings-search" placeholder="搜索设置" aria-label="搜索设置" hidden>
       <nav id="settings-nav" class="settings-nav" aria-label="设置分类">
         <button type="button" data-view="role"><svg aria-hidden="true"><use href="#i-user"/></svg><span>助手</span></button>
         <button type="button" data-view="connections"><svg aria-hidden="true"><use href="#i-cpu"/></svg><span>模型</span></button>
@@ -125,10 +90,12 @@
         <button type="button" data-view="devices"><svg aria-hidden="true"><use href="#i-laptop"/></svg><span>设备</span></button>
         <button type="button" data-view="insights"><svg aria-hidden="true"><use href="#i-list"/></svg><span>记录</span></button>
       </nav>
+      <input id="settings-search" type="search" class="settings-search" placeholder="搜索设置" aria-label="搜索设置" hidden>
+      <div class="settings-sidebar-head"><h2 id="settings-page-title">设置</h2><button id="settings-close" type="button" class="secondary-button" aria-label="返回对话"><svg aria-hidden="true" viewBox="0 0 24 24"><path d="m12 19-7-7 7-7"/><path d="M19 12H5"/></svg><span>返回对话</span></button></div>
     </aside>
     <div class="settings-main">
       <header class="settings-view-header">
-        <h1 id="settings-view-heading">助手</h1>
+        <div class="band-title-wrap"><span class="band-hero-icon" aria-hidden="true"></span><div class="band-title-col"><span class="band-kicker" aria-hidden="true"></span><h1 id="settings-view-heading">助手</h1></div></div>
         <div class="settings-header-actions">
           <span id="header-actions-role" class="header-action-group" hidden><span id="role-dirty-state" class="header-dirty-note">设置已同步</span><button id="assistant-reset" type="button" class="secondary-button">取消</button><button id="tts-save" type="submit" form="assistant-form" class="primary-button" disabled>保存</button></span>
           <span id="header-actions-connections" class="header-action-group" hidden><span id="dirty-state" class="header-dirty-note">接入已同步</span><button id="settings-api-cancel" type="button" class="secondary-button">取消</button><button id="save" type="submit" form="config-form" class="primary-button" disabled>保存</button></span>
@@ -347,7 +314,7 @@
             <img id="desktop-preview-img" alt="个人电脑实时截图预览">
           </div>
           <details class="settings-advanced desktop-setup-box ui-card">
-            <summary>接入新电脑（Windows / Mac 一键命令）<svg aria-hidden="true"><use href="#i-chevron"/></svg></summary>
+            <summary>接入新电脑<svg aria-hidden="true"><use href="#i-chevron"/></svg></summary>
             <section class="settings-section">
               <div class="desktop-cmd-block"><label for="desktop-cmd-macos">macOS 启动命令</label><div class="device-url-row"><input id="desktop-cmd-macos" readonly><button id="desktop-copy-macos" type="button" class="secondary-button">复制</button></div><button id="desktop-download-macos" type="button" class="secondary-button" disabled>下载一键启动脚本 (.command)</button></div>
               <div class="desktop-cmd-block"><label for="desktop-cmd-windows">Windows 启动命令</label><div class="device-url-row"><input id="desktop-cmd-windows" readonly><button id="desktop-copy-windows" type="button" class="secondary-button">复制</button></div><button id="desktop-download-windows" type="button" class="secondary-button" disabled>下载一键启动脚本 (.bat)</button></div>
@@ -488,6 +455,40 @@
     </div>
     </div>
   </div>
+    </main>
+  </div>
+  <section id="voice-panel" class="voice-workspace" aria-label="语音对话" hidden>
+    <header class="voice-header">
+      <div class="voice-wordmark"><span class="voice-dot" aria-hidden="true"></span><span>小圆语音</span></div>
+      <span id="voice-session-title" class="voice-session-title">当前对话</span>
+    </header>
+    <div class="voice-center">
+      <div class="orb-stage">
+        <span class="orb-ring" aria-hidden="true"></span>
+        <span class="orb-ring ring-2" aria-hidden="true"></span>
+        <div id="voice-orb" class="voice-orb" data-state="idle" aria-hidden="true">
+          <span class="orb-blob orb-blob-1"></span>
+          <span class="orb-blob orb-blob-2"></span>
+          <span class="orb-blob orb-blob-3"></span>
+          <span class="voice-wave"><i></i><i></i><i></i><i></i><i></i></span>
+        </div>
+      </div>
+      <p id="voice-stage" class="voice-stage" role="status" aria-live="polite">正在开启麦克风…</p>
+      <div class="voice-transcript">
+        <p id="voice-current-user" class="voice-user-line" hidden></p>
+        <p id="voice-current-assistant" class="voice-assistant-line" hidden></p>
+      </div>
+    </div>
+    <div class="voice-dock">
+      <button id="voice-record" type="button" class="voice-record">开始录音</button>
+      <div class="voice-dock-actions">
+        <button id="voice-stop" type="button" class="voice-circle-button voice-stop-button" aria-label="停止回答" title="停止回答" hidden disabled><svg aria-hidden="true"><use href="#i-stop"/></svg></button>
+        <button id="voice-keyboard" type="button" class="voice-circle-button" aria-label="切换到文字输入" title="文字输入"><svg aria-hidden="true"><use href="#i-keyboard"/></svg></button>
+        <button id="voice-exit" type="button" class="voice-circle-button voice-exit-button" aria-label="结束语音模式" title="结束语音模式"><svg aria-hidden="true"><use href="#i-close"/></svg></button>
+      </div>
+    </div>
+  </section>
+
   <dialog id="insight-delete-dialog" aria-labelledby="insight-delete-title" aria-describedby="insight-delete-note">
     <form id="insight-delete-form">
       <h2 id="insight-delete-title">删除记录</h2>
