@@ -8,6 +8,7 @@ from .tools import ToolRegistry, ToolSpec
 
 DESKTOP_INTENT_RE = re.compile(
     r"打开.{0,14}(?:应用|软件|程序|网页|网站|链接|飞书|微信|企业微信|钉钉|腾讯会议|浏览器|chrome|safari|vscode|wps|剪映|终端|备忘录|计算器|访达|finder|音乐|网盘)|"
+    r"(?:打开|访问).{0,10}(?:https?://|www\.|~/|[A-Za-z]:\\)|"
     r"(?:飞书|微信|钉钉|企业微信).{0,16}(?:找|发|聊|联系|对话框|消息|群|搜索)|"
     r"电脑|桌面|屏幕|截图|看.{0,4}屏|界面|窗口|点[一一下]?[击下]|双击|右键|快捷键|剪贴板|终端|命令行|文件夹|目录|mac|windows|pc|desktop|screen",
     re.I,
@@ -144,9 +145,7 @@ class TextToolSelection:
         self.log("loaded")
         return {"loaded_tools": sorted(added),
                 "parameters": {name: self.catalog[name]["parameters"] for name in sorted(added)},
-                "executed": False,
-                "instruction": "工具定义已提供，参数名和约束以此处及本次函数定义为准，不得自行改名。"
-                               "请实际调用对应工具完成用户任务，不能把加载说成查询或控制成功。"}
+                "executed": False}
 
     def log(self, phase):
         logger.info("text_tool_selection %s", json.dumps({

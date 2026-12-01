@@ -847,3 +847,128 @@ def test_insights_sessions_group_turns_and_trajectory_detail(tmp_path):
         assert client.delete(f"/api/insights/sessions/{sid}", params={"confirm": "true"}, headers=HEADERS).status_code == 204
         assert client.get(f"/api/insights/sessions/{sid}").status_code == 404
         assert client.get("/api/insights/sessions").json()["total"] == 0
+
+
+def test_kv_prefix_cache_slimming_and_feishu_guide_gating():
+    from datetime import datetime
+    from backend.app.prompt_builder import build_system_prompt, build_turn_ephemeral_note
+    from backend.app.tool_dialogue import desktop_task_guide
+
+    settings = Settings(_env_file=None, system_prompt="你是塔菲。", api_key="k", model="m")
+    p1 = build_system_prompt(settings, "text", ["get_weather", "search_personal_knowledge"], turn_state="state-A")
+    p2 = build_system_prompt(settings, "text", ["get_weather", "search_personal_knowledge"], turn_state="state-B")
+    assert p1 == p2
+    assert "state-A" not in p1 and "state-B" not in p1
+    assert "现在是北京时间" not in p1
+
+    note = build_turn_ephemeral_note("lease_active", now=datetime(2026, 12, 1, 14, 35))
+    assert "2026年12月1日" in note and "14:35" in note and "lease_active" in note
+
+    assert "飞书/微信多步操作指南" in desktop_task_guide("帮我打开飞书找张三")
+    assert desktop_task_guide("帮我打开终端") == ""
+
+
+def test_text_provider_mode_desktop_exclusion_fastpath_and_parallel_tools(tmp_path):
+    from backend.app.desktop_tools import build_desktop_tools
+    from backend.app.desktop import DesktopHub
+    from backend.app.llm import OpenAICompatibleProvider
+    from backend.app.realtime_text import RealtimeTextProvider, build_chat_provider
+    from backend.app.schemas import ChatRequest
+
+    # 1. text_provider_mode decouples web text from voice_mode
+    cfg_rt_chat = Settings(_env_file=None, voice_mode="realtime", text_provider_mode="chat", api_key="k", model="m")
+    assert isinstance(build_chat_provider(cfg_rt_chat), OpenAICompatibleProvider)
+    cfg_pipe_rt = Settings(_env_file=None, voice_mode="pipeline", text_provider_mode="realtime", rt_api_key="rk")
+    assert isinstance(build_chat_provider(cfg_pipe_rt), RealtimeTextProvider)
+
+    # 2. Pure-control fast-path in ChatService.turn() uses 0 LLM tokens; compound question uses LLM
+    class _CountingProvider:
+        def __init__(self):
+            self.calls = []
+
+        async def complete_stream(self, messages, tools=None):
+            self.calls.append((messages, [t["function"]["name"] for t in (tools or [])]))
+            yield "已查完。"
+            yield Completion("已查完。", TokenUsage(prompt_tokens=20, completion_tokens=5, total_tokens=25), "stop")
+
+        async def close(self):
+            return None
+
+    class _RateTool:
+        spec = ToolSpec("set_speech_rate", "rate", {"type": "object", "properties": {"rate": {"type": "number"}}}, permission="local")
+
+        async def run(self, args, *, trace=None):
+            return {"tts_rate": args["rate"]}
+
+    class _SlowRead:
+        def __init__(self, name, delay):
+            self.spec = ToolSpec(name, name, {"type": "object", "properties": {}}, permission="read")
+            self.delay = delay
+
+        async def run(self, args, *, trace=None):
+            await asyncio.sleep(self.delay)
+            return {"name": self.spec.name}
+
+    hub = DesktopHub(path=tmp_path / "desktop.json")
+    prov = _CountingProvider()
+    cfg = Settings(_env_file=None, voice_mode="pipeline", api_key="k", model="m", history_db_path=None, usage_log_path=None)
+    svc = ChatService(cfg, prov)
+    svc.tools = ToolRegistry([_RateTool(), _SlowRead("r1", 0.05), _SlowRead("r2", 0.01), *build_desktop_tools(hub)])
+
+    async def scenario():
+        # Fast-path pure control: 0 LLM calls
+        res_fast = await svc.chat(ChatRequest(message="把语速调到1.5"))
+        assert "1.5" in res_fast.reply
+        assert res_fast.usage is None
+        assert len(prov.calls) == 0
+
+        # Non-desktop compound/normal turn: excludes 9 desktop tools (<=5 tools -> 0 _load_task_tools!)
+        res_normal = await svc.chat(ChatRequest(message="把语速调到1.2，然后查一下今天北京天气"))
+        assert res_normal.reply == "已查完。"
+        assert len(prov.calls) == 1
+        sent_msgs, seen_tool_names = prov.calls[0]
+        assert "现在是北京时间" not in sent_msgs[0]["content"]
+        assert "现在是北京时间" in sent_msgs[-1]["content"]
+        assert "_load_task_tools" not in seen_tool_names
+        assert not any(name.startswith("desktop_") for name in seen_tool_names)
+        # History persisted without ephemeral timestamp
+        sess = svc.get_session(res_normal.session_id)
+        assert "现在是北京时间" not in sess.history[-2].content
+
+        # Parallel read-only tool execution in ToolConversation preserves order
+        order = []
+
+        class _ParallelProvider:
+            def __init__(self):
+                self.round = 0
+
+            async def complete_stream(self, messages, tools=None):
+                self.round += 1
+                if self.round == 1:
+                    yield Completion(None, None, "tool_calls", tool_calls=[
+                        {"id": "c1", "type": "function", "function": {"name": "r1", "arguments": "{}"}},
+                        {"id": "c2", "type": "function", "function": {"name": "r2", "arguments": "{}"}},
+                    ])
+                    return
+                tool_msgs = [m for m in messages if m["role"] == "tool"]
+                order.extend(m["tool_call_id"] for m in tool_msgs)
+                yield "完成"
+                yield Completion("完成", None, "stop")
+
+        ctx = svc.tool_context(res_normal.session_id, uuid4(), "text", "并行读")
+        conv = ToolConversation(_ParallelProvider(), ctx)
+        res_par = await conv.complete([{"role": "system", "content": "sys"}, {"role": "user", "content": "并行读"}])
+        assert res_par.reply == "完成"
+        assert order == ["c1", "c2"]
+
+        # DesktopPlanner OpenAICompatibleProvider cache & retire
+        p_cfg = Settings(_env_file=None, base_url="https://example.invalid/v1", api_key="secret-1", model="qwen3.5-plus")
+        p_a, close_a = svc.get_desktop_planner(p_cfg)
+        p_b, close_b = svc.get_desktop_planner(p_cfg)
+        assert p_a is p_b and close_a is False and close_b is False
+        svc.apply_settings(cfg, prov)
+        p_c, _ = svc.get_desktop_planner(p_cfg)
+        assert p_c is not p_a
+        await svc.close()
+
+    asyncio.run(scenario())

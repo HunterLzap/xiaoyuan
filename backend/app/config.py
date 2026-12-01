@@ -17,6 +17,7 @@ class Settings(BaseSettings):
     )
 
     voice_mode: Literal["realtime", "pipeline"] = "realtime"
+    text_provider_mode: Literal["auto", "chat", "realtime"] = "auto"
     rt_provider: Literal["bailian", "compatible"] = "bailian"
     rt_endpoint: str = Field(default="", max_length=500)
     rt_workspace: str = Field(default="", pattern=r"^(?:[a-z0-9][a-z0-9-]{0,62})?$")
@@ -218,6 +219,12 @@ class Settings(BaseSettings):
         if not self.model:
             missing.append("AI_MODEL")
         return missing
+
+    @property
+    def effective_text_mode(self) -> Literal["chat", "realtime"]:
+        if self.text_provider_mode == "auto":
+            return "realtime" if self.voice_mode == "realtime" else "chat"
+        return self.text_provider_mode
 
     @property
     def active_model(self) -> str:

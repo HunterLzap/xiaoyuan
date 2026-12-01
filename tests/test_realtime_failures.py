@@ -19,7 +19,6 @@ from backend.app.config import Settings
 from backend.app.device_realtime import DeviceRealtime
 from backend.app.history_store import HistoryStore
 from backend.app.llm import ProviderError
-from backend.app.order_confirmation import RealtimeOrderGuard
 from backend.app.realtime import RealtimeTurn
 from backend.app.service import ChatService
 from backend.app.silence_gate import SilenceGate
@@ -44,7 +43,6 @@ class RealtimeFailures(unittest.IsolatedAsyncioTestCase):
         )
         turn.session = SimpleNamespace(history=[], messages=[], active_task=None)
         turn.tool_context = SimpleNamespace(question="", allowed=set(), begin_order_turn=Mock())
-        turn.order_guard = RealtimeOrderGuard()
         turn.audio = SimpleNamespace(close=AsyncMock())
         turn.emit = AsyncMock()
         turn.refresh_tools = AsyncMock()
@@ -387,7 +385,7 @@ class RealtimeBatch2(unittest.IsolatedAsyncioTestCase):
     def make_tool_turn(self, **settings):
         service = self.make_service(**settings)
         names = {"get_weather", "search_m5stack", "search_personal_knowledge", "get_device_status",
-                 "search_conversation_history", "desktop_list_nodes"}
+                 "search_conversation_history", "extra_non_desktop_tool", "desktop_list_nodes"}
         service.tools = ToolRegistry([
             SimpleNamespace(spec=spec) for spec in (WEATHER_SPEC, PERSONAL_KB_SPEC)
         ] + [
@@ -526,9 +524,9 @@ class RealtimeBatch2(unittest.IsolatedAsyncioTestCase):
             ws.feed("session.updated")
             await ws.wait_for_send("response.create")
 
-            for item_id in ("old", "new"):
+            for item_id, transcript in (("old", "查引脚"), ("new", "帮我查个人资料")):
                 ws.feed("input_audio_buffer.speech_started", item_id=item_id)
-                ws.feed("conversation.item.input_audio_transcription.completed", item_id=item_id, transcript="查引脚")
+                ws.feed("conversation.item.input_audio_transcription.completed", item_id=item_id, transcript=transcript)
                 await ws.wait_for_send("session.update")
             ws.feed("session.updated")
             handled_old_ack = asyncio.Event()
@@ -1026,6 +1024,211 @@ class RealtimeAcknowledgements(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any("打开谷歌浏览器" in text for text in notice_texts))
         done_replies = [data["reply"] for kind, data in events if kind == "done"]
         self.assertTrue(any("点击完毕" in r for r in done_replies))
+
+    async def test_realtime_text_wss_pool_dedupe_eviction_reconnect_and_close(self):
+        from backend.app.realtime_text import RealtimeTextProvider
+
+        cfg = Settings(
+            _env_file=None,
+            rt_provider="bailian",
+            rt_model="qwen-audio-3.1-realtime-flash",
+            rt_api_key="fixture-secret-key",
+        )
+        registry = ToolRegistry([
+            SimpleNamespace(spec=ToolSpec("search_m5stack", "m5", {"type": "object", "properties": {}})),
+        ])
+        ctx = SimpleNamespace(
+            session_id="pool-s1", turn_id="t1", question="你好", history=(),
+            registry=registry, current_registry=lambda: registry, tool_gateway=None,
+            allowed={"search_m5stack"}, outputs=[], secrets=[],
+            turn_state_text=lambda: "", mark_sent=lambda *_: None,
+            definitions=lambda **kw: registry.definitions(nested=kw.get("nested", False)),
+        )
+
+        # 1. Reuse pooled WSS across turns: only 1 connect, 1 session.update, unsynced user delta only.
+        sock1 = _RealtimeSocket()
+        sock1.feed("response.output_text.delta", delta="第一轮回复")
+        sock1.feed("response.done", response={"status": "completed", "usage": {"input_tokens": 10, "output_tokens": 5}})
+        sock1.feed("response.output_text.delta", delta="第二轮回复")
+        sock1.feed("response.done", response={"status": "completed", "usage": {"input_tokens": 12, "output_tokens": 6}})
+        sock2 = _RealtimeSocket()
+        sock2.feed("response.output_text.delta", delta="重连回复")
+        sock2.feed("response.done", response={"status": "completed", "usage": {"input_tokens": 15, "output_tokens": 7}})
+        sock3 = _RealtimeSocket()
+        sock3.feed("response.output_text.delta", delta="过期重连回复")
+        sock3.feed("response.done", response={"status": "completed", "usage": {"input_tokens": 15, "output_tokens": 7}})
+
+        opened_sockets = [sock1, sock2, sock3]
+        connect_calls = []
+        clock = [100.0]
+
+        @asynccontextmanager
+        async def connect(*args, **kwargs):
+            s = opened_sockets.pop(0)
+            connect_calls.append(s)
+            yield s
+
+        provider = RealtimeTextProvider(cfg, idle_ttl=75.0)
+        with (
+            patch("backend.app.realtime_text.DirectConnect", connect),
+            patch("backend.app.realtime_text.monotonic", side_effect=lambda: clock[0]),
+        ):
+            r1 = [c async for c in provider.complete_stream([{"role": "user", "content": "问题一"}], tool_context=ctx)]
+            self.assertEqual("".join(x for x in r1 if isinstance(x, str)), "第一轮回复")
+            self.assertEqual(len(connect_calls), 1)
+            self.assertEqual(sum(x["type"] == "session.update" for x in sock1.sent), 1)
+            created1 = [x["item"] for x in sock1.sent if x["type"] == "conversation.item.create"]
+            self.assertEqual(len(created1), 1)
+            self.assertIn("问题一", created1[0]["content"][0]["text"])
+            self.assertIn("北京时间", created1[0]["content"][0]["text"])
+
+            # Turn 2 within TTL: reuses sock1, no session.update, sends ONLY "问题二"
+            clock[0] = 120.0
+            msgs2 = [
+                {"role": "user", "content": "问题一"},
+                {"role": "assistant", "content": "第一轮回复"},
+                {"role": "user", "content": "问题二"},
+            ]
+            r2 = [c async for c in provider.complete_stream(msgs2, tool_context=ctx)]
+            self.assertEqual("".join(x for x in r2 if isinstance(x, str)), "第二轮回复")
+            self.assertEqual(len(connect_calls), 1)
+            self.assertEqual(sum(x["type"] == "session.update" for x in sock1.sent), 1)
+            created2 = [x["item"] for x in sock1.sent if x["type"] == "conversation.item.create"]
+            self.assertEqual(len(created2), 2)
+            self.assertIn("问题二", created2[1]["content"][0]["text"])
+
+            # 2. Transparent 1-time reconnect when reused socket raises ConnectionClosed before output.
+            sock1.incoming.put_nowait(ConnectionClosedOK(None, None))
+            msgs3 = [*msgs2, {"role": "assistant", "content": "第二轮回复"}, {"role": "user", "content": "问题三"}]
+            r3 = [c async for c in provider.complete_stream(msgs3, tool_context=ctx)]
+            self.assertEqual("".join(x for x in r3 if isinstance(x, str)), "重连回复")
+            self.assertEqual(len(connect_calls), 2)
+            self.assertEqual(sum(x["type"] == "session.update" for x in sock2.sent), 1)
+            created3 = [x["item"] for x in sock2.sent if x["type"] == "conversation.item.create"]
+            self.assertEqual(len(created3), 5)
+
+            # 3. Idle eviction > 75s forces a new connection on the next turn.
+            clock[0] = 200.0
+            msgs4 = [*msgs3, {"role": "assistant", "content": "重连回复"}, {"role": "user", "content": "问题四"}]
+            r4 = [c async for c in provider.complete_stream(msgs4, tool_context=ctx)]
+            self.assertEqual("".join(x for x in r4 if isinstance(x, str)), "过期重连回复")
+            self.assertEqual(len(connect_calls), 3)
+
+            await provider.close()
+            self.assertEqual(provider._pool, {})
+
+    async def test_realtime_turn_open_output_text_refresh_dedupe_and_pure_control_fastpath(self):
+        # 1. RealtimeTurn.open uses output_text for assistant history on qwen-audio-realtime
+        cfg = Settings(
+            _env_file=None,
+            rt_provider="bailian",
+            rt_model="qwen-audio-3.1-realtime-flash",
+            rt_api_key="fixture-secret-key",
+            usage_log_path=None,
+            history_db_path=None,
+            assistant_db_path=None,
+        )
+        service = ChatService(cfg, None)
+        sid = service.new_session()
+        sess = service.get_session(sid)
+        from backend.app.schemas import TranscriptMessage
+        sess.history = [
+            TranscriptMessage(role="user", content="你好", source="device_voice", turn_id=uuid4(), status="complete"),
+            TranscriptMessage(role="assistant", content="你好呀", source="device_voice", turn_id=uuid4(), status="complete"),
+        ]
+        turn = RealtimeTurn(service, sid, "device_voice", AsyncMock(), False)
+        ws = _RealtimeSocket()
+        with patch("backend.app.realtime.DirectConnect", AsyncMock(return_value=ws)):
+            await turn.open()
+        try:
+            history_items = [x["item"] for x in ws.sent if x["type"] == "conversation.item.create"]
+            self.assertEqual(history_items[0]["content"][0]["type"], "input_text")
+            self.assertEqual(history_items[1]["content"][0]["type"], "output_text")
+
+            # 2. refresh_tools deduplicates identical (instructions, tools)
+            before_count = sum(x["type"] == "session.update" for x in ws.sent)
+            sent_update = await turn.refresh_tools()
+            self.assertFalse(sent_update)
+            self.assertEqual(sum(x["type"] == "session.update" for x in ws.sent), before_count)
+        finally:
+            await turn.close()
+
+        # 3. Pure-control fast-path in RealtimeTurn executes server-side with 0 response.create
+        class _RateTool:
+            spec = ToolSpec("set_speech_rate", "rate", {"type": "object", "properties": {"rate": {"type": "number"}}}, permission="local")
+
+            async def run(self, args, *, trace=None):
+                return {"tts_rate": args["rate"]}
+
+        service.tools = ToolRegistry([_RateTool()])
+        turn2 = RealtimeTurn(service, sid, "device_voice", AsyncMock(), False)
+        turn2.audio = SimpleNamespace(close=AsyncMock(), push=AsyncMock(), finish=AsyncMock())
+        turn2.ws = SimpleNamespace(
+            send=AsyncMock(),
+            close=AsyncMock(),
+            recv=AsyncMock(side_effect=[json.dumps({
+                "type": "conversation.item.input_audio_transcription.completed",
+                "transcript": "把语速调到1.2",
+            })]),
+        )
+        await turn2.receive()
+        self.assertEqual(len(turn2.tool_context.calls), 1)
+        self.assertEqual(turn2.tool_context.calls[0]["tool_name"], "set_speech_rate")
+        turn2.emit.assert_any_await("notice", "已把语速调到1.2。")
+        done_payload = [c.args[1] for c in turn2.emit.await_args_list if c.args[0] == "done"][0]
+        self.assertEqual(done_payload["audio_status"], "text_only")
+        self.assertIsNone(done_payload["usage"])
+        sent_types = [json.loads(c.args[0])["type"] for c in turn2.ws.send.await_args_list]
+        self.assertNotIn("response.create", sent_types)
+
+    async def test_realtime_turn_parallel_readonly_tools_preserve_order(self):
+        cfg = Settings(_env_file=None, rt_api_key="fixture-secret-key", usage_log_path=None, history_db_path=None, assistant_db_path=None)
+        svc = ChatService(cfg, None)
+        turn = RealtimeTurn(svc, None, "web_voice", AsyncMock(), False)
+        turn.send = AsyncMock()
+        turn.refresh_tools = AsyncMock()
+        turn.audio = SimpleNamespace(push=AsyncMock(), finish=AsyncMock())
+
+        class _SlowReadTool:
+            def __init__(self, name, delay):
+                self.spec = ToolSpec(name, name, {"type": "object", "properties": {}}, permission="read")
+                self.delay = delay
+
+            async def run(self, arguments, *, trace=None):
+                await asyncio.sleep(self.delay)
+                return {"tool": self.spec.name}
+
+        registry = ToolRegistry([_SlowReadTool("read_a", 0.05), _SlowReadTool("read_b", 0.01)])
+        events_order = []
+
+        async def exec_tool(name, args, call_id):
+            events_order.append(("start", name))
+            await asyncio.sleep(0.05 if name == "read_a" else 0.01)
+            events_order.append(("end", name))
+            return {"tool": name}
+
+        ctx = SimpleNamespace(
+            registry=registry, calls=[
+                {"call_id": "c1", "status": "ok"},
+                {"call_id": "c2", "status": "ok"},
+            ],
+            execute=exec_tool, mark_sent=Mock(),
+        )
+        items = [
+            {"name": "read_a", "arguments": "{}", "call_id": "c1"},
+            {"name": "read_b", "arguments": "{}", "call_id": "c2"},
+        ]
+        await turn.run_tools(items, turn.turn_id, ctx)
+        # Concurrent: read_b finishes before read_a even though read_a started first
+        self.assertEqual(events_order[:2], [("start", "read_a"), ("start", "read_b")])
+        self.assertEqual(events_order[2:], [("end", "read_b"), ("end", "read_a")])
+        # function_call_output sent in original [c1, c2] order
+        sent_outputs = [
+            c.kwargs["item"]["call_id"]
+            for c in turn.send.await_args_list
+            if c.args and c.args[0] == "conversation.item.create"
+        ]
+        self.assertEqual(sent_outputs, ["c1", "c2"])
 
 
 if __name__ == "__main__":

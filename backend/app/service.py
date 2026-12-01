@@ -1,4 +1,5 @@
 import asyncio
+from hashlib import sha256
 import json
 import logging
 import sqlite3
@@ -8,10 +9,11 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from decimal import Decimal
 from time import perf_counter
-from typing import Any, Literal
+from typing import Any, Literal, cast
 from uuid import UUID, uuid4
 
 from .config import Settings
+from .control_parser import execute_control_plan, is_pure_control_command
 from .desktop import build_desktop_planner_config, supports_native_vision
 from .llm import ChatProvider, Completion, OpenAICompatibleProvider, ProviderError
 from .history_store import HistoryStore
@@ -19,11 +21,15 @@ from .conversation_memory import active_context, ConversationHistoryTool
 from .tools import ToolRegistry
 from .knowledge import KnowledgeProvider
 from .community import ConnectionHandler
-from .text_tool_selection import is_desktop_task_turn
-from .tool_dialogue import DESKTOP_TOOL_NAMES, ToolConversation, TurnTools, combine_usage
+from .tool_dialogue import (
+    DESKTOP_TOOL_NAMES,
+    ToolConversation,
+    TurnTools,
+    combine_usage,
+    context_is_desktop_turn,
+)
 from .tool_gateway import ToolGateway, TurnTraceSummary
-from .order_confirmation import OrderConfirmationStore
-from .prompt_builder import build_system_prompt
+from .prompt_builder import build_system_prompt, build_turn_ephemeral_note
 from .schemas import (ChatRequest, ChatResponse, SessionDetail, SessionSummary,
                       KnowledgeResult, TokenUsage, TranscriptMessage, UsageTotals)
 
@@ -63,9 +69,72 @@ class ChatService:
         self.error_logger: Callable[..., None] | None = None
         self.tool_secrets = None
         self.audit_tasks = set()
-        # 订单编号跨轮确认状态：按会话隔离，避免旧候选串到新会话。
-        self.order_confirmations = OrderConfirmationStore()
+        self._desktop_planners: dict[tuple[str, str, str], ChatProvider] = {}
+        self._channel_providers: dict[tuple[str, str, str, str], ChatProvider] = {}
         self.tool_gateway = ToolGateway()
+
+    @staticmethod
+    def _api_key_hash(secret) -> str:
+        raw = secret.get_secret_value() if hasattr(secret, "get_secret_value") else str(secret or "")
+        return sha256(raw.encode("utf-8")).hexdigest()
+
+    def get_desktop_planner(self, planner_cfg: Settings) -> tuple[ChatProvider, bool]:
+        """Return (provider, close_after_turn), caching OpenAICompatibleProvider when no factory override is set."""
+        if self.planner_factory is not None:
+            return self.planner_factory(planner_cfg), True
+        key = (planner_cfg.base_url, planner_cfg.model, self._api_key_hash(planner_cfg.api_key))
+        planner = self._desktop_planners.get(key)
+        if planner is None:
+            planner = OpenAICompatibleProvider(planner_cfg)
+            self._desktop_planners[key] = planner
+        return planner, False
+
+    def _get_channel_provider(self, mode: str, config: Settings) -> ChatProvider:
+        if mode == "realtime":
+            endpoint = config.rt_endpoint if config.rt_provider == "compatible" else config.rt_workspace
+            key = ("realtime", f"{config.rt_provider}:{endpoint}", config.rt_model, self._api_key_hash(config.rt_api_key))
+            provider = self._channel_providers.get(key)
+            if provider is None:
+                from .realtime_text import RealtimeTextProvider
+                provider = RealtimeTextProvider(config)
+                self._channel_providers[key] = provider
+            return provider
+        key = ("chat", config.base_url, config.model, self._api_key_hash(config.api_key))
+        provider = self._channel_providers.get(key)
+        if provider is None:
+            provider = OpenAICompatibleProvider(config)
+            self._channel_providers[key] = provider
+        return provider
+
+    def acquire_provider(self, provider: ChatProvider) -> None:
+        identity = id(provider)
+        self.provider_users[identity] = self.provider_users.get(identity, 0) + 1
+
+    def _retire_cached_providers(self) -> None:
+        cached = [*self._desktop_planners.values(), *self._channel_providers.values()]
+        self._desktop_planners.clear()
+        self._channel_providers.clear()
+        if not cached:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            loop = None
+        for cached_provider in cached:
+            pid = id(cached_provider)
+            if self.provider_users.get(pid, 0) > 0 or loop is None:
+                self.retired_providers[pid] = cached_provider
+                continue
+            self.retired_providers[pid] = cached_provider
+
+            async def _close_cached(target=cached_provider, target_id=pid):
+                self.retired_providers.pop(target_id, None)
+                with suppress(Exception):
+                    await target.close()
+
+            task = loop.create_task(_close_cached())
+            self.audit_tasks.add(task)
+            task.add_done_callback(self._audit_done)
 
     def queue_tool_audit(self, context, answer, status, error_code=None):
         task = asyncio.create_task(context.finish(answer, status, error_code))
@@ -184,9 +253,10 @@ class ChatService:
                         status="complete",
                     ))
                 if reply_text:
-                    resolved_audio: Literal["pending", "streamed", "played", "interrupted", "failed"] = (
-                        audio_status if audio_status is not None
-                        else ("streamed" if status == "complete" else "interrupted")
+                    valid_audio = {"pending", "streamed", "played", "interrupted", "failed"}
+                    resolved_audio: Any = (
+                        audio_status if audio_status in valid_audio
+                        else (None if audio_status is not None else ("streamed" if status == "complete" else "interrupted"))
                     )
                     pending_approval = tool_context.pending_approval if tool_context is not None else None
                     self._sync_approval_statuses(session)
@@ -265,7 +335,6 @@ class ChatService:
             return registry
         context = TurnTools(current_registry(), self.audit, secrets, session_id, turn_id, source, question,
                             current_registry=current_registry,
-                            order_store=self.order_confirmations,
                             tool_gateway=self.tool_gateway)
         context.history = list(session.history)
         return context
@@ -308,7 +377,6 @@ class ChatService:
             if (session_id != keep and session.history_persisted is True
                     and not session.lock.locked() and session.active_task is None):
                 del self.sessions[session_id]
-                self.order_confirmations.clear_session(session_id)
 
     def rebuild_context(self, session: Session, turns: int) -> None:
         session.messages, session.context_complete_turn_ids = active_context(
@@ -388,6 +456,7 @@ class ChatService:
 
     def apply_settings(self, settings: Settings, provider: ChatProvider | None) -> None:
         self.settings, self.provider = settings, provider
+        self._retire_cached_providers()
         self.usage = UsageTotals()
         for session in self.sessions.values():
             session.usage = UsageTotals()
@@ -442,9 +511,13 @@ class ChatService:
         if self.audit_tasks:
             await asyncio.gather(*self.audit_tasks, return_exceptions=True)
         providers = {id(provider): provider for provider in self.retired_providers.values()}
+        for cached in (*self._desktop_planners.values(), *self._channel_providers.values()):
+            providers[id(cached)] = cached
         if self.provider is not None:
             providers[id(self.provider)] = self.provider
         self.retired_providers.clear()
+        self._desktop_planners.clear()
+        self._channel_providers.clear()
         for provider in providers.values():
             await provider.close()
 
@@ -524,11 +597,6 @@ class ChatService:
             if self.sessions.get(session_id) is not session:
                 raise ProviderError(404, "session_not_found", "会话已删除；请新建会话。")
             config = self.settings.model_copy(deep=True)
-            if config.voice_mode == "realtime":
-                config = config.model_copy(update={
-                    "model": config.rt_model, "provider": config.active_provider,
-                    "input_price_per_million": None, "output_price_per_million": None,
-                })
             provider = self.provider
             if provider is None:
                 raise ProviderError(503, "not_configured", "请先配置对话模型。")
@@ -537,19 +605,97 @@ class ChatService:
             self.rebuild_context(session, config.history_turns)
             identity = turn_id or uuid4()
             tool_context = self.tool_context(session_id, identity, source, request.message)
-            tool_context.begin_order_turn(request.message, session.history)
+            tool_context.begin_turn(request.message, session.history)
+            if not request.use_m5stack and tts_factory is None:
+                pure_plan = is_pure_control_command(request.message, session.messages)
+                if pure_plan:
+                    needed_tools = {action["tool"] for action in pure_plan}
+                    if any(action["tool"] == "set_device_volume" and action["kind"] == "relative" for action in pure_plan):
+                        needed_tools.add("get_device_status")
+                    if needed_tools <= tool_context.allowed:
+                        started = perf_counter()
+                        typed_source = cast(Literal["text", "web_voice", "device_voice"], source)
+                        question = TranscriptMessage(role="user", content=request.message, source=typed_source, turn_id=identity)
+                        if not session.history:
+                            session.title = request.message[:40]
+                        session.history.append(question)
+                        session.updated_at = datetime.now(timezone.utc)
+                        await self._persist_async(session_id)
+                        yield "session", {"session_id": str(session_id), "turn_id": str(identity),
+                                          "history_persisted": session.history_persisted}
+                        _fast_status, fast_reply = await execute_control_plan(pure_plan, tool_context, config, identity)
+                        tool_context.mark_sent([call["call_id"] for call in tool_context.calls])
+                        elapsed_ms = int((perf_counter() - started) * 1000)
+                        use_rt_meta = config.effective_text_mode == "realtime"
+                        model_name = config.rt_model if use_rt_meta else config.model
+                        prov_name = (("百炼" if config.rt_provider == "bailian" else "实时接口")
+                                     if use_rt_meta else config.provider)
+                        answer = TranscriptMessage(
+                            role="assistant", content=fast_reply, source=typed_source, turn_id=identity,
+                            status="complete", model=model_name, provider=prov_name,
+                            currency=config.currency, tool_calls=tool_context.summaries(),
+                            elapsed_ms=elapsed_ms, first_response_ms=elapsed_ms,
+                        )
+                        session.history.append(answer)
+                        self.rebuild_context(session, self.settings.history_turns)
+                        session.updated_at = datetime.now(timezone.utc)
+                        await self._persist_async(session_id)
+                        self.queue_tool_audit(tool_context, fast_reply, "complete", None)
+                        self.queue_turn_trace(
+                            TurnTraceSummary(
+                                trace_id=str(identity), session_id=str(session_id), source=source,
+                                voice_mode=config.voice_mode, provider=prov_name, model=model_name,
+                                user_text=request.message, reply_text=fast_reply, status="complete",
+                                elapsed_ms=elapsed_ms, tool_calls=answer.tool_calls,
+                            ),
+                            secrets=tool_context.secrets,
+                        )
+                        yield "text", {"delta": fast_reply, "full": fast_reply}
+                        fast_response = ChatResponse(
+                            session_id=session_id, reply=fast_reply, provider=prov_name, model=model_name,
+                            finish_reason="stop", usage=None, estimated_cost=None, currency=config.currency,
+                            session_usage=session.usage.model_copy(), history_persisted=session.history_persisted,
+                            knowledge=None, sources=[], tool_calls=answer.tool_calls,
+                            pending_approval=None, elapsed_ms=elapsed_ms, first_response_ms=elapsed_ms,
+                        ).model_dump(mode="json")
+                        yield "done", {**fast_response, "turn_id": str(identity), "ms": elapsed_ms,
+                                       "first_ms": None, "packets": 0, "audio_status": None}
+                        self.trim_sessions(session_id)
+                        return
+
+            adapter = tts_factory(config) if tts_factory else None
+            is_desktop = bool((tool_context.allowed & DESKTOP_TOOL_NAMES) and context_is_desktop_turn(tool_context))
             turn_planner: ChatProvider | None = None
+            close_planner = False
             using_shared_provider = True
-            if (tool_context.allowed & DESKTOP_TOOL_NAMES) and is_desktop_task_turn(request.message, session.history):
+            if is_desktop:
                 planner_cfg = build_desktop_planner_config(self.settings)
                 if planner_cfg is not None:
-                    turn_planner = (self.planner_factory or OpenAICompatibleProvider)(planner_cfg)
+                    turn_planner, close_planner = self.get_desktop_planner(planner_cfg)
                     provider = turn_planner
                     config = planner_cfg
-                    using_shared_provider = False
-            if tool_context.allowed & DESKTOP_TOOL_NAMES:
+                    using_shared_provider = not close_planner
+            if turn_planner is None:
+                want_mode = (
+                    "chat"
+                    if (adapter is not None or source != "text") and config.voice_mode != "realtime"
+                    else config.effective_text_mode
+                )
+                if want_mode == "realtime" and isinstance(provider, OpenAICompatibleProvider):
+                    provider = self._get_channel_provider("realtime", config)
+                elif want_mode == "chat" and getattr(provider, "native_tool_continuation", False):
+                    provider = self._get_channel_provider("chat", config)
+                if want_mode == "realtime" and (getattr(provider, "native_tool_continuation", False) or config.voice_mode == "realtime"):
+                    config = config.model_copy(update={
+                        "model": config.rt_model,
+                        "provider": "百炼" if config.rt_provider == "bailian" else "实时接口",
+                        "input_price_per_million": None,
+                        "output_price_per_million": None,
+                    })
+            uses_native_realtime = bool(getattr(provider, "native_tool_continuation", False))
+            if is_desktop:
                 tool_context.direct_vision = bool(
-                    config.voice_mode != "realtime" and supports_native_vision(config.model)
+                    not uses_native_realtime and supports_native_vision(config.model)
                 )
             messages = [{"role": "system", "content": config.system_prompt}]
             messages += session.messages
@@ -557,16 +703,20 @@ class ChatService:
             merged_q: asyncio.Queue[tuple[str, Any]] = asyncio.Queue()
             tool_context.on_progress = lambda ev: merged_q.put_nowait(("tool", ev))
             tool_provider = None
-            if tool_context.allowed:
+            if tool_context.allowed or uses_native_realtime:
                 tool_provider = ToolConversation(provider, tool_context)
-            adapter = tts_factory(config) if tts_factory else None
-            if config.voice_mode != "realtime":
-                tool_names = ([item["name"] for item in tool_context.definitions()]
-                              if tool_context.allowed and tool_context.registry is not None else [])
+            if not uses_native_realtime:
+                all_defs = tool_context.definitions() if tool_context.allowed and tool_context.registry is not None else []
+                tool_names = [
+                    item["name"] for item in all_defs
+                    if is_desktop or item["name"] not in DESKTOP_TOOL_NAMES
+                ]
                 messages[0]["content"] = build_system_prompt(
                     config, "voice" if adapter is not None else "text", tool_names,
-                    tool_context.order_state_text() or None)
-            desktop_active = bool(tool_context.allowed & DESKTOP_TOOL_NAMES)
+                )
+                ephemeral = build_turn_ephemeral_note(tool_context.turn_state_text() or None)
+                messages[-1] = {"role": "user", "content": f"{request.message}\n\n{ephemeral}"}
+            desktop_active = is_desktop
             timeout_base = max(float(config.timeout_seconds), float(config.tts_timeout_seconds), 90.0) if desktop_active else max(float(config.timeout_seconds), float(config.tts_timeout_seconds))
             core = ConnectionHandler(tool_provider or provider, messages, adapter,
                                      timeout=int(timeout_base * 2))
@@ -584,7 +734,7 @@ class ChatService:
             session.active_task = asyncio.current_task()
             session.active_turn_id = identity
             if using_shared_provider:
-                self.provider_users[id(provider)] = self.provider_users.get(id(provider), 0) + 1
+                self.acquire_provider(provider)
             started = perf_counter()
             first_response_ms: int | None = None
             success = False
@@ -743,7 +893,7 @@ class ChatService:
                 )
                 if using_shared_provider:
                     await self.release_provider(provider)
-                elif turn_planner is not None:
+                elif turn_planner is not None and close_planner:
                     await turn_planner.close()
             response = ChatResponse(
                 session_id=session_id, reply=answer.content, provider=config.provider,
@@ -773,4 +923,3 @@ class ChatService:
                 except (sqlite3.Error, OSError):
                     raise ProviderError(500, "history_delete_failed", "无法删除本机会话记录；请检查文件权限后重试。") from None
             del self.sessions[session_id]
-            self.order_confirmations.clear_session(session_id)

@@ -2,28 +2,41 @@ import asyncio
 import base64
 from collections import deque
 from contextlib import suppress
+import hashlib
 import json
 import logging
 import re
 from urllib.parse import urlencode
 from uuid import UUID, uuid4
 from time import monotonic
+from typing import Any
 
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed
 
 from .ack_cache import pick_ack_pcm
 from .audio_codec import resample_pcm16_mono
+from .control_parser import (
+    MUTATING_CONTROL_TOOLS,
+    clarify_control_text,
+    control_plan,
+    execute_control_plan,
+    is_pure_control_command,
+)
 from .desktop import build_desktop_planner_config, supports_native_vision
 from .llm import Completion, OpenAICompatibleProvider, ProviderError
 from .schemas import TokenUsage
 from .text_tool_selection import TextToolSelection, is_desktop_task_turn
-from .tool_dialogue import (DESKTOP_TOOL_NAMES, MUTATING_CONTROL_TOOLS,
-                            ToolConversation, combine_usage, control_history,
-                            control_plan, describe_control, turn_limits)
-from .order_confirmation import RealtimeOrderGuard
+from .tool_dialogue import (
+    DESKTOP_TOOL_NAMES,
+    ToolConversation,
+    combine_usage,
+    context_is_desktop_turn,
+    is_readonly_tool,
+    turn_limits,
+)
 from .speech_text import normalize_for_speech, function_call_output_payload
-from .prompt_builder import build_system_prompt
+from .prompt_builder import build_system_prompt, build_turn_ephemeral_note
 from .audio_fx import RealtimeAudio
 from .audit_store import redact_value
 
@@ -167,8 +180,8 @@ class RealtimeTurn:
         self.control_continuation = False
         self.control_notice = ""
         self._delegating_desktop = False
-        self.order_guard = RealtimeOrderGuard()
         self._compatible_ga = False
+        self._last_session_config_hash: str | None = None
 
     def _start_response_segment(self):
         # 每个 response.created 都强制开新的一段（不依赖 response_id）：首答和每次工具续答
@@ -212,55 +225,66 @@ class RealtimeTurn:
             gateway = getattr(self.tool_context, "tool_gateway", None)
             defs = (gateway.definitions(registry, nested=nested, include_side_effects=True)
                     if gateway is not None else registry.definitions(nested=nested))
+        excluded = set()
         if self._uses_native_web_search():
-            excluded = {"web_search", "get_weather"}
+            excluded |= {"web_search", "get_weather"}
+        if self._defer_response and self.user and not context_is_desktop_turn(self.tool_context):
+            excluded |= DESKTOP_TOOL_NAMES
+        if excluded:
             defs = [item for item in defs if item.get("function", item).get("name") not in excluded]
         return defs
 
     def tool_instructions(self):
-        turn_state = "最近控制调用记录（仅供核对历史，不代表当前设备值）：" + control_history(self.session.history)
-        if self.required_controls:
-            turn_state += "\n本轮必须先实际执行这些工具再答复：" + ", ".join(sorted(self.required_controls))
-        order_state = self.tool_context.order_state_text()
-        if order_state:
-            turn_state += "\n" + order_state
-        if self._voice_tool_selection is not None:
-            turn_state += self._voice_tool_selection.instructions()
         max_rounds, _ = turn_limits(getattr(self.tool_context, "allowed", None))
         tool_names = ([item.get("function", item)["name"] for item in self._realtime_tool_definitions()]
                       if getattr(self.tool_context, "registry", None)
                       and self.tool_rounds < max_rounds and not self.control_continuation else [])
-        return build_system_prompt(
-            self.config, "voice", tool_names, turn_state,
+        instructions = build_system_prompt(
+            self.config, "voice", tool_names,
             native_search=self._uses_native_web_search(),
         )
+        if self._voice_tool_selection is not None:
+            instructions += self._voice_tool_selection.instructions()
+        return instructions
+
+    @staticmethod
+    def _session_config_hash(instructions: str, tools: list) -> str:
+        canonical = json.dumps(
+            {"instructions": instructions, "tools": tools},
+            sort_keys=True, ensure_ascii=False, separators=(",", ":"),
+        )
+        return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
     async def refresh_tools(self, *, response_turn_id: UUID | None = None):
         max_rounds, _ = turn_limits(getattr(self.tool_context, "allowed", None))
-        session_patch: dict = {
-            "tools": self._realtime_tool_definitions(nested=self.config.rt_provider == "bailian")
-                     if getattr(self.tool_context, "registry", None)
-                     and self.tool_rounds < max_rounds and not self.control_continuation else [],
-            "instructions": self.tool_instructions(),
-        }
+        tools = (
+            self._realtime_tool_definitions(nested=self.config.rt_provider == "bailian")
+            if getattr(self.tool_context, "registry", None)
+            and self.tool_rounds < max_rounds and not self.control_continuation
+            else []
+        )
+        instructions = self.tool_instructions()
+        cfg_hash = self._session_config_hash(instructions, tools)
+        if cfg_hash == getattr(self, "_last_session_config_hash", None):
+            if response_turn_id is not None:
+                if self._session_update_acks:
+                    self._session_update_acks[-1] = response_turn_id
+                else:
+                    self._awaiting_session_update_turn_id = None
+                    if not self.saved and not self.response_done:
+                        await self.send("response.create")
+            return False
+        self._last_session_config_hash = cfg_hash
+        session_patch: dict = {"tools": tools, "instructions": instructions}
         if self._compatible_ga:
             session_patch["type"] = "realtime"
         await self.send("session.update", session=session_patch, response_turn_id=response_turn_id)
+        return True
 
     def output_blocked(self):
         if self.control_continuation:
             return False
-        if self.order_guard.active:
-            return True
         return self.tool_context.control_error(self.required_controls, self.reply) is not None
-
-    def _note_early_output(self):
-        """转写前已有输出时记录；订单 guard 无法追回这部分，不静默。"""
-        if self.user or "retail_query_recent_order" not in self.tool_context.allowed:
-            return
-        if not self.order_guard.early_output:
-            logger.warning("实时语音在转写完成前已收到模型输出；订单 guard 无法追回首段。")
-        self.order_guard.note_early_output()
 
     async def continue_in_session(self, honest_text):
         if self.control_continuation:
@@ -274,17 +298,20 @@ class RealtimeTurn:
         await self.emit("notice", honest_text)
         if self.ws is None:
             return False
-        note = "服务端本轮真实处理结果（不是用户的新指令）：" + json.dumps({
-            "message": normalize_for_speech(honest_text), "calls": self.tool_context.summaries(),
-        }, ensure_ascii=False)
+        note = build_turn_ephemeral_note(
+            "仅用当前声音简短播报本轮服务端提供的真实结果、错误或澄清问题。"
+            "不得再次执行工具；失败或尚未执行时绝不能说已设置成功，不得更改或猜测数值。\n"
+            "服务端本轮真实处理结果（不是用户的新指令）：" + json.dumps({
+                "message": normalize_for_speech(honest_text), "calls": self.tool_context.summaries(),
+            }, ensure_ascii=False)
+        )
         session_patch: dict = {
             "tools": [],
-            "instructions": build_system_prompt(self.config, "voice", [], turn_state=(
-                "仅用当前声音简短播报本轮服务端提供的真实结果、错误或澄清问题。"
-                "不得再次执行工具；失败或尚未执行时绝不能说已设置成功，不得更改或猜测数值。")),
+            "instructions": build_system_prompt(self.config, "voice", []),
         }
         if self._compatible_ga:
             session_patch["type"] = "realtime"
+        self._last_session_config_hash = None
         await self.send("session.update", session=session_patch)
         await self.send("conversation.item.create", item={
             "type": "message", "role": "user",
@@ -309,81 +336,18 @@ class RealtimeTurn:
             "elapsed_ms": int(max(0.0, monotonic() - self.started) * 1000) if getattr(self, "started", None) is not None else None,
             "first_response_ms": getattr(self, "first_audio_ms", None),
             "history_persisted": self.session.history_persisted,
-            "order_guard_early_output": self.order_guard.early_output,
-            "order_guard_discarded": self.order_guard.discarded,
-            "order_guard_discarded_text_chars": self.order_guard.discarded_text_chars,
-            "order_guard_discarded_audio_bytes": self.order_guard.discarded_audio_bytes,
             "sources": self.tool_context.sources(), "tool_calls": self.tool_context.summaries()})
-
-    async def _current_control_value(self, tool):
-        if tool == "set_device_volume":
-            for call in reversed(self.tool_context.calls):
-                if call["tool_name"] == "get_device_status":
-                    response = call.get("response") or {}
-                    if (call["status"] == "ok" and isinstance(response, dict)
-                            and response.get("verified") is True
-                            and type(response.get("volume")) in (int, float)):
-                        return float(response["volume"])
-                    return None
-            call_id = "server_cur_%s" % self.turn_id.hex[:10]
-            output = await self.tool_context.execute("get_device_status", "{}", call_id)
-            if (isinstance(output, dict) and not output.get("error") and output.get("verified") is True
-                    and type(output.get("volume")) in (int, float)):
-                return float(output["volume"])
-            return None
-        settings = self.service.settings
-        if tool == "set_speech_rate":
-            return float(settings.tts_rate)
-        if tool == "set_speech_pitch":
-            return float(settings.tts_pitch)
-        return None
 
     @staticmethod
     def _clarify_text(tool):
-        return {"set_device_volume": "你想把音量调到多少？",
-                "set_speech_rate": "你想把语速调到多少？",
-                "set_speech_pitch": "你想把音调调到多少？"}.get(tool, "你想调到多少？")
+        return clarify_control_text(tool)
 
     async def server_execute_explicit(self):
         plan = self.control_plan_cache if self.control_plan_cache is not None else control_plan(self.user, self.session.messages)
-        if not plan:
-            return None
-        for action in plan:
-            if action["kind"] == "clarify":
-                self.reply = self._clarify_text(action["tool"])
-                return "clarify"
-        called = {call["tool_name"] for call in self.tool_context.calls}
-        plan = [action for action in plan if action["tool"] not in called]
-        if not plan:
-            return None
-        argnames = {"set_device_volume": "volume", "set_speech_rate": "rate", "set_speech_pitch": "pitch"}
-        bounds = {"set_device_volume": (0, 100), "set_speech_rate": (0.5, 2.0), "set_speech_pitch": (-8.0, 8.0)}
-        texts = []
-        for index, action in enumerate(plan):
-            tool = action["tool"]
-            if action["kind"] == "status":
-                call_id = "server_%s_%d" % (self.turn_id.hex[:10], index)
-                output = await self.tool_context.execute("get_device_status", "{}", call_id)
-                texts.append(describe_control("get_device_status", None, output))
-                continue
-            if action["kind"] == "relative":
-                current = await self._current_control_value(tool)
-                if current is None:
-                    self.reply = "设备没有返回当前值，请直接说调到多少。"
-                    return "fail"
-                value = current + action["delta"]
-            else:
-                value = action["value"]
-            low, high = bounds[tool]
-            value = max(low, min(high, value))
-            value = int(round(value)) if tool == "set_device_volume" else round(float(value), 2)
-            call_id = "server_%s_%d" % (self.turn_id.hex[:10], index)
-            output = await self.tool_context.execute(tool, json.dumps({argnames[tool]: value}, ensure_ascii=False), call_id)
-            texts.append(describe_control(tool, value, output))
-        if not texts:
-            return None
-        self.reply = " ".join(texts)
-        return "ok"
+        status, reply = await execute_control_plan(plan, self.tool_context, self.service.settings, self.turn_id)
+        if reply:
+            self.reply = reply
+        return status
 
     async def release_output(self):
         if self.output_blocked():
@@ -530,6 +494,10 @@ class RealtimeTurn:
                         await self.send("session.update", session=session_config)
                         if json.loads(await self.ws.recv()).get("type") != "session.updated":
                             raise ValueError()
+                        self._last_session_config_hash = self._session_config_hash(
+                            session_config.get("instructions") or "",
+                            session_config.get("tools") or [],
+                        )
                         if self._defer_response:
                             self._session_update_acks.popleft()
                     break
@@ -545,10 +513,15 @@ class RealtimeTurn:
             self.ws_opened_at = monotonic()
             async with asyncio.timeout(15):
                 self.service.rebuild_context(self.session, cfg.history_turns)
+                assistant_content_type = (
+                    "output_text"
+                    if cfg.rt_provider == "bailian" and is_qwen_audio_realtime(cfg.rt_model)
+                    else "text"
+                )
                 for message in self.session.messages:
                     role = message["role"]
                     await self.send("conversation.item.create", item={"type":"message","role":role,
-                        "content":[{"type":"input_text" if role=="user" else "text","text":message["content"]}]})
+                        "content":[{"type":"input_text" if role=="user" else assistant_content_type,"text":message["content"]}]})
         except Exception:
             await self.close()
             error_msg = ("百炼连接失败，请检查北京业务空间、密钥、模型和音色。"
@@ -579,6 +552,40 @@ class RealtimeTurn:
         else:
             silence_bytes = 32000 if self.config.rt_provider == "bailian" else 48000
             await self.send("input_audio_buffer.append", audio=base64.b64encode(bytes(silence_bytes)).decode())
+
+    async def _try_pure_control_fastpath(self) -> bool:
+        pure_plan = is_pure_control_command(self.user, self.session.messages)
+        if not pure_plan:
+            return False
+        allowed_tools = getattr(self.tool_context, "allowed", None) or set()
+        needed_tools = {action["tool"] for action in pure_plan}
+        if any(action["tool"] == "set_device_volume" and action["kind"] == "relative" for action in pure_plan):
+            needed_tools.add("get_device_status")
+        if not (needed_tools <= allowed_tools):
+            return False
+        if self.active_response:
+            self.ignore_responses.add(self.active_response)
+            self.active_response = None
+            with suppress(ConnectionClosed, OSError, RuntimeError, AttributeError):
+                await self.send("response.cancel")
+        self.pending_tools.clear()
+        self.pending_audio.clear()
+        self.reply = ""
+        self._response_text = ""
+        self.held_text = False
+        await self.audio.close()
+        await self.emit("user", self.user)
+        status = await self.server_execute_explicit()
+        self.tool_context.mark_sent([call["call_id"] for call in self.tool_context.calls])
+        if self.source == "device_voice":
+            await self.emit("activity", {"state": "success" if status == "ok" else "error", "turn_id": str(self.turn_id)})
+        if status == "fail":
+            err = self.tool_context.control_error(self.required_controls, self.reply)
+            self.control_failure = err.code if err else "control_failed"
+        self.control_notice = self.reply
+        await self.emit("notice", self.control_notice)
+        await self.finish_notice_as_text()
+        return True
 
     async def receive(self):
         kind = "awaiting_event"
@@ -619,7 +626,6 @@ class RealtimeTurn:
                         self.control_plan_cache = None
                         self.control_continuation = False
                         self.control_notice = ""
-                        self.order_guard.reset_turn()
                         self.tool_rounds = 0
                         self.model_results = []
                         self.usage = None
@@ -661,7 +667,6 @@ class RealtimeTurn:
                     self.transcription_done = True
                     self.tool_context.question = self.user
                     self.tool_context.begin_order_turn(self.user, self.session.history)
-                    self.order_guard.begin(self.user, self.tool_context.allowed)
                     self.control_plan_cache = control_plan(self.user, self.session.messages)
                     self.required_controls = {action["tool"] for action in self.control_plan_cache}
                     self.transcription_ready.set()
@@ -705,10 +710,20 @@ class RealtimeTurn:
                         await self._start_desktop_delegation()
                         continue
 
+                    if await self._try_pure_control_fastpath():
+                        if not self.continuous or self.input_closed:
+                            return
+                        continue
+
                     if self._defer_response:
-                        if (getattr(self.tool_context, "registry", None) is not None
-                                and len(self.tool_context.definitions()) > 5):
-                            self._voice_tool_selection = TextToolSelection(self.tool_context)
+                        if getattr(self.tool_context, "registry", None) is not None:
+                            excluded = set() if context_is_desktop_turn(self.tool_context) else set(DESKTOP_TOOL_NAMES)
+                            eligible = [
+                                item for item in self.tool_context.definitions()
+                                if item.get("function", item)["name"] not in excluded
+                            ]
+                            if len(eligible) > 5:
+                                self._voice_tool_selection = TextToolSelection(self.tool_context, exclude=excluded)
                         self._awaiting_session_update_turn_id = self.turn_id
                         await self.refresh_tools(response_turn_id=self.turn_id)
                     else:
@@ -730,7 +745,6 @@ class RealtimeTurn:
                     "response.text.delta",
                     "response.output_text.delta",
                 }:
-                    self._note_early_output()
                     self._append_transcript_delta(event.get("delta", ""))
                     if self.output_blocked():
                         self.held_text = True
@@ -742,7 +756,6 @@ class RealtimeTurn:
                     if self.output_blocked():
                         self.held_text = True
                 elif kind in {"response.audio.delta", "response.output_audio.delta"}:
-                    self._note_early_output()
                     if getattr(self, "first_audio_ms", None) is None and getattr(self, "started", None) is not None:
                         self.first_audio_ms = int(max(0.0, monotonic() - self.started) * 1000)
                     pcm = base64.b64decode(event["delta"])
@@ -810,7 +823,6 @@ class RealtimeTurn:
                         self.pending_tools.clear()
                         self.tool_task = asyncio.create_task(self.run_tools(items, self.turn_id, self.tool_context))
                         continue
-                    self.order_guard.finish_without_tools()
                     self.response_done = True
                 if self.response_done and self.transcription_done and not self.saved:
                     error = None if self.control_continuation else self.tool_context.control_error(self.required_controls, self.reply)
@@ -841,10 +853,6 @@ class RealtimeTurn:
                             "elapsed_ms": int(max(0.0, monotonic() - self.started) * 1000) if getattr(self, "started", None) is not None else None,
                             "first_response_ms": getattr(self, "first_audio_ms", None),
                             "history_persisted":self.session.history_persisted,
-                            "order_guard_early_output": self.order_guard.early_output,
-                            "order_guard_discarded": self.order_guard.discarded,
-                            "order_guard_discarded_text_chars": self.order_guard.discarded_text_chars,
-                            "order_guard_discarded_audio_bytes": self.order_guard.discarded_audio_bytes,
                             "sources":self.tool_context.sources(),"tool_calls":self.tool_context.summaries()})
                         self.turns_in_ws += 1
                         if self.saved and not self.input_closed and self.should_rotate_ws():
@@ -993,6 +1001,7 @@ class RealtimeTurn:
                 self._delegating_desktop = False
             return
         turn_planner = None
+        should_close_planner = True
         honest = ""
         try:
             await self._push_tool_ack_if_ready(turn_id)
@@ -1000,18 +1009,31 @@ class RealtimeTurn:
                 return
             if self.source == "device_voice":
                 await self.emit("activity", {"state": "searching", "turn_id": str(turn_id)})
-            planner_factory = getattr(self.service, "planner_factory", None)
-            turn_planner = (planner_factory or OpenAICompatibleProvider)(planner_cfg)
+            if callable(getattr(self.service, "get_desktop_planner", None)):
+                planner_pair: Any = self.service.get_desktop_planner(planner_cfg)
+                turn_planner, should_close_planner = planner_pair
+            else:
+                planner_factory = getattr(self.service, "planner_factory", None)
+                turn_planner = (planner_factory or OpenAICompatibleProvider)(planner_cfg)
+                should_close_planner = True
             self.tool_context.direct_vision = supports_native_vision(planner_cfg.model)
             self.service.rebuild_context(self.session, planner_cfg.history_turns)
-            tool_names = ([item["name"] for item in self.tool_context.definitions()]
-                          if self.tool_context.allowed and self.tool_context.registry is not None else [])
-            system_prompt = build_system_prompt(
-                planner_cfg, "voice", tool_names, self.tool_context.order_state_text() or None,
+            defs = (
+                list(self.tool_context.definitions())
+                if self.tool_context.allowed and self.tool_context.registry is not None
+                else []
             )
+            tool_names = [item["name"] for item in defs]
+            system_prompt = build_system_prompt(planner_cfg, "voice", tool_names)
+            state_getter = (
+                getattr(self.tool_context, "turn_state_text", None)
+                or getattr(self.tool_context, "order_state_text", None)
+            )
+            turn_state = str(state_getter()) if callable(state_getter) else ""
+            ephemeral = build_turn_ephemeral_note(turn_state or None)
             messages = [{"role": "system", "content": system_prompt}]
             messages.extend(self.session.messages)
-            messages.append({"role": "user", "content": question})
+            messages.append({"role": "user", "content": f"{question}\n\n{ephemeral}"})
             tool_conv = ToolConversation(turn_planner, self.tool_context)
             result = await tool_conv.complete(messages)
             if self.turn_id != turn_id:
@@ -1048,9 +1070,13 @@ class RealtimeTurn:
         finally:
             if self.turn_id == turn_id:
                 self._delegating_desktop = False
-            if turn_planner is not None and hasattr(turn_planner, "close"):
-                with suppress(Exception):
-                    await turn_planner.close()
+            if turn_planner is not None:
+                if should_close_planner and hasattr(turn_planner, "close"):
+                    with suppress(Exception):
+                        await turn_planner.close()
+                elif not should_close_planner and hasattr(self.service, "release_provider"):
+                    with suppress(Exception):
+                        await self.service.release_provider(turn_planner)
             if self.tool_task is asyncio.current_task():
                 self.tool_task = None
         if self.turn_id != turn_id or not honest:
@@ -1072,28 +1098,40 @@ class RealtimeTurn:
                     and any(item.get("name") in _ACK_TRIGGER_TOOLS for item in items)
                     and not self.output_blocked()):
                 await self._push_tool_ack_if_ready(turn_id)
-            outputs = []
-            for item in items:
-                if item.get("name") in MUTATING_CONTROL_TOOLS:
-                    await self.transcription_ready.wait()
-                if self.turn_id != turn_id:
-                    return
+            concurrent_readonly = (
+                len(items) > 1
+                and not any(item.get("name") in MUTATING_CONTROL_TOOLS for item in items)
+                and all(is_readonly_tool(context, item.get("name", "")) for item in items)
+            )
+            if concurrent_readonly:
                 if self.source == "device_voice":
                     await self.emit("activity", {"state": "searching", "turn_id": str(turn_id)})
-                output = await context.execute(item.get("name", ""), item.get("arguments", "{}"), item["call_id"])
-                outputs.append(output)
-                if self.turn_id != turn_id:
-                    return
+                outputs = list(await asyncio.gather(*(
+                    context.execute(item.get("name", ""), item.get("arguments", "{}"), item["call_id"])
+                    for item in items
+                )))
+            else:
+                outputs = []
+                for item in items:
+                    if item.get("name") in MUTATING_CONTROL_TOOLS:
+                        await self.transcription_ready.wait()
+                    if self.turn_id != turn_id:
+                        return
+                    if self.source == "device_voice":
+                        await self.emit("activity", {"state": "searching", "turn_id": str(turn_id)})
+                    outputs.append(await context.execute(item.get("name", ""), item.get("arguments", "{}"), item["call_id"]))
+            if self.turn_id != turn_id:
+                return
+            calls_by_id = {call["call_id"]: call for call in getattr(context, "calls", ())}
+            for item, output in zip(items, outputs, strict=True):
                 if self.source == "device_voice":
-                    call = context.calls[-1]
+                    call = calls_by_id.get(item["call_id"]) or (context.calls[-1] if getattr(context, "calls", None) else {})
                     if call.get("error_code") in {
-                        "order_confirmation_required",
-                        "order_confirmation_denied",
                         "confirmation_required",
                         "confirmation_denied",
                     }:
                         activity = "clarification"
-                    elif (call["status"] == "ok" and (call.get("http_status") or 200) < 400
+                    elif (call.get("status") == "ok" and (call.get("http_status") or 200) < 400
                           and not (isinstance(output, dict) and output.get("error"))
                           and (item.get("name") not in {"set_device_volume", "get_device_status"}
                                or isinstance(output, dict) and output.get("verified") is True)):
@@ -1108,16 +1146,7 @@ class RealtimeTurn:
                 context.mark_sent([item["call_id"]])
             if self.turn_id != turn_id:
                 return
-            guard_result = self.order_guard.finish_tool_outputs(outputs)
-            if guard_result == "discard":
-                # 订单编号未确认：首响应里的“这就去查/错误编号”不播；确认问句由后续响应生成。
-                self.order_guard.mark_discarded(len(self.reply or ""), sum(len(item) for item in self.pending_audio))
-                self.pending_audio.clear()
-                self.held_text = False
-                self.reply = ""
-                self._response_text = ""
-            elif guard_result == "release":
-                await self.release_output()
+            await self.release_output()
             await self.refresh_tools()
             self.pending_audio.clear()
             if self.required_controls or self.held_text:
