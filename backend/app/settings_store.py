@@ -132,6 +132,7 @@ class AssistantUpdate(BaseModel):
     tts_rate: float = Field(default=1.0, ge=0.5, le=2.0)
     tts_pitch: float = Field(default=0.0, ge=-8.0, le=8.0)
     tts_timeout_seconds: float = Field(default=60, gt=0, le=120)
+    rt_voice: str | None = Field(default=None, min_length=1, max_length=80)
     weather_enabled: bool | None = None
     weather_default_city: str | None = Field(default=None, max_length=80)
 
@@ -265,7 +266,7 @@ class SettingsStore:
         if isinstance(update, AssistantUpdate) and update.system_prompt is None:
             updates.pop("system_prompt", None)
         if isinstance(update, AssistantUpdate):
-            for extra in ("agent_profile", "weather_enabled", "weather_default_city", "tts_provider"):
+            for extra in ("agent_profile", "weather_enabled", "weather_default_city", "tts_provider", "rt_voice"):
                 if getattr(update, extra, None) is None:
                     updates.pop(extra, None)
         if isinstance(update, CapabilitySettingsUpdate):
@@ -317,7 +318,7 @@ class SettingsStore:
         if isinstance(update, AssistantUpdate) and update.system_prompt is None:
             managed.remove("system_prompt")
         if isinstance(update, AssistantUpdate):
-            for extra in ("agent_profile", "weather_enabled", "weather_default_city", "tts_provider"):
+            for extra in ("agent_profile", "weather_enabled", "weather_default_city", "tts_provider", "rt_voice"):
                 if getattr(update, extra, None) is None:
                     managed.discard(extra)
         if isinstance(update, CapabilitySettingsUpdate):

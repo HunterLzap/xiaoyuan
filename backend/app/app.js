@@ -140,7 +140,6 @@ function navigate(view, push = true, deviceTab = "desktop") {
   closeSidebar(); notice(); refreshControls(); renderSessions();
   if (view === "connections" && state.loaded && savedConfig?.voice_mode === "pipeline" && savedConfig?.api_key_configured && !modelsFetched && !state.busy) queueMicrotask(refreshModelChoices);
   if (view === "role" && state.loaded && !deviceData) loadDevices(true).catch(error => notice(error.message,"error"));
-  if (view === "role") { try { renderVoiceGrid(); } catch (e) {} }
   if (view === "devices") showDeviceTab(deviceTab);
   if (view === "capabilities" || view === "kb") {
     showCapabilityTab(view === "kb" ? "kb" : "tools");
@@ -1117,13 +1116,16 @@ function assistantPayload() {
   // The role description drives the model's words; the speaking style is a separate,
   // short instruction. Reusing the whole role text here overflowed its length limit and
   // made a long persona break voice preview.
+  const rtVoice = el("rt_voice")?.value?.trim() || "";
   return {system_prompt:prompt, agent_profile:profile, tts_provider:el("tts_provider").value, tts_model:selectedSpeechModel(), tts_voice:choice.tts_voice,
     tts_rate:Number(el("tts_rate").value), tts_pitch:Number(el("tts_pitch").value),
-    tts_instruction:SPEAKING_STYLE, tts_timeout_seconds:savedTtsConfig?.tts_timeout_seconds ?? 60};
+    tts_instruction:SPEAKING_STYLE, tts_timeout_seconds:savedTtsConfig?.tts_timeout_seconds ?? 60,
+    ...(rtVoice ? {rt_voice: rtVoice} : {})};
 }
 function assistantDirty() {
   const changed = el("system_prompt").value.trim() !== (savedConfig?.system_prompt || "")
     || (el("agent_profile")?.value?.trim() || "") !== (savedConfig?.agent_profile || "")
+    || (el("rt_voice")?.value?.trim() || "") !== (savedConfig?.rt_voice || "")
     || el("tts_provider").value !== (savedTtsConfig?.tts_provider || "mimo")
     || selectedSpeechModel() !== savedTtsConfig?.tts_model
     || voiceChoice().tts_voice !== savedTtsConfig?.tts_voice
@@ -1420,15 +1422,23 @@ async function loadQwenVoices() {
   }
   syncRealtimeVoices();
 }
+function syncRealtimeSampleControls() {
+  const picker = el("rt-voice-picker"), field = el("rt_voice");
+  if (!picker || !field) return;
+  const selected = picker.selectedOptions[0];
+  el("rt-sample-button").disabled = !selected?.dataset.sample && !selected?.dataset.qwenClone && !(selected?.dataset.unlisted && field.value);
+  el("rt-delete-clone").hidden = !selected?.dataset.qwenClone;
+}
 function syncRealtimeVoices() {
   const picker = el("rt-voice-picker"), field = el("rt_voice");
   const system = el("rt_provider").value === "bailian" && isBailianVoiceModel(el("rt_model").value);
   picker.hidden = !system; field.hidden = system;
   el("rt-voice-label").htmlFor = system ? picker.id : field.id;
   el("rt-sample-button").hidden = !system;
-  el("rt-clone-button").hidden = !system;
-  el("rt-delete-clone").hidden = !system;
-  if (!system) return;
+  if (!system) {
+    el("rt-delete-clone").hidden = true;
+    return;
+  }
   picker.querySelectorAll("[data-qwen-clone]").forEach(option => option.remove());
   for (const voice of qwenVoices) {
     const option = new Option(`${voice.name}（复刻）`, voice.voice);
@@ -1442,67 +1452,19 @@ function syncRealtimeVoices() {
     const current = new Option(field.value === "longanlingxin" ? "龙安灵心" : "当前自定义音色",field.value);
     current.dataset.unlisted = "1"; picker.add(current); picker.value = field.value;
   }
-  const selected = picker.selectedOptions[0];
-  el("rt-sample-button").disabled = !selected?.dataset.sample && !selected?.dataset.qwenClone && !(selected?.dataset.unlisted && field.value);
-  el("rt-delete-clone").hidden = !selected?.dataset.qwenClone;
-  renderVoiceGrid();
+  syncRealtimeSampleControls();
 }
-el("rt-voice-picker").addEventListener("input", () => {
-  stopRealtimeSample(); el("rt_voice").value = el("rt-voice-picker").value;
-  const selected = el("rt-voice-picker").selectedOptions[0];
-  el("rt-delete-clone").hidden = !selected?.dataset.qwenClone;
-  dirty(); renderVoiceGrid();
-});
-let voiceGridExpanded = false;
-function voiceCardLabel(opt) { const raw = (opt.textContent || opt.value || "").replace(/（[^）]*）\s*$/g, "").replace(/\s+/g, " ").trim(); return raw || opt.value || "音色"; }
-function selectVoiceOption(value, sample) {
-  const picker = el("rt-voice-picker"); if (!picker) return;
-  picker.value = value;
-  picker.dispatchEvent(new Event("input", { bubbles: true }));
-  picker.dispatchEvent(new Event("change", { bubbles: true }));
-  if (typeof dirty === "function") dirty();
-  renderVoiceGrid();
-  if (sample) { const sb = el("rt-sample-button"); if (sb) sb.click(); }
+function onRealtimeVoicePicked() {
+  stopRealtimeSample();
+  el("rt_voice").value = el("rt-voice-picker").value;
+  syncRealtimeSampleControls();
+  assistantDirty();
+  dirty();
 }
-function renderVoiceGrid() {
-  const grid = el("voice-grid"), picker = el("rt-voice-picker");
-  if (!grid || !picker) return;
-  const opts = Array.from(picker.options);
-  const current = picker.value;
-  const currentOpt = opts.find(o => o.value === current) || null;
-  const cloned = opts.filter(o => o.dataset.qwenClone && o.value !== current);
-  const presets = opts.filter(o => !o.dataset.qwenClone && !o.dataset.unlisted && o.value !== current);
-  const shown = [];
-  const push = o => { if (o && !shown.includes(o)) shown.push(o); };
-  push(currentOpt);
-  cloned.forEach(push);
-  const desired = 4;
-  const presetLimit = voiceGridExpanded ? presets.length : Math.max(0, desired - shown.length);
-  presets.slice(0, presetLimit).forEach(push);
-  grid.replaceChildren();
-  for (const o of shown) {
-    const card = node("div", "voice-card" + (o.value === current ? " selected" : ""));
-    card.setAttribute("role", "button"); card.tabIndex = 0;
-    const name = node("span", "voice-card-name", voiceCardLabel(o));
-    const side = node("span", "voice-card-side");
-    if (o.value === current) side.append(node("span", "soft-badge green", "已选用"));
-    const sampleBtn = node("button", "voice-card-sample", "试听"); sampleBtn.type = "button";
-    sampleBtn.addEventListener("click", e => { e.stopPropagation(); selectVoiceOption(o.value, true); });
-    side.append(sampleBtn);
-    card.append(name, side);
-    card.addEventListener("click", () => selectVoiceOption(o.value, false));
-    card.addEventListener("keydown", e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); selectVoiceOption(o.value, false); } });
-    grid.append(card);
-  }
-  const hasMore = !voiceGridExpanded && (presets.length > presetLimit);
-  if (voiceGridExpanded || hasMore) {
-    const more = node("button", "voice-more", voiceGridExpanded ? "收起音色" : "展开全部 " + opts.length + " 个音色");
-    more.type = "button"; more.addEventListener("click", () => { voiceGridExpanded = !voiceGridExpanded; renderVoiceGrid(); });
-    grid.append(more);
-  }
-}
+el("rt-voice-picker").addEventListener("input", onRealtimeVoicePicked);
+el("rt-voice-picker").addEventListener("change", onRealtimeVoicePicked);
 if (el("role-clone-button")) el("role-clone-button").addEventListener("click", () => { const b = el("rt-clone-button"); if (b) b.click(); });
-renderVoiceGrid();
+syncRealtimeVoices();
 for (const id of ["rt_model","rt_provider"]) el(id).addEventListener("input",stopRealtimeSample);
 el("rt-sample-button").addEventListener("click", async () => {
   const audio = el("rt-sample"), button = el("rt-sample-button");
@@ -1573,7 +1535,9 @@ el("qwen-clone-form").addEventListener("submit", async event => {
     el("rt_voice").value = data.voice;
     syncRealtimeVoices();
     el("rt-voice-picker").value = data.voice;
+    syncRealtimeSampleControls();
     el("qwen-clone-dialog").close();
+    assistantDirty();
     dirty();
     notice(`已生成「${data.name}」，点试听确认后保存。`, "success");
   } catch (error) {
@@ -1591,6 +1555,7 @@ el("rt-delete-clone").addEventListener("click", async () => {
     el("rt_voice").value = "Tina";
     await loadQwenVoices();
     syncRealtimeVoices();
+    assistantDirty();
     dirty();
     notice("已删除复刻音色。", "success");
   } catch (error) {

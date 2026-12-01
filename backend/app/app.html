@@ -134,18 +134,10 @@
           <section id="voice-pane" class="assistant-section card-soft" aria-label="声音与表达">
             <div class="card-soft-head"><h2 class="card-soft-title"><span class="ic-badge yellow"><svg><use href="#i-mic"/></svg></span>声音与表达</h2><button id="role-clone-button" type="button" class="btn-soft sm header-btn">复刻新音色</button></div>
             <div class="card-soft-body">
-              <div class="voice-grid" id="voice-grid"></div>
-              <div class="field-row">
-                <div class="field-label-bar"><span class="field-label">语速</span><span id="tts_rate-value" class="val-pill">1.00x</span></div>
-                <div class="voice-inline tuning"><input id="tts_rate" type="range" min="0.5" max="2" step="0.05" value="1"><button id="tuning-reset" type="button" class="btn-soft sm">恢复默认</button></div>
-              </div>
-              <div class="field-row">
-                <div class="field-label-bar"><span class="field-label">音调</span><span id="tts_pitch-value" class="val-pill">0</span></div>
-                <div class="voice-inline tuning"><input id="tts_pitch" type="range" min="-8" max="8" step="1" value="0"></div>
-              </div>
-              <div hidden class="rt-voice-source">
-                <label id="rt-voice-label" for="rt-voice-picker">音色</label>
-                <select id="rt-voice-picker"><option value="longanqian_v3.1">龙安浅（默认）</option>
+              <div class="field-row" id="rt-voice-row">
+                <label class="field-label" id="rt-voice-label" for="rt-voice-picker">音色</label>
+                <div class="voice-inline voice-select-row">
+                  <select class="select-box" id="rt-voice-picker"><option value="longanqian_v3.1">龙安浅（默认）</option>
 <option value="Tina" data-sample="https://help-static-aliyun-doc.aliyuncs.com/file-manage-files/zh-CN/20260323/qxmfgt/f6009_%E7%94%9C%E7%94%9C_Tina.wav">甜甜</option>
 <option value="Cindy" data-sample="https://help-static-aliyun-doc.aliyuncs.com/file-manage-files/zh-CN/20260323/qjtgkt/f1003_b_%E6%9E%97%E6%AC%A3%E5%AE%9C_Cindy.wav">林欣宜</option>
 <option value="Liora Mira" data-sample="https://help-static-aliyun-doc.aliyuncs.com/file-manage-files/zh-CN/20260323/ltpizj/czr-f2810_%E6%B8%85%E6%AC%A2_LioraMira.wav">清欢</option>
@@ -201,12 +193,21 @@
 <option value="Bea" data-sample="https://help-static-aliyun-doc.aliyuncs.com/file-manage-files/zh-CN/20260322/tynesj/f01_%E9%9B%85%E5%A8%9C_Bea.wav">雅娜</option>
 <option value="Chloe" data-sample="https://help-static-aliyun-doc.aliyuncs.com/file-manage-files/zh-CN/20260322/ikcrfq/f07_msa_%E6%80%9D%E6%80%A1_Chloe.wav">思怡</option>
 <option value="Emilien" data-sample="https://help-static-aliyun-doc.aliyuncs.com/file-manage-files/zh-CN/20260323/hwemvh/m1001_%E5%9F%83%E7%B1%B3%E5%B0%94%E5%AE%89_Emilien.wav">埃米尔安</option></select>
-                <input id="rt_voice" maxlength="200" hidden>
-                <button type="button" id="rt-sample-button" class="btn-soft sm">试听</button>
-                <button type="button" id="rt-clone-button" class="btn-soft sm">新建复刻</button>
-                <button type="button" id="rt-delete-clone" class="text-button" hidden>删除</button>
+                  <input class="input-box" id="rt_voice" maxlength="200" hidden>
+                  <button type="button" id="rt-sample-button" class="btn-soft sm">试听</button>
+                  <button type="button" id="rt-delete-clone" class="btn-soft sm" hidden>删除</button>
+                  <button type="button" id="rt-clone-button" class="btn-soft sm" hidden>新建复刻</button>
+                </div>
                 <p id="rt-sample-error" class="small-note" role="status" hidden></p>
                 <audio id="rt-sample" preload="none" hidden></audio>
+              </div>
+              <div class="field-row">
+                <div class="field-label-bar"><span class="field-label">语速</span><span id="tts_rate-value" class="val-pill">1.00x</span></div>
+                <div class="voice-inline tuning"><input id="tts_rate" type="range" min="0.5" max="2" step="0.05" value="1"><button id="tuning-reset" type="button" class="btn-soft sm">恢复默认</button></div>
+              </div>
+              <div class="field-row">
+                <div class="field-label-bar"><span class="field-label">音调</span><span id="tts_pitch-value" class="val-pill">0</span></div>
+                <div class="voice-inline tuning"><input id="tts_pitch" type="range" min="-8" max="8" step="1" value="0"></div>
               </div>
               <div hidden class="tts-preview-source">
                 <input id="tts-text" maxlength="500" value="你好，我是小圆，很高兴认识你。">
@@ -538,9 +539,9 @@
   </dialog>
   <div id="api-workbench" class="api-workbench-page" hidden aria-label="API 配置工作台">
     <div class="api-workbench-modal" role="dialog" aria-modal="true" aria-labelledby="api-workbench-title">
-    <header class="api-workbench-header"><div><h2 id="api-workbench-title">API 配置工作台</h2><p class="small-note">调试业务接口，保存为 Agent 技能工具。</p></div><button id="api-workbench-close" type="button" class="icon-button" aria-label="关闭 API 工作台"><svg aria-hidden="true"><use href="#i-close"/></svg></button></header>
+    <header class="api-workbench-header"><div class="api-workbench-title-wrap"><span class="ic-badge neutral"><svg><use href="#i-wrench"/></svg></span><h2 id="api-workbench-title">API 配置工作台</h2></div><button id="api-workbench-close" type="button" class="icon-button" aria-label="关闭 API 工作台"><svg aria-hidden="true"><use href="#i-close"/></svg></button></header>
     <div class="api-workbench-layout">
-      <aside class="api-request-sidebar" aria-label="保存的接口"><div class="api-sidebar-heading"><strong>接口列表</strong><button id="api-new-request" type="button" class="text-button">新建</button></div><input id="api-request-search" type="search" placeholder="搜索接口" aria-label="搜索保存的接口"><div id="api-request-list"></div></aside>
+      <aside class="api-request-sidebar" aria-label="保存的接口"><div class="api-sidebar-heading"><strong>接口列表</strong><button id="api-new-request" type="button" class="btn-soft sm">+ 新建</button></div><input id="api-request-search" type="search" placeholder="搜索接口" aria-label="搜索保存的接口"><div id="api-request-list"></div></aside>
       <div class="api-request-main">
         <div class="api-request-title"><strong id="api-current-name">未保存的请求</strong><span id="api-draft-state" class="small-note"></span><button id="api-json-test" type="button" class="secondary-button" hidden>测试草稿</button></div>
         <nav class="api-workbench-tabs" aria-label="配置方式"><button id="api-mode-visual" type="button" aria-pressed="true">可视化配置</button><button id="api-mode-json" type="button" aria-pressed="false">JSON 定义</button></nav>
@@ -556,11 +557,11 @@
             </div>
             <div class="api-desc-row"><label for="tool-description">接口描述：<span class="api-req">*</span></label><input id="tool-description" maxlength="1000" required placeholder="何时调用、用途与返回内容"></div>
             <nav id="api-request-tabs" class="api-workbench-tabs" role="tablist" aria-label="请求内容"><button type="button" role="tab" id="api-tab-params" aria-controls="api-pane-params" aria-selected="true" data-api-tab="params">参数</button><button type="button" role="tab" id="api-tab-headers" aria-controls="api-pane-headers" aria-selected="false" data-api-tab="headers">请求头</button><button type="button" role="tab" id="api-tab-auth" aria-controls="api-pane-auth" aria-selected="false" data-api-tab="auth">身份验证</button><button type="button" role="tab" id="api-tab-body" aria-controls="api-pane-body" aria-selected="false" data-api-tab="body">请求体</button></nav>
-            <section id="api-pane-params" role="tabpanel" aria-labelledby="api-tab-params" class="api-request-pane"><div class="api-pane-title">查询参数</div><div id="api-params" class="api-keyvalue-table"></div><button id="api-add-param" type="button" class="text-button">＋ 添加</button></section>
-            <section id="api-pane-headers" role="tabpanel" aria-labelledby="api-tab-headers" class="api-request-pane" hidden><div class="api-pane-title">请求头</div><div id="api-headers" class="api-keyvalue-table"></div><button id="api-add-header" type="button" class="text-button">＋ 添加</button></section>
+            <section id="api-pane-params" role="tabpanel" aria-labelledby="api-tab-params" class="api-request-pane"><div class="api-pane-title">查询参数</div><div id="api-params" class="api-keyvalue-table"></div><button id="api-add-param" type="button" class="btn-soft sm">+ 添加</button></section>
+            <section id="api-pane-headers" role="tabpanel" aria-labelledby="api-tab-headers" class="api-request-pane" hidden><div class="api-pane-title">请求头</div><div id="api-headers" class="api-keyvalue-table"></div><button id="api-add-header" type="button" class="btn-soft sm">+ 添加</button></section>
             <section id="api-pane-auth" role="tabpanel" aria-labelledby="api-tab-auth" class="api-request-pane" hidden><div class="api-auth-grid"><label>鉴权类型<select id="api-auth-type"><option value="none">无鉴权</option><option value="bearer">Bearer Token</option><option value="header">自定义请求头</option><option value="basic">Basic Auth</option></select></label><label id="api-secret-action-row">已存凭据<select id="api-secret-action"><option value="keep">保留</option><option value="replace">替换</option><option value="clear">清除</option></select></label><label id="api-auth-header-row">鉴权请求头<input id="tool-auth-header" value="Authorization" maxlength="64"></label><label id="api-auth-scheme-row">前缀<select id="tool-auth-scheme"><option value="Bearer">Bearer</option><option value="raw">原值</option></select></label><label id="api-auth-username-row">用户名<input id="api-auth-username" autocomplete="off"></label><label id="api-auth-token-row">Token<input id="tool-key" type="password" autocomplete="new-password" spellcheck="false"></label><label id="api-auth-password-row">密码<input id="api-auth-password" type="password" autocomplete="new-password"></label></div><p id="tool-key-state" class="small-note">密钥仅保存于服务端，不写入浏览器存储。</p></section>
-            <section id="api-pane-body" role="tabpanel" aria-labelledby="api-tab-body" class="api-request-pane" hidden><div class="api-pane-title">请求体（模型参数）</div><div class="api-schema-section"><div class="capability-heading"><h3 id="api-input-title">参数</h3><button id="api-input-add" type="button" class="text-button">＋ 添加参数</button></div><div id="api-input-table" class="api-schema-table"></div></div></section>
-            <section class="api-output-block" aria-labelledby="api-output-title"><div class="capability-heading"><h3 id="api-output-title">输出</h3><button id="api-output-add" type="button" class="text-button">＋ 添加</button></div><div id="api-output-table" class="api-schema-table"></div></section>
+            <section id="api-pane-body" role="tabpanel" aria-labelledby="api-tab-body" class="api-request-pane" hidden><div class="api-pane-title">请求体（模型参数）</div><div class="api-schema-section"><div class="capability-heading"><h3 id="api-input-title">参数</h3><button id="api-input-add" type="button" class="btn-soft sm">+ 添加参数</button></div><div id="api-input-table" class="api-schema-table"></div></div></section>
+            <section class="api-output-block" aria-labelledby="api-output-title"><div class="capability-heading"><h3 id="api-output-title">输出</h3><button id="api-output-add" type="button" class="btn-soft sm">+ 添加</button></div><div id="api-output-table" class="api-schema-table"></div></section>
           </fieldset>
           <fieldset id="tool-editor-fields">
             <details class="api-advanced"><summary>高级设置</summary>
@@ -571,7 +572,7 @@
               <label class="api-body-mode">正文类型<select id="api-body-mode"><option value="none">无正文</option><option value="json">JSON</option><option value="text">Text</option><option value="form">Form（urlencoded）</option></select></label>
               <div id="api-body-secret-controls"><label class="checkbox-control"><input id="api-body-secret" type="checkbox">正文包含敏感信息（保存后隐藏）</label><label id="api-body-secret-action-row" class="api-body-mode" hidden>已存正文<select id="api-body-secret-action"><option value="keep">保留</option><option value="replace">替换</option><option value="clear">清除</option></select></label></div>
               <label id="api-body-text-row" hidden><span class="sr-only">请求正文</span><textarea id="api-body-text" rows="5" spellcheck="false" placeholder="请求正文"></textarea></label>
-              <div id="api-body-form-row" hidden><div id="api-form-fields" class="api-keyvalue-table"></div><button id="api-add-form" type="button" class="text-button">＋ 添加字段</button></div>
+              <div id="api-body-form-row" hidden><div id="api-form-fields" class="api-keyvalue-table"></div><button id="api-add-form" type="button" class="btn-soft sm">+ 添加字段</button></div>
               <textarea id="tool-schema" hidden aria-label="参数 JSON Schema"></textarea><textarea id="tool-output-schema" hidden aria-label="输出 JSON Schema"></textarea>
               <p id="tool-editor-status" class="small-note" role="status"></p>
               <button id="api-save-tool" type="submit" hidden>保存</button>
