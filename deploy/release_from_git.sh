@@ -10,7 +10,7 @@ SERVICE_NAME="${SERVICE_NAME:-xiaodan}"
 APP_USER="${APP_USER:-voice-assistant}"
 APP_GROUP="${APP_GROUP:-voice-assistant}"
 REF="${REF:-main}"
-KEEP_RELEASES="${KEEP_RELEASES:-5}"
+KEEP_RELEASES="${KEEP_RELEASES:-2}"
 PIP_SYNC="auto"
 ROLLBACK_TARGET=""
 NO_FETCH=0
@@ -27,7 +27,7 @@ Usage: release_from_git.sh [options]
   --no-pip-sync              Skip pip install check
   --no-fetch                 Skip git fetch and deploy directly from local mirror ref
   --rollback <release-name>  Switch current symlink to an existing release dir and restart
-  --keep <N>                 Keep latest N releases during pruning (default: 5)
+  --keep <N>                 Keep latest N releases during pruning (default: 2)
   --dry-run                  Print actions without making changes
   -h, --help                 Show this help
 EOF
@@ -170,7 +170,7 @@ log "Exporting ${SHORT_SHA} (${TARGET_COMMIT}) to ${RELEASE_DIR}..."
 if [[ "$DRY_RUN" -eq 0 ]]; then
   mkdir -p "${RELEASE_DIR}"
   git -C "${REPO_DIR}" archive --format=tar "${TARGET_COMMIT}" -- \
-    backend deploy requirements.txt requirements-speech.txt scripts third_party AGENTS.md .env.example \
+    backend deploy requirements.txt .env.example \
     | tar -xf - -C "${RELEASE_DIR}"
 
   ln -sfn "${SHARED_DIR}/.env" "${RELEASE_DIR}/.env"
