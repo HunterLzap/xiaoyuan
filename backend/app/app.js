@@ -78,8 +78,8 @@ function refreshControls() {
   el("new-session").disabled = state.busy;
   el("send").hidden = state.busy;
   el("send").disabled = state.busy || !state.configured || !el("message").value.trim();
-  el("stop-turn").hidden = !state.busy;
-  el("stop-turn").disabled = !state.busy || Boolean(activeTurn?.stopping);
+  el("stop-turn").hidden = false;
+  el("stop-turn").disabled = Boolean(activeTurn?.stopping);
   el("message").disabled = false;
   el("message").placeholder = state.busy ? "运行中，可点右侧停止或输入“停止”…" : "发消息…";
   el("voice-toggle").disabled = state.busy;
@@ -97,7 +97,7 @@ function refreshControls() {
   const label = state.busy ? "正在处理请求…" : state.configured ? "已配置，随时提问" : state.loaded ? "尚未配置模型" : "正在连接本机服务";
   el("composer-state").replaceChildren(node("span", "state-dot"), document.createTextNode(label));
   el("composer-state").classList.toggle("sr-only", !state.busy);
-  el("configure-link").hidden = state.configured;
+  el("configure-link").hidden = true;
   el("context-note").hidden = !state.configured;
   el("role-fields").disabled = state.busy || ttsBusy || !state.loaded || !ttsLoaded;
   el("tts-save").disabled = state.busy || ttsBusy || !state.loaded || !ttsLoaded;
@@ -131,7 +131,7 @@ function navigate(view, push = true, deviceTab = "desktop") {
   if (el("settings-view-heading") && view !== "chat") el("settings-view-heading").textContent = title;
   if (el("header-actions-role")) el("header-actions-role").hidden = view !== "role";
   if (el("header-actions-connections")) el("header-actions-connections").hidden = view !== "connections";
-  if (el("tool-new")) el("tool-new").hidden = view !== "capabilities";
+  if (el("tool-new")) el("tool-new").hidden = true;
   if (el("capability-refresh")) el("capability-refresh").hidden = !(view === "capabilities" || view === "kb");
   el("rename-form").hidden = true; el("view-title").hidden = false;
   const path = appPath({settings:"/settings", connections:"/settings#api", role:"/settings#role", devices:"/devices", capabilities:"/settings#capabilities", kb:"/settings#kb", insights:"/settings#insights", chat:"/"}[view]);
@@ -140,6 +140,7 @@ function navigate(view, push = true, deviceTab = "desktop") {
   closeSidebar(); notice(); refreshControls(); renderSessions();
   if (view === "connections" && state.loaded && savedConfig?.voice_mode === "pipeline" && savedConfig?.api_key_configured && !modelsFetched && !state.busy) queueMicrotask(refreshModelChoices);
   if (view === "role" && state.loaded && !deviceData) loadDevices(true).catch(error => notice(error.message,"error"));
+  if (view === "role") { try { renderVoiceGrid(); } catch (e) {} }
   if (view === "devices") showDeviceTab(deviceTab);
   if (view === "capabilities" || view === "kb") {
     showCapabilityTab(view === "kb" ? "kb" : "tools");
@@ -162,6 +163,15 @@ function syncBulkSessionControls() {
   delBtn.textContent = selectedSessionIds.size ? `删除 (${selectedSessionIds.size})` : "删除";
   delBtn.disabled = state.busy || selectedSessionIds.size === 0;
 }
+const SESSION_BADGE_TONES = [["yellow","i-chat"],["blue","i-search"],["green","i-book"],["neutral","i-cpu"]];
+function sessionTimeText(iso) {
+  if (!iso) return "";
+  const d = new Date(iso); if (isNaN(d.getTime())) return "";
+  const now = new Date();
+  const hh = String(d.getHours()).padStart(2, "0"), mm = String(d.getMinutes()).padStart(2, "0");
+  if (d.toDateString() === now.toDateString()) return hh + ":" + mm;
+  return String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
+}
 function renderSessions() {
   const list = el("session-list"), scrollTop = list.scrollTop; list.replaceChildren();
   const query = el("session-search").value.trim();
@@ -181,8 +191,13 @@ function renderSessions() {
       list.append(row);
     } else {
       const button = node("button", "session-item" + (session.session_id === state.active && state.view === "chat" ? " active" : ""));
-      button.title = session.title; button.append(node("span", "", session.title));
+      button.title = session.title;
       button.setAttribute("aria-current", session.session_id === state.active && state.view === "chat" ? "page" : "false");
+      const tone = SESSION_BADGE_TONES[(list.querySelectorAll(".session-item").length) % SESSION_BADGE_TONES.length];
+      const badge = node("span", "ic-badge " + tone[0]); badge.innerHTML = '<svg><use href="#' + tone[1] + '"/></svg>';
+      const textWrap = node("div", "session-text");
+      textWrap.append(node("div", "session-title", session.title), node("div", "session-time", sessionTimeText(session.updated_at)));
+      button.append(badge, textWrap);
       button.addEventListener("click", () => selectSession(session.session_id)); list.append(button);
     }
   }
@@ -330,28 +345,36 @@ function markdown(text) {
 function messageNode(message) {
   const article = node("article", `message ${message.role}`);
   if (message.role === "user") { article.append(node("div", "user-text", message.content)); return article; }
-  const label = node("div", "assistant-label"); label.append(icon("chat"), document.createTextNode("小圆 助理"));
-  article.append(label, markdown(message.content));
-  const footer = node("div", "message-footer"); const copy = node("button", "icon-button");
+  const row = node("div", "msg-assistant-row");
+  const avatar = node("div", "xy-avatar");
+  avatar.innerHTML = '<span class="xy-avatar-eyes"><span></span><span></span></span><span class="xy-avatar-online"></span>';
+  const card = node("div", "card-assistant");
+  const head = node("div", "card-assistant-head");
+  const capRow = node("div", "capsule-row");
+  let capText = "已收到";
+  if (message.knowledge) capText = "已查资料";
+  else if (Array.isArray(message.tool_calls) && message.tool_calls.length) capText = "已调用 " + message.tool_calls.length + " 个工具";
+  capRow.append(node("span", "capsule green", capText));
+  const detailToggle = node("button", "dotted-link msg-detail-toggle", "详情");
+  detailToggle.type = "button";
+  head.append(capRow, detailToggle);
+  const body = node("div", "card-assistant-body");
+  body.append(markdown(message.content));
+  const detailPanel = node("div", "msg-detail-panel detail-drawer");
+  detailPanel.hidden = true;
+  detailToggle.addEventListener("click", () => { detailPanel.hidden = !detailPanel.hidden; detailToggle.textContent = detailPanel.hidden ? "详情" : "收起"; });
+  const footer = node("div", "message-footer");
+  const copy = node("button", "icon-button");
   copy.setAttribute("aria-label", "复制回答"); copy.title = "复制回答"; copy.append(icon("copy"));
   copy.addEventListener("click", async () => {
-    const current = article.querySelector(".message-body")?.innerText || message.content;
+    const current = body.innerText || message.content;
     try { await navigator.clipboard.writeText(current); notice("回答已复制。", "success"); }
     catch { notice("无法写入剪贴板，请选择回答文字后手动复制。", "error"); }
   });
-  footer.append(copy);
-  const metadata = node("span", "", assistantInfo(message));
-  footer.append(metadata);
-  const detailToggle = node("button", "msg-detail-toggle", "详情 ▾");
-  detailToggle.type = "button";
-  const detailPanel = node("div", "msg-detail-panel");
-  detailPanel.hidden = true;
-  detailToggle.addEventListener("click", () => {
-    detailPanel.hidden = !detailPanel.hidden;
-    detailToggle.textContent = detailPanel.hidden ? "详情 ▾" : "收起 ▴";
-  });
-  footer.append(detailToggle);
-  article.append(footer, detailPanel);
+  footer.append(copy, node("span", "", assistantInfo(message)));
+  card.append(head, body, footer, detailPanel);
+  row.append(avatar, card);
+  article.append(row);
   if (message.knowledge) {
     const sources = node("details", "message-sources");
     sources.append(node("summary", "", message.knowledge.status === "empty" ? "未检索到匹配的官方资料" : `检索了 ${message.knowledge.documents.length} 个资料片段 · 查看来源`));
@@ -364,7 +387,7 @@ function messageNode(message) {
 const TOOL_DISPLAY_NAMES = {
   get_weather: "天气查询",
   web_search: "联网搜索",
-  search_m5stack: "M5 官方资料",
+  search_m5stack: "M5 资料",
   search_personal_knowledge: "个人知识库",
   search_conversation_history: "会话历史",
   get_device_status: "硬件状态",
@@ -399,15 +422,15 @@ function renderApprovalCard(article, message) {
   const card = node("div", `approval-card approval-${status}`);
   const head = node("div", "approval-card-head");
   head.append(node("strong", "", `待确认操作 · ${toolDisplayName(pa.tool_name)}`));
-  head.append(node("span", "approval-status-badge", APPROVAL_STATUS_TEXT[status] || status));
+  head.append(node("span", "sticker-badge yellow", APPROVAL_STATUS_TEXT[status] || status));
   card.append(head);
   if (pa.summary) card.append(node("div", "approval-summary", pa.summary));
   if (status === "pending" && pa.approval_id) {
     const actions = node("div", "approval-actions");
-    const approveBtn = node("button", "primary-button", "确认执行"); approveBtn.type = "button";
-    const leaseBtn = DESKTOP_LEASE_TOOLS.has(pa.tool_name) ? node("button", "secondary-button", "确认并免问电脑操控 (3 分钟)") : null;
+    const approveBtn = node("button", "btn-sticker green sm", "允许本次"); approveBtn.type = "button";
+    const leaseBtn = DESKTOP_LEASE_TOOLS.has(pa.tool_name) ? node("button", "btn-sticker yellow sm", "3 分钟免问") : null;
     if (leaseBtn) leaseBtn.type = "button";
-    const denyBtn = node("button", "secondary-button", "取消执行"); denyBtn.type = "button";
+    const denyBtn = node("button", "btn-sticker red sm", "拒绝"); denyBtn.type = "button";
     const setBusy = flag => {
       approveBtn.disabled = flag; denyBtn.disabled = flag;
       if (leaseBtn) leaseBtn.disabled = flag;
@@ -1431,7 +1454,7 @@ el("rt-voice-picker").addEventListener("input", () => {
   dirty(); renderVoiceGrid();
 });
 let voiceGridExpanded = false;
-function voiceCardLabel(opt) { return (opt.textContent || opt.value || "").replace(/（默认）|（复刻）|（百炼复刻）$/g, "").trim() || opt.value; }
+function voiceCardLabel(opt) { const raw = (opt.textContent || opt.value || "").replace(/（[^）]*）\s*$/g, "").replace(/\s+/g, " ").trim(); return raw || opt.value || "音色"; }
 function selectVoiceOption(value, sample) {
   const picker = el("rt-voice-picker"); if (!picker) return;
   picker.value = value;
@@ -1924,7 +1947,7 @@ function sourceList(sources) {
   return list;
 }
 el("use-knowledge").addEventListener("click", () => { state.useKnowledge = !state.useKnowledge; refreshControls(); if (state.useKnowledge) notice("本条问题会先发送至 M5Stack 官方资料服务检索，再交给模型回答。"); else notice(); });
-function setTheme(theme) { document.documentElement.dataset.theme = theme; remember("atoms3r.theme",theme); el("theme-toggle").setAttribute("aria-label", theme === "dark" ? "切换浅色模式" : "切换深色模式"); }
+function setTheme(theme) { document.documentElement.dataset.theme = theme; remember("atoms3r.theme",theme); el("theme-toggle").setAttribute("aria-label", theme === "dark" ? "切换浅色模式" : "切换深色模式"); const lbl = el("theme-label"); if (lbl) lbl.textContent = theme === "dark" ? "浅色" : "深色"; }
 setTheme(recalled("atoms3r.theme") || (matchMedia("(prefers-color-scheme:dark)").matches ? "dark" : "light"));
 el("theme-toggle").addEventListener("click", () => setTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark"));
 document.addEventListener("keydown", event => {
@@ -2136,11 +2159,7 @@ function desktopToolCard(tool) {
     });
   });
   header.append(toggleLabel);
-  const st = resolveDesktopModelState();
-  card.append(
-    header,
-    node("p", "small-note", `当前主控模型：${st.effectiveModel || "未配置"}`),
-  );
+  card.append(header);
   const actions = node("div", "capability-item-actions");
   const goModels = capabilityButton("模型配置 →", () => {
     navigate("connections");
@@ -2154,20 +2173,20 @@ function desktopToolCard(tool) {
 const CAPABILITY_LABELS = {
   get_weather: "天气查询",
   web_search: "联网搜索",
-  search_m5stack: "M5 官方资料",
+  search_m5stack: "M5 资料",
   desktop_control: "个人电脑操控 (Win/Mac)",
 };
 function capabilityItems() {
+  const byName = name => capabilityState.tools.find(tool => tool.name === name);
   const items = [];
-  const desktop = capabilityState.tools.find(tool => tool.name === "desktop_control");
-  if (desktop) {
-    items.push({key:desktop.name, title:CAPABILITY_LABELS.desktop_control, type:"desktop", available:true, enabled:isSkillActive(desktop), tool:desktop});
-  }
-  for (const tool of capabilityState.tools) {
-    if (tool.name === "get_weather" || tool.name === "desktop_control") continue;
-    if (tool.kind === "personal") continue; // 个人知识库检索在「个人知识库」页签按库直接开关
-    items.push({key:tool.name, title:CAPABILITY_LABELS[tool.name] || tool.name, type:tool.kind, available:true, enabled:isSkillActive(tool), tool});
-  }
+  const web = byName("web_search");
+  if (web) items.push({ key: "web_search", title: "联网搜索", type: "web_search", available: true, enabled: isSkillActive(web), tool: web });
+  const desk = byName("desktop_control");
+  if (desk) items.push({ key: "desktop_control", title: "个人电脑操控", type: "desktop", available: true, enabled: isSkillActive(desk), tool: desk });
+  const m5 = byName("search_m5stack");
+  if (m5) items.push({ key: "search_m5stack", title: "M5 资料", type: "m5", available: true, enabled: isSkillActive(m5), tool: m5 });
+  const httpTools = capabilityState.tools.filter(tool => tool.kind === "http");
+  items.push({ key: "__custom__", title: "自定义接口", type: "custom", available: true, enabled: httpTools.some(tool => isSkillActive(tool)), tools: httpTools });
   return items;
 }
 function capabilityCardIcon(item) {
@@ -2183,9 +2202,10 @@ function capabilityStatusBadge(item) {
 }
 function buildCapabilityCard(item) {
   let card;
-  if (item.type === "weather") card = item.available ? weatherToolCard(item.tool) : weatherUnavailableCard("天气工具当前不可用。");
+  if (item.type === "custom") card = customToolsCard(item.tools || []);
   else if (item.type === "desktop") card = desktopToolCard(item.tool);
-  else if (item.key === "web_search") card = webSearchToolCard(item.tool);
+  else if (item.type === "web_search") card = webSearchToolCard(item.tool);
+  else if (item.type === "m5") card = toolDetailCard(item.tool);
   else card = toolDetailCard(item.tool);
   if (!card) return null;
   card.classList.add("cap-card");
@@ -2199,9 +2219,49 @@ function buildCapabilityCard(item) {
   card.querySelectorAll(".skill-switch").forEach(function (lbl) {
     Array.from(lbl.children).forEach(function (k) { if (k.tagName === "SPAN" && !k.classList.contains("skill-switch-track")) k.remove(); });
   });
-  const head = card.querySelector(".capability-item-header");
-  if (head && !head.querySelector(".status-soft-badge")) {
-    head.insertBefore(capabilityStatusBadge(item), head.lastElementChild);
+  if (item.type !== "custom") {
+    const head = card.querySelector(".capability-item-header");
+    if (head && !head.querySelector(".status-soft-badge")) head.insertBefore(capabilityStatusBadge(item), head.lastElementChild);
+  }
+  return card;
+}
+function capIconBtn(iconName, title, onClick) {
+  const b = node("button", "icon-button cap-icon-btn"); b.type = "button"; b.title = title; b.setAttribute("aria-label", title);
+  b.append(icon(iconName)); b.addEventListener("click", e => { e.stopPropagation(); onClick && onClick(); }); return b;
+}
+function customToolsCard(tools) {
+  const card = node("div", "capability-item");
+  const header = node("div", "capability-item-header");
+  const titleWrap = node("div", "capability-item-title"); titleWrap.append(node("h3", "", "自定义接口"));
+  header.append(titleWrap);
+  const newBtn = node("button", "btn-soft sm", "+ 新建"); newBtn.type = "button";
+  newBtn.addEventListener("click", () => editExternalTool()); header.append(newBtn);
+  card.append(header);
+  if (!tools.length) { card.append(node("p", "small-note", "还没有自定义接口。")); return card; }
+  for (const tool of tools) {
+    const row = node("div", "doc-row");
+    const left = node("div", "doc-left");
+    const badge = node("span", "ic-badge neutral"); badge.innerHTML = '<svg><use href="#i-wrench"/></svg>';
+    const info = node("div", "doc-info");
+    info.append(node("div", "doc-name", tool.name), node("div", "doc-meta", (tool.request?.method || tool.method || "HTTP") + (tool.description ? " · " + tool.description : "")));
+    left.append(badge, info);
+    const right = node("div", "doc-row-actions");
+    const on = isSkillActive(tool);
+    const stateBtn = node("button", "soft-badge" + (on ? " green" : ""), on ? "启用" : "停用"); stateBtn.type = "button"; stateBtn.title = "切换启用";
+    stateBtn.addEventListener("click", () => capabilityAction(async () => { await setSkillEnabled(tool, !on); }));
+    right.append(stateBtn);
+    right.append(capIconBtn("edit", "编辑", () => editExternalTool(tool)));
+    right.append(capIconBtn("trash", "删除", () => {
+      if (!confirm("删除自定义接口「" + tool.name + "」？")) return;
+      capabilityAction(async () => {
+        if (capabilityState.selectionSupported && capabilityState.selectedTools.includes(tool.name)) {
+          await syncAssistantSelection(capabilityState.selectedTools.filter(id => id !== tool.name), capabilityState.selectedKbs);
+        }
+        await request("/api/tools/" + encodeURIComponent(tool.name), "DELETE");
+        updateCapabilityCatalog(await request("/api/tools")); capabilityNotice("接口已删除。");
+      });
+    }));
+    row.append(left, right); card.append(row);
   }
   return card;
 }
@@ -3033,30 +3093,29 @@ function renderKnowledgeDocuments() {
     el("kb-more").hidden = true; return;
   }
   for (const doc of capabilityState.documents) {
+    const ext = ((doc.filename || doc.title || "").toLowerCase().split(".").pop() || "");
+    let tone = "blue";
+    if (ext === "pdf") tone = "red";
+    else if (["csv","xlsx","xls"].includes(ext)) tone = "green";
+    else if (["docx","doc"].includes(ext)) tone = "yellow";
     const row = node("div","doc-row");
     const left = node("div","doc-left");
-    const badge = node("span","ic-badge green"); badge.innerHTML = '<svg><use href="#i-book"/></svg>';
+    const badge = node("span","ic-badge " + tone); badge.innerHTML = '<svg><use href="#i-book"/></svg>';
     const info = node("div","doc-info");
     const title = node("div","doc-name", doc.title || doc.filename || "未命名");
     title.title = doc.title || doc.filename || "";
-    const stMeta = kbStatusMeta(doc.status);
-    const metaText = [doc.group_name || "未分组", stMeta.label, doc.chunks != null ? doc.chunks + " 段" : "片段数未知", doc.updated_at ? insightTime(doc.updated_at) : ""].filter(Boolean).join(" · ");
-    info.append(title, node("div","doc-meta", metaText));
+    info.append(title, node("div","doc-meta", [doc.group_name || "未分组", kbSizeText(doc.size)].filter(Boolean).join(" · ")));
     left.append(badge, info);
     const right = node("div","doc-row-actions");
-    right.append(capabilityButton("查看内容", () => openKbContent(doc)));
-    const more = node("details","kb-row-more"), moreSummary = node("summary","","更多");
-    const menu = node("div","kb-row-menu");
-    menu.append(capabilityButton("改名 / 分组", () => {
+    right.append(capIconBtn("book", "查看内容", () => openKbContent(doc)));
+    right.append(capIconBtn("edit", "改名 / 分组", () => {
       el("kb-rename-dialog").dataset.documentId = doc.id; el("kb-rename-title").value = doc.title; el("kb-rename-group").value = doc.group_name; el("kb-rename-status").textContent = ""; el("kb-rename-dialog").showModal(); el("kb-rename-title").focus();
     }));
-    menu.append(capabilityButton("替换", () => {el("kb-replacement").dataset.documentId = doc.id; el("kb-replacement").value = ""; el("kb-replacement").click();}));
-    menu.append(capabilityButton("删除", () => {
+    right.append(capIconBtn("refresh", "替换", () => {el("kb-replacement").dataset.documentId = doc.id; el("kb-replacement").value = ""; el("kb-replacement").click();}));
+    right.append(capIconBtn("trash", "删除", () => {
       if (!confirm(`删除资料「${doc.title}」及其索引？此操作无法撤销。`)) return;
       capabilityAction(async () => {await request(`/api/knowledge/personal/${encodeURIComponent(doc.id)}`,"DELETE"); el("kb-results").replaceChildren(); ++capabilityState.queryId; await reloadKnowledgeDocuments(); capabilityNotice("资料及其索引已删除。");});
     }));
-    more.append(moreSummary, menu);
-    right.append(more);
     row.append(left, right);
     area.append(row);
   }
@@ -3277,6 +3336,25 @@ function insightEllipsisCell(text) {
 function insightTableNode(value) {const td = node("td"); td.append(value); return td;}
 function insightTableTag(text,variant) {const td = node("td"), tag = node("span","insight-tag",text); tag.dataset.variant = variant; td.append(tag); return td;}
 const INSIGHT_STATUS_LABELS = {complete:"成功",ok:"成功",empty:"未命中",error:"失败",unavailable:"不可用",not_requested:"未调用",cancelled:"已取消",failed:"执行失败",interrupted:"已打断"};
+const INSIGHT_ERROR_LABELS = {
+  web_search_upstream_error: "联网搜索上游异常",
+  tools_already_loaded: "工具重复加载",
+  desktop_node_offline: "电脑节点离线",
+  model_timeout: "模型响应超时",
+  model_upstream_error: "模型上游异常",
+  asr_failed: "语音识别失败",
+  tts_failed: "语音合成失败",
+  tool_call_failed: "工具调用失败",
+  approval_expired: "确认已超时",
+  approval_closed: "确认已关闭",
+};
+function insightErrorLabel(item) {
+  const code = item.code || "";
+  if (INSIGHT_ERROR_LABELS[code]) return INSIGHT_ERROR_LABELS[code];
+  const msg = (item.message || "").trim();
+  if (msg && /[\u4e00-\u9fa5]/.test(msg)) return msg.slice(0, 18);
+  return "运行异常";
+}
 function renderInsightRecords(kind, data) {
   const area = el(`insights-${kind}`), panel = insightState[kind]; area.replaceChildren();
   el(`insights-${kind}-meta`).textContent = `共 ${data.total} 条`;
@@ -3285,54 +3363,51 @@ function renderInsightRecords(kind, data) {
     const labelEl = el("insights-tab-errors-label");
     if (labelEl) labelEl.textContent = data.total > 0 ? `异常 (${data.total})` : "异常";
   }
-  if (!data.items.length) {area.append(node("p","insight-empty",panel.offset ? "本页已无记录，请返回上一页或刷新。" : insightFiltersActive(kind) ? "没有匹配的记录，试试调整搜索或筛选条件。" : kind === "errors" ? "暂无异常报错记录。" : "尚无记录。实际问答或调用后可在这里查看。")); return;}
-  const sourceLabels = {text:"文字",voice:"网页语音",device:"硬件设备"};
+  if (!data.items.length) { area.append(node("p","insight-empty",panel.offset ? "本页已无记录，请返回上一页或刷新。" : insightFiltersActive(kind) ? "没有匹配的记录，试试调整搜索或筛选条件。" : kind === "errors" ? "暂无异常报错记录。" : "尚无记录。实际问答或调用后可在这里查看。")); return; }
   const errSourceLabels = {device:"语音硬件",desktop:"桌面节点",model:"模型与语音",tool:"工具调用",system:"服务端"};
-  const table = node("table","insight-table"), head = node("thead"), hr = node("tr"), body = node("tbody");
-  const columns = kind === "errors"
-    ? ["模块","错误码","报错内容与上下文","时间"]
-    : kind === "kb"
-      ? ["问题","回答类型","得到的答案","时间","操作"]
-      : kind === "tools"
-        ? ["工具","状态","请求摘要","耗时","时间","操作"]
-        : ["对话标题","轮次 / 工具","模型","状态","最后活跃","操作"];
-  for (const label of columns) {const th = node("th","",label); th.scope = "col"; hr.append(th);}
-  head.append(hr); table.append(head,body);
   for (const item of data.items) {
-    const tr = node("tr","insight-row"), time = node("time","small-note",insightTime(item.ts));
-    if (kind === "errors") {
-      const msgCell = node("td", "insight-text-cell");
-      msgCell.append(node("div", "", item.message || item.code));
-      if (item.detail) {
-        const det = node("details", "");
-        det.append(node("summary", "small-note", "上下文详情"), node("pre", "insight-json", insightJson(item.detail)));
-        msgCell.append(det);
-      }
-      tr.append(insightTableTag(errSourceLabels[item.source] || item.source || "系统", "type"), insightTableCell(item.code || "error"), msgCell, insightTableNode(time));
-      body.append(tr);
-      continue;
-    }
-    const detail = node("div","insight-row-actions");
+    const row = node("div","doc-row insight-doc-row");
+    const left = node("div","doc-left");
+    let tone = "neutral", iconName = "i-list", titleText = "", metaText = "";
+    const actions = node("div","doc-row-actions");
+    const time = node("span","doc-meta", insightTime(item.ts));
     const itemId = kind === "traces" ? item.session_id : item.id;
-    const view = capabilityButton("详情",() => openInsightDetail(kind, itemId));
-    const remove = node("button","icon-button insight-remove"); remove.type = "button"; remove.append(icon("trash"));
-    remove.setAttribute("aria-label",`删除${kind === "kb" ? "知识库" : kind === "tools" ? "工具调用" : "对话历史"}记录 ${itemId}`); remove.title = "删除记录";
+    const detailBtn = capabilityButton("详情",() => openInsightDetail(kind, itemId));
+    const remove = node("button","icon-button insight-remove"); remove.type = "button"; remove.append(icon("trash")); remove.title = "删除记录"; remove.setAttribute("aria-label","删除记录");
     const delTarget = kind === "traces" ? {...item, id: item.session_id, question: item.title || item.session_id} : item;
-    remove.addEventListener("click",() => openInsightDelete(kind, delTarget)); detail.append(view,remove);
-    if (kind === "kb") {
-      tr.append(insightEllipsisCell(item.question ?? item.query_summary ?? "未记录"),insightTableTag(insightAnswerType(item.answer_type),"type"),insightEllipsisCell(item.answer || "暂无生成回答"),insightTableNode(time),insightTableNode(detail));
+    remove.addEventListener("click", () => openInsightDelete(kind, delTarget));
+    if (kind === "errors") {
+      tone = "red"; iconName = "i-alert";
+      titleText = insightErrorLabel(item);
+      metaText = (item.message || "").slice(0, 40);
+      const det = node("details","insight-more");
+      det.append(node("summary","small-note","上下文详情"), node("pre","insight-json", insightJson({code:item.code, message:item.message, detail:item.detail})));
+      actions.append(node("span","soft-badge", errSourceLabels[item.source] || item.source || "系统"), time, det);
+    } else if (kind === "kb") {
+      tone = "blue"; iconName = "i-book";
+      titleText = item.question ?? item.query_summary ?? "未记录";
+      metaText = (item.answer || "暂无生成回答").slice(0, 40);
+      actions.append(node("span","soft-badge", insightAnswerType(item.answer_type)), time, detailBtn, remove);
     } else if (kind === "tools") {
-      const status = node("span","insight-status",INSIGHT_STATUS_LABELS[item.status] || item.status || "未提供"); status.dataset.state = item.status || "unknown";
-      tr.append(insightEllipsisCell(item.tool_name || "未提供"),insightTableNode(status),insightEllipsisCell(item.query_summary || "未提供"),insightTableCell(insightNumber(item.elapsed_ms," ms")),insightTableNode(time),insightTableNode(detail));
+      iconName = "i-plug";
+      titleText = toolDisplayName(item.tool_name || item.name) || "未提供";
+      metaText = (item.query_summary || "未提供").slice(0, 40);
+      const st = node("span","insight-status", INSIGHT_STATUS_LABELS[item.status] || item.status || "未提供"); st.dataset.state = item.status || "unknown";
+      actions.append(st, node("span","doc-meta", insightNumber(item.elapsed_ms," ms")), time, detailBtn, remove);
     } else {
-      const status = node("span","insight-status",INSIGHT_STATUS_LABELS[item.latest_status] || item.latest_status || "未提供"); status.dataset.state = item.latest_status || "unknown";
-      const counts = `${item.turn_count || 0} 轮${item.tool_call_count ? ` · ${item.tool_call_count} 次工具` : ""}`;
-      const models = Array.isArray(item.models) && item.models.length ? item.models.join(" / ") : "未提供";
-      tr.append(insightEllipsisCell(item.title || "未命名对话"),insightTableCell(counts),insightEllipsisCell(models),insightTableNode(status),insightTableNode(time),insightTableNode(detail));
+      iconName = "i-chat";
+      titleText = item.title || "未命名对话";
+      metaText = `${item.turn_count || 0} 轮${item.tool_call_count ? ` · ${item.tool_call_count} 次工具` : ""}`;
+      const st = node("span","insight-status", INSIGHT_STATUS_LABELS[item.latest_status] || item.latest_status || "未提供"); st.dataset.state = item.latest_status || "unknown";
+      actions.append(st, time, detailBtn, remove);
     }
-    body.append(tr);
+    const badge = node("span","ic-badge " + tone); badge.innerHTML = '<svg><use href="#' + iconName + '"/></svg>';
+    const info = node("div","doc-info");
+    info.append(node("div","doc-name", String(titleText || "未记录")), node("div","doc-meta", String(metaText || "")));
+    left.append(badge, info);
+    row.append(left, actions);
+    area.append(row);
   }
-  area.append(table);
 }
 const insightDetailState = {kind:null, item:null};
 function insightSourceText(source) {return [source.filename || "文件名未提供", source.page != null ? `第 ${source.page} 页` : null, source.ordinal != null ? `片段 ${source.ordinal}` : null].filter(Boolean).join(" · ");}
@@ -3894,9 +3969,9 @@ function renderDevice(data, populate = false) {
   el("device-preferences-fields").disabled = deviceBusy;
   el("device-copy-local").disabled = deviceBusy || !(data.ota_url || data.local_ota_url);
   el("device-copy-original").disabled = deviceBusy || !data.setup?.original_ota_url;
-  el("device-recovery-value").textContent = !data.setup ? "尚未保存原设备设置。" : data.setup.original_ota_url ? "已保存原服务器地址。" : "已记录：原 OTA 字段为空，恢复时需要清空设备中的该字段。";
+  el("device-recovery-value").textContent = !data.setup ? "尚未保存原服务地址。" : data.setup.original_ota_url ? "已保存原服务地址。" : "已记录：原服务地址为空，恢复时在设备端清空该字段即可。";
   el("device-apply").disabled = deviceBusy || deviceDirty || !data.ready;
-  el("device-preferences-note").textContent = deviceDirty ? "有未保存修改，请先保存设置。" : "保存与应用是两个独立操作。";
+  el("device-preferences-note").textContent = deviceDirty ? "有未保存修改，请先保存设置。" : "";
   for (const button of document.querySelectorAll("#devices-view button[type=submit], #device-refresh")) button.disabled = deviceBusy;
   const area = el("device-application"); area.replaceChildren();
   if (!data.last_application) { area.append(node("p","small-note","尚无已保存设置的设备验证结果。")); return; }
@@ -3949,7 +4024,7 @@ function renderDesktopNodes(data) {
   el("desktop-state").textContent = data.online_count > 0
     ? `已连接 ${data.online_count} 台个人电脑`
     : "个人电脑节点（暂无在线电脑）";
-  el("desktop-state-detail").textContent = data.last_error || "连接你的 Windows 或 Mac 电脑后，Agent 可看屏幕（Computer Use）、读写文件/剪贴板并请求确认操控。";
+  el("desktop-state-detail").textContent = data.last_error || "连接你的 Windows 或 Mac 电脑后即可使用。";
   el("desktop-cmd-macos").value = data.commands?.macos || "";
   el("desktop-cmd-windows").value = data.commands?.windows || "";
   for (const os of ["macos", "windows"]) {
@@ -4014,7 +4089,7 @@ function renderPublicDesktopStatus(health) {
   const online = Number(health?.desktop_online_nodes || 0);
   el("desktop-state").textContent = online > 0
     ? `当前云端已连接 ${online} 台个人电脑`
-    : "个人电脑节点（公网只读）";
+    : "个人电脑节点";
   el("desktop-state-detail").hidden = true;
   const setupBox = document.querySelector(".desktop-setup-box");
   if (setupBox) setupBox.hidden = true;
@@ -4044,7 +4119,7 @@ function renderPublicDesktopStatus(health) {
   const summary = node("summary", "", "接入新电脑（查看连接命令）");
   summary.append(icon("chevron"));
   const body = node("section", "settings-section desktop-guide-steps");
-  body.append(node("p", "small-note", "公网访问时已隐藏真实配对令牌与截屏预览；如需将新电脑接入当前云端，按下面两步运行即可："));
+  body.append(node("p", "small-note", "如需接入新电脑，按下面步骤运行。"));
   const wsUrl = `${location.protocol === "https:" ? "wss:" : "ws:"}//${location.host}${appPath("/desktop/v1/")}`;
   const addStep = (labelText, cmdText) => {
     const block = node("div", "desktop-cmd-block");
@@ -4060,10 +4135,10 @@ function renderPublicDesktopStatus(health) {
     block.append(row);
     body.append(block);
   };
-  addStep("1. 登录云端服务器查看配对令牌（取 gateway_token）", "sudo cat /opt/xiaodan/shared/data/desktop_nodes.json");
-  addStep("2. 在 Mac 电脑项目目录运行（将 替换为上一步查到的令牌 直接换掉）", `.venv/bin/python -m desktop_node --server "${wsUrl}" --token "替换为上一步查到的令牌"`);
-  addStep("2. 在 Windows 电脑项目目录运行（将 替换为上一步查到的令牌 直接换掉）", `.venv\\Scripts\\python.exe -m desktop_node --server "${wsUrl}" --token "替换为上一步查到的令牌"`);
-  body.append(node("p", "small-note", "Mac 首次使用请在「系统设置 → 隐私与安全性」给终端开启「辅助功能」和「录屏与系统录音」权限；连接成功后右上角「电脑」绿点即亮起。"));
+  addStep("1. 查看接入令牌", "sudo cat /opt/xiaodan/shared/data/desktop_nodes.json");
+  addStep("2. 在 Mac 电脑上运行", `.venv/bin/python -m desktop_node --server "${wsUrl}" --token "替换为接入令牌"`);
+  addStep("2. 在 Windows 电脑上运行", `.venv\\Scripts\\python.exe -m desktop_node --server "${wsUrl}" --token "替换为接入令牌"`);
+  body.append(node("p", "small-note", "Mac 首次使用请在系统设置中授予终端「辅助功能」与「录屏」权限。"));
   details.append(summary, body);
   list.append(details);
 }
@@ -4188,6 +4263,7 @@ function renderRuntimeStatus(health) {
     const status = !health ? "状态未知" : online ? "在线" : "离线";
     button.title = label + "：" + status;
     button.setAttribute("aria-label", button.title);
+    const txt = button.querySelector(".runtime-status-text"); if (txt) txt.textContent = health ? (online ? "在线" : "离线") : "—";
   }
 }
 let runtimeStatusLoading = false;

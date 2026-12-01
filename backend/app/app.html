@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
-  <title>小圆 · 个人助理</title>
+  <title>小圆</title>
   <meta name="app-base-path" content="__APP_BASE_PATH__">
   <link rel="stylesheet" href="__APP_BASE_PATH__/app.css?v=__ASSET_VERSION__">
   <script src="__APP_BASE_PATH__/paths.js?v=__ASSET_VERSION__" defer></script>
@@ -38,46 +38,63 @@
     <symbol id="i-cpu" viewBox="0 0 24 24"><rect width="16" height="16" x="4" y="4" rx="2"/><rect width="6" height="6" x="9" y="9" rx="1"/><path d="M15 2v2"/><path d="M15 20v2"/><path d="M2 15h2"/><path d="M2 9h2"/><path d="M20 15h2"/><path d="M20 9h2"/><path d="M9 2v2"/><path d="M9 20v2"/></symbol>
     <symbol id="i-laptop" viewBox="0 0 24 24"><path d="M20 16V7a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v9m16 0H4m16 0 1.28 2.55a1 1 0 0 1-.9 1.45H3.62a1 1 0 0 1-.9-1.45L4 16"/></symbol>
     <symbol id="i-list" viewBox="0 0 24 24"><path d="M3 12h.01"/><path d="M3 18h.01"/><path d="M3 6h.01"/><path d="M8 12h13"/><path d="M8 18h13"/><path d="M8 6h13"/></symbol>
+    <symbol id="i-cloud-sun" viewBox="0 0 24 24"><path d="M12 2v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="M20 12h2"/><path d="m19.07 4.93-1.41 1.41"/><path d="M15.947 12.65a4 4 0 0 0-5.925-4.128"/><path d="M13 22H7a5 5 0 1 1 4.9-6H13a3 3 0 0 1 0 6Z"/></symbol>
   </svg>
   <div id="app-shell" class="app-shell">
     <aside id="sidebar" class="sidebar" aria-label="导航和会话">
-      <div class="sidebar-brand"><a class="brand" href="__APP_BASE_PATH__/" data-view="chat"><span class="brand-dot" aria-hidden="true"></span><strong>小圆</strong></a><div class="sidebar-brand-actions"><button id="theme-toggle" class="icon-button" aria-label="切换主题" title="切换明暗主题"><svg><use href="#i-theme"/></svg></button><button class="icon-button" id="collapse-sidebar" aria-label="收起侧栏"><svg><use href="#i-panel"/></svg></button></div></div>
-      <button id="new-session" class="nav-button"><svg><use href="#i-plus"/></svg><span>新对话</span><kbd>Ctrl Alt N</kbd></button>
-      <nav class="sidebar-tools" aria-label="功能导航">
-        <a class="nav-button sidebar-tool-link" href="__APP_BASE_PATH__/settings/insights" data-view="insights"><svg><use href="#i-list"/></svg><span>记录</span></a>
-        <a class="nav-button sidebar-tool-link" href="__APP_BASE_PATH__/settings/kb" data-view="kb"><svg><use href="#i-book"/></svg><span>知识库</span></a>
-        <a class="nav-button sidebar-tool-link" href="__APP_BASE_PATH__/settings/devices" data-view="devices"><svg><use href="#i-laptop"/></svg><span>设备</span></a>
-        <a id="settings-button" class="nav-button sidebar-tool-link" href="__APP_BASE_PATH__/settings" data-view="settings"><svg><use href="#i-settings"/></svg><span>设置</span></a>
-      </nav>
-      <div class="search"><svg aria-hidden="true"><use href="#i-search"/></svg><input id="session-search" maxlength="200" type="search" placeholder="搜索对话" aria-label="搜索对话" autocomplete="off"><kbd>Ctrl K</kbd></div>
+      <div class="brand-band">
+        <a class="brand" href="__APP_BASE_PATH__/" data-view="chat"><span class="xy-avatar sm" aria-hidden="true"><span class="xy-avatar-eyes"><span></span><span></span></span><span class="xy-avatar-online"></span></span><strong>小圆</strong></a>
+        <button class="icon-button" id="collapse-sidebar" aria-label="收起侧栏"><svg><use href="#i-panel"/></svg></button>
+      </div>
+      <div class="sidebar-top-action">
+        <button id="new-session" class="btn-sticker yellow full"><svg><use href="#i-plus"/></svg><span>新对话</span></button>
+      </div>
       <div class="history-heading"><span>最近对话</span><button id="session-manage-toggle" type="button" class="text-button">批量删除</button></div>
       <div id="session-bulk-bar" class="session-bulk-bar" hidden><label class="checkbox-control"><input id="session-select-all" type="checkbox"><span>全选</span></label><div class="session-bulk-actions"><button id="session-bulk-delete" type="button" class="text-button danger" disabled>删除</button><button id="session-manage-done" type="button" class="text-button">完成</button></div></div>
       <nav id="session-list" class="session-list" aria-label="历史会话"><p class="sidebar-empty">正在加载…</p></nav>
+      <div class="search" hidden><svg aria-hidden="true"><use href="#i-search"/></svg><input id="session-search" maxlength="200" type="search" placeholder="搜索对话" aria-label="搜索对话" autocomplete="off"></div>
+      <div class="sidebar-footer">
+        <button id="settings-button" class="footer-nav-btn" type="button" data-view="settings"><svg><use href="#i-settings"/></svg><span>设置</span></button>
+        <button id="theme-toggle" class="footer-nav-btn" type="button" aria-label="切换主题"><span id="theme-icon-wrap"><svg><use href="#i-theme"/></svg></span><span id="theme-label">主题</span></button>
+      </div>
     </aside>
     <button id="sidebar-overlay" class="sidebar-overlay" aria-label="关闭导航" hidden></button>
     <main class="main-shell">
       <header class="toolbar">
-        <div class="toolbar-left"><button id="open-sidebar" class="icon-button" aria-label="展开侧栏"><svg><use href="#i-panel"/></svg></button><span class="workspace-name">个人助理</span><span class="breadcrumb-divider">/</span><span id="view-title">新对话</span><form id="rename-form" hidden><label class="sr-only" for="rename-title">会话名称</label><input id="rename-title" maxlength="80" required><button type="submit" class="text-button">保存</button><button id="cancel-rename" type="button" class="text-button">取消</button></form></div>
-        <div class="toolbar-right"><button id="rename-session" class="icon-button thread-action" aria-label="重命名对话" title="重命名对话" disabled><svg><use href="#i-edit"/></svg></button><button id="export-session" class="icon-button thread-action" aria-label="导出对话" title="导出 Markdown" disabled><svg><use href="#i-download"/></svg></button><button id="delete-session" class="icon-button thread-action" aria-label="删除对话" title="删除对话" disabled><svg><use href="#i-trash"/></svg></button><div id="runtime-status-pills" role="group" aria-label="终端连接状态">
-          <button id="runtime-hardware" class="runtime-status-pill" type="button" data-device-tab-link="hardware" aria-label="硬件：状态待确认"><span class="runtime-status-dot" aria-hidden="true"></span>硬件</button>
-          <button id="runtime-desktop" class="runtime-status-pill" type="button" data-device-tab-link="desktop" aria-label="电脑：状态待确认"><span class="runtime-status-dot" aria-hidden="true"></span>电脑</button>
-        </div><button id="model-button" class="model-button" title="配置模型"><span id="model-label">未选择模型</span><svg><use href="#i-chevron"/></svg></button></div>
+        <div class="toolbar-left"><button id="open-sidebar" class="icon-button" aria-label="展开侧栏"><svg><use href="#i-panel"/></svg></button><div class="breadcrumb"><span class="breadcrumb-root">小圆</span><span class="breadcrumb-sep">/</span><span id="view-title">新对话</span></div><form id="rename-form" hidden><label class="sr-only" for="rename-title">会话名称</label><input id="rename-title" maxlength="80" required><button type="submit" class="text-button">保存</button><button id="cancel-rename" type="button" class="text-button">取消</button></form></div>
+        <div class="toolbar-right"><button id="rename-session" class="icon-button thread-action" aria-label="重命名对话" title="重命名对话" disabled><svg><use href="#i-edit"/></svg></button><button id="export-session" class="icon-button thread-action" aria-label="导出对话" title="导出 Markdown" disabled><svg><use href="#i-download"/></svg></button><button id="delete-session" class="icon-button thread-action" aria-label="删除对话" title="删除对话" disabled><svg><use href="#i-trash"/></svg></button>
+          <div id="runtime-status-pills" role="group" aria-label="终端连接状态">
+            <button id="runtime-hardware" class="runtime-status-pill" type="button" data-device-tab-link="hardware" aria-label="硬件：状态待确认"><svg aria-hidden="true"><use href="#i-cpu"/></svg><span>硬件</span><span class="runtime-status-text">—</span></button>
+            <button id="runtime-desktop" class="runtime-status-pill" type="button" data-device-tab-link="desktop" aria-label="电脑：状态待确认"><svg aria-hidden="true"><use href="#i-laptop"/></svg><span>电脑</span><span class="runtime-status-text">—</span></button>
+          </div>
+          <button id="stop-turn" class="btn-sticker red ic-sm stop-all" type="button" aria-label="停止执行" title="停止"><svg><use href="#i-stop"/></svg><span>停止</span></button>
+          <button id="model-button" class="model-button" title="配置模型" hidden><span id="model-label">未选择模型</span><svg><use href="#i-chevron"/></svg></button>
+        </div>
       </header>
       <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
 
       <section id="chat-view" class="chat-view" aria-label="对话">
-        <div id="chat-scroll" class="chat-scroll"><div id="empty-state" class="empty-state"><div class="assistant-mark" aria-hidden="true"><svg><use href="#i-chat"/></svg></div><h1>今天想做点什么？</h1><div class="suggestions" aria-label="示例提问">
-          <button type="button" data-prompt="查一下今天金价">查一下今天金价</button>
-          <button type="button" data-prompt="今天北京天气怎么样">今天北京天气怎么样</button>
-          <button type="button" data-prompt="看看我的电脑屏幕">看看我的电脑屏幕</button>
-          <button type="button" data-prompt="帮我查一下个人知识库">帮我查一下个人知识库</button>
+        <div id="chat-scroll" class="chat-scroll"><div id="empty-state" class="empty-state"><div class="welcome-card">
+          <div class="xy-avatar" style="width:52px;height:52px"><span class="xy-avatar-eyes" style="gap:8px"><span style="width:5px;height:7px"></span><span style="width:5px;height:7px"></span></span><span class="xy-avatar-online" style="width:13px;height:13px"></span></div>
+          <div class="welcome-title">你好，我是小圆</div>
+          <div class="suggestions" aria-label="示例提问">
+            <button type="button" class="btn-soft" data-prompt="查一下今天金价"><svg aria-hidden="true"><use href="#i-search"/></svg>查一下今天金价</button>
+            <button type="button" class="btn-soft" data-prompt="今天北京天气怎么样"><svg aria-hidden="true"><use href="#i-cloud-sun"/></svg>今天北京天气怎么样</button>
+            <button type="button" class="btn-soft" data-prompt="看看我的电脑屏幕"><svg aria-hidden="true"><use href="#i-laptop"/></svg>看看我的电脑屏幕</button>
+            <button type="button" class="btn-soft" data-prompt="帮我查一下个人知识库"><svg aria-hidden="true"><use href="#i-book"/></svg>帮我查一下个人知识库</button>
+          </div>
         </div></div><div id="messages" class="messages" aria-live="polite" aria-relevant="additions"></div></div>
         <div class="composer-wrap">
-          <form id="chat-form" class="composer">
-            <label class="sr-only" for="message">你的消息</label><textarea id="message" maxlength="4000" rows="1" placeholder="发消息…" required></textarea>
-            <div class="composer-bottom"><button id="use-knowledge" type="button" class="knowledge-toggle" aria-pressed="false" title="检索 M5Stack 官方资料后回答"><svg aria-hidden="true"><use href="#i-search"/></svg><span>M5 资料</span></button><span id="composer-state" class="sr-only" role="status"></span><div class="composer-actions"><span id="character-count" class="character-count"></span><button id="voice-toggle" type="button" class="icon-button" aria-label="开始语音输入" aria-pressed="false" title="语音输入"><svg aria-hidden="true"><use href="#i-mic"/></svg></button><button id="stop-turn" class="stop-button" type="button" aria-label="停止执行" title="停止当前操作" hidden><svg aria-hidden="true"><use href="#i-stop"/></svg></button><button id="send" class="send-button" type="submit" aria-label="发送消息" title="发送消息（Enter）" disabled><svg><use href="#i-arrow"/></svg></button></div></div>
+          <form id="chat-form" class="composer-box">
+            <label class="sr-only" for="message">你的消息</label>
+            <button id="voice-toggle" type="button" class="icon-btn mic-btn" aria-label="开始语音输入" aria-pressed="false" title="语音输入"><svg aria-hidden="true"><use href="#i-mic"/></svg></button>
+            <textarea id="message" maxlength="4000" rows="1" placeholder="输入消息…" required></textarea>
+            <button id="use-knowledge" type="button" class="knowledge-toggle" aria-pressed="false" title="检索 M5Stack 官方资料后回答"><svg aria-hidden="true"><use href="#i-search"/></svg><span>M5 资料</span></button>
+            <span id="composer-state" class="sr-only" role="status"></span>
+            <span id="character-count" class="character-count"></span>
+            <button id="send" class="btn-sticker yellow send-btn" type="submit" aria-label="发送消息" title="发送消息" disabled><svg><use href="#i-arrow"/></svg><span>发送</span></button>
           </form>
-          <div class="composer-footnote"><span id="input-hint">Enter 发送 · Shift + Enter 换行</span><button id="configure-link" class="text-button">连接你的 AI 服务</button><span id="context-note" class="sr-only" hidden>仅最近 6 轮参与上下文</span></div>
+          <div class="composer-footnote"><button id="configure-link" class="text-button" hidden>连接你的 AI 服务</button><span id="context-note" class="sr-only" hidden>仅最近 6 轮参与上下文</span></div>
         </div>
       </section>
   <div id="settings-page" class="settings-page" hidden>
@@ -107,62 +124,28 @@
       <div class="settings-dialog-body">
       <section id="settings-view" class="page-view" aria-label="助手" hidden><div class="page-content assistant-content">
         <form id="assistant-form"><fieldset id="role-fields" disabled>
-          <section id="role-pane" class="assistant-section api-panel">
-            <h2 class="api-panel-title"><span>基本设定</span></h2>
-            <div class="api-group role-card-group">
-              <div class="field-row"><label class="field-label" for="system_prompt">系统指令</label><textarea class="textarea-box" id="system_prompt" maxlength="4000" rows="6" required placeholder="写清楚它是谁、什么性格、怎么回答、如何做事。"></textarea></div>
-              <div class="field-row"><label class="field-label" for="agent_profile">工作档案</label><textarea class="textarea-box" id="agent_profile" maxlength="2000" rows="3" placeholder="常用电脑名、工作目录、命名偏好。"></textarea></div>
+          <section id="role-pane" class="assistant-section card-soft">
+            <div class="card-soft-head"><h2 class="card-soft-title"><span class="ic-badge blue"><svg><use href="#i-user"/></svg></span>基本设定</h2></div>
+            <div class="card-soft-body">
+              <div class="field-row"><label class="field-label" for="system_prompt">系统指令</label><textarea class="textarea-box" id="system_prompt" maxlength="4000" rows="6" required placeholder="写清人设、语气与做事方式"></textarea></div>
+              <div class="field-row"><label class="field-label" for="agent_profile">工作档案</label><textarea class="textarea-box" id="agent_profile" maxlength="2000" rows="3" placeholder="常用电脑名、工作目录、命名偏好"></textarea></div>
             </div>
           </section>
-          <section id="voice-pane" class="assistant-section api-panel" aria-label="声音与表达">
-            <h2 class="api-panel-title"><span>声音与表达</span><button id="role-clone-button" type="button" class="btn-soft sm header-btn">复刻新音色</button></h2>
-            <div class="api-group voice-card-group">
+          <section id="voice-pane" class="assistant-section card-soft" aria-label="声音与表达">
+            <div class="card-soft-head"><h2 class="card-soft-title"><span class="ic-badge yellow"><svg><use href="#i-mic"/></svg></span>声音与表达</h2><button id="role-clone-button" type="button" class="btn-soft sm header-btn">复刻新音色</button></div>
+            <div class="card-soft-body">
               <div class="voice-grid" id="voice-grid"></div>
               <div class="field-row">
-                <div class="field-label-bar"><span class="field-label">设备音量</span><span id="device-volume-value" class="val-pill">75</span></div>
-                <div class="voice-inline tuning"><input id="device-volume" type="range" min="0" max="100" step="1" value="75"><button id="volume-apply" type="button" class="btn-soft sm">应用到设备</button><span id="volume-status" class="small-note" role="status"></span></div>
-              </div>
-              <div class="field-row">
                 <div class="field-label-bar"><span class="field-label">语速</span><span id="tts_rate-value" class="val-pill">1.00x</span></div>
-                <div class="voice-inline tuning"><input id="tts_rate" type="range" min="0.5" max="2" step="0.05" value="1"></div>
+                <div class="voice-inline tuning"><input id="tts_rate" type="range" min="0.5" max="2" step="0.05" value="1"><button id="tuning-reset" type="button" class="btn-soft sm">恢复默认</button></div>
               </div>
               <div class="field-row">
                 <div class="field-label-bar"><span class="field-label">音调</span><span id="tts_pitch-value" class="val-pill">0</span></div>
-                <div class="voice-inline tuning"><input id="tts_pitch" type="range" min="-8" max="8" step="1" value="0"><button id="tuning-reset" type="button" class="btn-soft sm">恢复默认</button></div>
+                <div class="voice-inline tuning"><input id="tts_pitch" type="range" min="-8" max="8" step="1" value="0"></div>
               </div>
-              <div class="field-row">
-                <label class="field-label" for="tts-text">试听文本</label>
-                <div class="voice-preview"><input class="input-box" id="tts-text" maxlength="500" value="你好，我是小圆，很高兴认识你。"><button id="tts-preview" type="button" class="btn-soft sm" disabled>试听</button><button id="tts-cancel" type="button" class="btn-soft sm" hidden>取消合成</button></div>
-                <p id="tts-result" class="small-note" role="status" aria-live="polite"></p><audio id="tts-audio" controls preload="none" hidden aria-label="声音调节试听"></audio>
-              </div>
-            </div>
-          </section>
-</fieldset></form>
-      </div></section>
-      <section id="connections-view" class="page-view" aria-label="模型" hidden><div class="page-content">
-        <form id="config-form"><fieldset id="config-fields" class="compact-api" disabled>
-          <div id="model-overview-panel" class="model-route-bar" hidden>
-            <div class="api-segments" role="radiogroup" aria-label="接入模式" hidden>
-              <label><input type="radio" name="voice-route" value="realtime" checked><span>实时对话</span></label>
-              <label><input type="radio" name="voice-route" value="pipeline"><span>分模型</span></label>
-            </div>
-            <input id="voice_mode" type="hidden" value="realtime">
-            <span class="model-route-summary">当前生效：<strong id="overview-chat-model">—</strong><small id="overview-chat-meta"></small><span hidden><strong id="overview-desktop-model"></strong><small id="overview-desktop-meta"></small></span></span>
-          </div>
-<section class="api-panel" id="rt-fields"><h2 class="api-panel-title"><span>日常对话与语音</span><small hidden><span id="rt-service-name">阿里云百炼</span> <span id="rt-region">北京</span></small></h2>
-<div class="api-group">
-<div class="field-row"><label class="field-label" for="rt_provider">服务</label><select class="select-box" id="rt_provider"><option value="bailian">百炼 · 北京</option><option value="compatible">自定义实时接口</option></select></div>
-<div class="field-row"><label class="field-label" for="rt_model">实时对话模型</label><input class="input-box" id="rt_model" list="rt-models" maxlength="200"><datalist id="rt-models"><option value="qwen-audio-3.1-realtime-flash"><option value="qwen3.8-omni-flash-realtime"><option value="gpt-realtime"><option value="gpt-4o-realtime-preview"></datalist></div>
-</div>
-</section>
-<details class="api-disclosure card-soft" id="rt-creds">
-<summary><span>连接凭证与高级设置</span><svg class="disclosure-chevron" aria-hidden="true"><use href="#i-chevron"/></svg></summary>
-<div class="api-group">
-<div class="settings-row" id="rt-custom-row"><label for="rt_endpoint">接口地址</label><input id="rt_endpoint" placeholder="接口地址" maxlength="500"></div>
-<div class="settings-row" id="rt-workspace-row"><div><label for="rt_workspace">业务空间 ID</label></div><input id="rt_workspace" aria-label="北京业务空间 ID" placeholder="粘贴 Workspace ID" pattern="[a-z0-9][a-z0-9\-]{0,62}" title="请粘贴业务空间 ID，不是空间名称" maxlength="63" autocomplete="off"></div>
-<div class="settings-row"><label for="rt_api_key">API Key</label><div class="api-secret"><input id="rt_api_key" type="password" autocomplete="new-password" spellcheck="false"><small id="rt-key-state" role="status"></small></div></div>
-<div class="settings-row"><label id="rt-voice-label" for="rt-voice-picker">音色</label><div class="voice-inline">
-<select id="rt-voice-picker"><option value="longanqian_v3.1">龙安浅（默认）</option>
+              <div hidden class="rt-voice-source">
+                <label id="rt-voice-label" for="rt-voice-picker">音色</label>
+                <select id="rt-voice-picker"><option value="longanqian_v3.1">龙安浅（默认）</option>
 <option value="Tina" data-sample="https://help-static-aliyun-doc.aliyuncs.com/file-manage-files/zh-CN/20260323/qxmfgt/f6009_%E7%94%9C%E7%94%9C_Tina.wav">甜甜</option>
 <option value="Cindy" data-sample="https://help-static-aliyun-doc.aliyuncs.com/file-manage-files/zh-CN/20260323/qjtgkt/f1003_b_%E6%9E%97%E6%AC%A3%E5%AE%9C_Cindy.wav">林欣宜</option>
 <option value="Liora Mira" data-sample="https://help-static-aliyun-doc.aliyuncs.com/file-manage-files/zh-CN/20260323/ltpizj/czr-f2810_%E6%B8%85%E6%AC%A2_LioraMira.wav">清欢</option>
@@ -218,18 +201,57 @@
 <option value="Bea" data-sample="https://help-static-aliyun-doc.aliyuncs.com/file-manage-files/zh-CN/20260322/tynesj/f01_%E9%9B%85%E5%A8%9C_Bea.wav">雅娜</option>
 <option value="Chloe" data-sample="https://help-static-aliyun-doc.aliyuncs.com/file-manage-files/zh-CN/20260322/ikcrfq/f07_msa_%E6%80%9D%E6%80%A1_Chloe.wav">思怡</option>
 <option value="Emilien" data-sample="https://help-static-aliyun-doc.aliyuncs.com/file-manage-files/zh-CN/20260323/hwemvh/m1001_%E5%9F%83%E7%B1%B3%E5%B0%94%E5%AE%89_Emilien.wav">埃米尔安</option></select>
-<input id="rt_voice" maxlength="200" hidden><button type="button" id="rt-sample-button" class="btn-soft sm">试听</button><button type="button" id="rt-clone-button" class="btn-soft sm">新建复刻</button><button type="button" id="rt-delete-clone" class="text-button" hidden>删除</button>
-</div></div><p id="rt-sample-error" class="small-note" role="status" hidden></p>
-<audio id="rt-sample" preload="none" hidden></audio>
-<div class="settings-row" id="rt-asr-row" hidden><div><label for="rt_asr_model">转录模型</label></div><input id="rt_asr_model" maxlength="200" placeholder="fun-asr"></div>
-<div class="settings-row" hidden><div><label for="rt_silence_gate_enabled">静音帧拦截</label></div><label class="switch"><input id="rt_silence_gate_enabled" type="checkbox"><span class="switch-track"></span></label></div>
-<div class="field-row"><div class="field-label-bar"><span class="field-label" for="rt_silence_gate_rms">人声灵敏度</span><span class="val-pill" id="rt_rms-value">120</span></div><input id="rt_silence_gate_rms" type="range" min="10" max="3000" step="10" value="120" data-pill="rt_rms-value" aria-describedby="rt-rms-hint"></div>
-<p id="rt-rms-hint" class="sr-only">数值越低越灵敏</p>
-<div class="settings-row"><div><label for="rt_defer_response_until_transcript">按需发工具</label></div><label class="switch"><input id="rt_defer_response_until_transcript" type="checkbox"><span class="switch-track"></span></label></div>
-<div class="settings-row" hidden><div><label for="rt_max_continuous_turns">连续轮换轮数</label></div><input id="rt_max_continuous_turns" type="number" min="0" max="50" value="6"></div>
-<div class="settings-row" hidden><div><label for="rt_max_continuous_seconds">连续轮换时长</label></div><input id="rt_max_continuous_seconds" type="number" min="0" max="3600" value="600"></div>
-<div class="settings-row"><div><label for="rt_ack_enabled">工具等待播报首响</label></div><div class="ack-config"><label class="switch"><input id="rt_ack_enabled" type="checkbox"><span class="switch-track"></span></label><span id="rt-ack-status" class="small-note" role="status"></span><button id="rt-ack-generate" type="button" class="btn-sticker yellow sm">生成首响缓存</button></div></div>
-</div>
+                <input id="rt_voice" maxlength="200" hidden>
+                <button type="button" id="rt-sample-button" class="btn-soft sm">试听</button>
+                <button type="button" id="rt-clone-button" class="btn-soft sm">新建复刻</button>
+                <button type="button" id="rt-delete-clone" class="text-button" hidden>删除</button>
+                <p id="rt-sample-error" class="small-note" role="status" hidden></p>
+                <audio id="rt-sample" preload="none" hidden></audio>
+              </div>
+              <div hidden class="tts-preview-source">
+                <input id="tts-text" maxlength="500" value="你好，我是小圆，很高兴认识你。">
+                <button id="tts-preview" type="button" class="btn-soft sm" disabled>试听</button>
+                <button id="tts-cancel" type="button" class="btn-soft sm" hidden>取消合成</button>
+                <p id="tts-result" class="small-note" role="status" aria-live="polite"></p>
+                <audio id="tts-audio" controls preload="none" hidden aria-label="声音调节试听"></audio>
+              </div>
+            </div>
+          </section>
+</fieldset></form>
+      </div></section>
+      <section id="connections-view" class="page-view" aria-label="模型" hidden><div class="page-content">
+        <form id="config-form"><fieldset id="config-fields" class="compact-api" disabled>
+          <div id="model-overview-panel" class="model-route-bar" hidden>
+            <div class="api-segments" role="radiogroup" aria-label="接入模式" hidden>
+              <label><input type="radio" name="voice-route" value="realtime" checked><span>实时对话</span></label>
+              <label><input type="radio" name="voice-route" value="pipeline"><span>分模型</span></label>
+            </div>
+            <input id="voice_mode" type="hidden" value="realtime">
+            <span class="model-route-summary">当前生效：<strong id="overview-chat-model">—</strong><small id="overview-chat-meta"></small><span hidden><strong id="overview-desktop-model"></strong><small id="overview-desktop-meta"></small></span></span>
+          </div>
+<section class="card-soft" id="rt-fields">
+  <div class="card-soft-head"><h2 class="card-soft-title"><span class="ic-badge blue"><svg><use href="#i-chat"/></svg></span>日常对话与语音</h2></div>
+  <div class="card-soft-body">
+    <small hidden><span id="rt-service-name">阿里云百炼</span> <span id="rt-region">北京</span></small>
+    <div class="field-row"><label class="field-label" for="rt_provider">服务</label><select class="select-box" id="rt_provider"><option value="bailian">百炼 · 北京</option><option value="compatible">自定义实时接口</option></select></div>
+    <div class="field-row"><label class="field-label" for="rt_model">实时对话模型</label><input class="input-box" id="rt_model" list="rt-models" maxlength="200"><datalist id="rt-models"><option value="qwen-audio-3.1-realtime-flash"><option value="qwen3.8-omni-flash-realtime"><option value="gpt-realtime"><option value="gpt-4o-realtime-preview"></datalist></div>
+  </div>
+</section>
+<details class="card-soft accordion" id="rt-creds">
+  <summary class="accordion-head"><span>连接凭证与高级设置</span><svg class="disclosure-chevron" aria-hidden="true"><use href="#i-chevron"/></svg></summary>
+  <div class="card-soft-body">
+    <div class="settings-row" id="rt-custom-row"><label for="rt_endpoint">接口地址</label><input id="rt_endpoint" placeholder="接口地址" maxlength="500"></div>
+    <div class="settings-row" id="rt-workspace-row"><div><label for="rt_workspace">业务空间 ID</label></div><input id="rt_workspace" aria-label="北京业务空间 ID" placeholder="粘贴 Workspace ID" pattern="[a-z0-9][a-z0-9\-]{0,62}" title="请粘贴业务空间 ID，不是空间名称" maxlength="63" autocomplete="off"></div>
+    <div class="settings-row"><label for="rt_api_key">API Key</label><div class="api-secret"><input id="rt_api_key" type="password" autocomplete="new-password" spellcheck="false"><small id="rt-key-state" role="status"></small></div></div>
+    <div class="field-row"><div class="field-label-bar"><span class="field-label" for="rt_silence_gate_rms">人声灵敏度</span><span class="val-pill" id="rt_rms-value">120</span></div><input id="rt_silence_gate_rms" type="range" min="10" max="3000" step="10" value="120" data-pill="rt_rms-value" aria-describedby="rt-rms-hint"></div>
+    <p id="rt-rms-hint" class="sr-only">数值越低越灵敏</p>
+    <div class="settings-row"><div><label for="rt_defer_response_until_transcript">按需加载工具</label></div><label class="switch"><input id="rt_defer_response_until_transcript" type="checkbox"><span class="switch-track"></span></label></div>
+    <div class="settings-row"><div><label for="rt_ack_enabled">工具等待播报首响</label></div><div class="ack-config"><label class="switch"><input id="rt_ack_enabled" type="checkbox"><span class="switch-track"></span></label><span id="rt-ack-status" class="small-note" role="status"></span><button id="rt-ack-generate" type="button" class="btn-sticker yellow sm">生成首响缓存</button></div></div>
+    <div class="settings-row" id="rt-asr-row" hidden><div><label for="rt_asr_model">转录模型</label></div><input id="rt_asr_model" maxlength="200" placeholder="fun-asr"></div>
+    <div class="settings-row" hidden><div><label for="rt_silence_gate_enabled">静音帧拦截</label></div><label class="switch"><input id="rt_silence_gate_enabled" type="checkbox"><span class="switch-track"></span></label></div>
+    <div class="settings-row" hidden><div><label for="rt_max_continuous_turns">连续轮换轮数</label></div><input id="rt_max_continuous_turns" type="number" min="0" max="50" value="6"></div>
+    <div class="settings-row" hidden><div><label for="rt_max_continuous_seconds">连续轮换时长</label></div><input id="rt_max_continuous_seconds" type="number" min="0" max="3600" value="600"></div>
+  </div>
 </details>
           <section class="api-text-settings" id="text-services" hidden><h2 id="text-services-title" hidden>分模型</h2><section class="api-panel">
             <h2 class="api-panel-title">文字服务<span id="connection-summary" class="connection-label"></span></h2>
@@ -268,14 +290,13 @@
               <div class="settings-row voice-row" id="voice-pick-row"><label for="tts_voice">音色</label><div class="voice-inline"><select id="tts_voice" aria-label="音色"><option value="mimo_default">默认</option></select><input id="tts_voice_custom" maxlength="80" autocomplete="off" placeholder="填写目标音色 ID" hidden><button id="clone-new" type="button" class="secondary-button">新建复刻</button><button id="delete-clone" type="button" class="secondary-button" hidden>删除</button></div></div>
             </div>
           </section></section>
-          <section class="api-panel" id="desktop-model-panel" aria-label="电脑操控模型">
-            <h2 class="api-panel-title"><span>电脑操控模型</span><button id="desktop-model-test" type="button" class="btn-sticker yellow sm header-btn">测试</button></h2>
-            <div class="api-group">
-              <div class="field-row">
-                <label class="field-label" for="desktop-planner-preset">视觉模型</label>
-                <div class="desktop-model-stack">
-                  <div class="voice-inline desktop-planner-row">
-                    <select class="select-box" id="desktop-planner-preset" aria-label="电脑操控视觉模型">
+          <section class="card-soft" id="desktop-model-panel" aria-label="电脑操控模型">
+  <div class="card-soft-head"><h2 class="card-soft-title"><span class="ic-badge yellow"><svg><use href="#i-cpu"/></svg></span>电脑操控模型</h2><button id="desktop-model-test" type="button" class="btn-sticker yellow sm">测试</button></div>
+  <div class="card-soft-body">
+    <div class="field-row">
+      <label class="field-label" for="desktop-planner-preset">视觉模型</label>
+      <div class="desktop-model-stack">
+        <div class="voice-inline desktop-planner-row"><select class="select-box" id="desktop-planner-preset" aria-label="电脑操控视觉模型">
                       <option value="">自动选择</option>
                       <option value="qwen3.5-plus">qwen3.5-plus</option>
                       <option value="qwen3.5-flash">qwen3.5-flash</option>
@@ -286,17 +307,16 @@
                       <option value="deepseek-v4.1-flash-1017">deepseek-v4.1-flash-1017</option>
                       <option value="qwen3-vl-plus">qwen3-vl-plus</option>
                       <option value="__manual__">手动填写模型 ID…</option>
-                    </select>
-                  </div>
-                  <input id="desktop_planner_model" maxlength="200" autocomplete="off" placeholder="输入模型 ID" hidden>
-                  <p id="desktop-model-test-result" class="small-note" role="status" aria-live="polite" hidden></p>
-                </div>
-              </div>
-            </div>
-            <details class="api-disclosure" hidden><summary><span>更多模型选项</span><svg class="disclosure-chevron" aria-hidden="true"><use href="#i-chevron"/></svg></summary><div class="api-group">
-              <div class="settings-row"><div><label for="desktop_vision_model">纯视觉备用</label><p>主控模型不支持看图时，用它先识别屏幕。</p></div><input id="desktop_vision_model" list="desktop-vision-models" maxlength="200" autocomplete="off" placeholder="qwen3-vl-plus"><datalist id="desktop-vision-models"><option value="qwen3-vl-plus"><option value="qwen3.5-plus"><option value="qwen-vl-max"></datalist></div>
-            </div></details>
-          </section>
+                    </select></div>
+        <input id="desktop_planner_model" maxlength="200" autocomplete="off" placeholder="输入模型 ID" hidden>
+        <p id="desktop-model-test-result" class="small-note" role="status" aria-live="polite" hidden></p>
+      </div>
+    </div>
+  </div>
+  <details class="api-disclosure" hidden><summary><span>更多模型选项</span><svg class="disclosure-chevron" aria-hidden="true"><use href="#i-chevron"/></svg></summary><div class="api-group">
+    <div class="settings-row"><div><label for="desktop_vision_model">纯视觉备用</label></div><input id="desktop_vision_model" list="desktop-vision-models" maxlength="200" autocomplete="off" placeholder="qwen3-vl-plus"><datalist id="desktop-vision-models"><option value="qwen3-vl-plus"><option value="qwen3.5-plus"><option value="qwen-vl-max"></datalist></div>
+  </div></details>
+</section>
           <section class="api-panel" id="web-search-connection-panel" aria-label="联网搜索" hidden>
             <h2 class="api-panel-title">联网搜索 <small>百炼自带搜索 / DeepSeek</small></h2>
             <div class="api-group">
@@ -319,8 +339,8 @@
       </div></section>
       <section id="devices-view" class="page-view" aria-label="设备" hidden><div class="page-content">
         <div class="insight-tabbar device-tabbar" role="tablist" aria-label="终端类型">
-          <button id="devices-tab-desktop" class="insight-tab" type="button" role="tab" aria-selected="true" aria-controls="desktop-panel">电脑</button>
-          <button id="devices-tab-hardware" class="insight-tab" type="button" role="tab" aria-selected="false" aria-controls="hardware-panel" tabindex="-1">硬件</button>
+          <button id="devices-tab-desktop" class="insight-tab" type="button" role="tab" aria-selected="true" aria-controls="desktop-panel"><svg class="insight-tab-icon" aria-hidden="true"><use href="#i-laptop"/></svg><span>电脑</span></button>
+          <button id="devices-tab-hardware" class="insight-tab" type="button" role="tab" aria-selected="false" aria-controls="hardware-panel" tabindex="-1"><svg class="insight-tab-icon" aria-hidden="true"><use href="#i-cpu"/></svg><span>硬件</span></button>
           <div class="tabbar-right">
             <button id="desktop-refresh" type="button" class="text-button">刷新</button>
             <button id="device-refresh" type="button" class="text-button" hidden>刷新</button>
@@ -333,8 +353,8 @@
             <div class="desktop-preview-head"><span id="desktop-preview-meta" class="small-note"></span><button id="desktop-preview-close" type="button" class="text-button">收起预览</button></div>
             <img id="desktop-preview-img" alt="个人电脑实时截图预览">
           </div>
-          <details class="settings-advanced desktop-setup-box ui-card">
-            <summary>接入新电脑<svg aria-hidden="true"><use href="#i-chevron"/></svg></summary>
+          <details class="card-soft accordion desktop-setup-box">
+            <summary class="accordion-head">接入新电脑<svg class="disclosure-chevron" aria-hidden="true"><use href="#i-chevron"/></svg></summary>
             <section class="settings-section">
               <div class="desktop-cmd-block"><label for="desktop-cmd-macos">macOS 启动命令</label><div class="device-url-row"><input id="desktop-cmd-macos" readonly><button id="desktop-copy-macos" type="button" class="btn-sticker yellow sm">复制</button></div><button id="desktop-download-macos" type="button" class="secondary-button" disabled>下载一键启动脚本 (.command)</button></div>
               <div class="desktop-cmd-block"><label for="desktop-cmd-windows">Windows 启动命令</label><div class="device-url-row"><input id="desktop-cmd-windows" readonly><button id="desktop-copy-windows" type="button" class="btn-sticker yellow sm">复制</button></div><button id="desktop-download-windows" type="button" class="secondary-button" disabled>下载一键启动脚本 (.bat)</button></div>
@@ -343,21 +363,22 @@
           </details>
         </section>
         <section id="hardware-panel" role="tabpanel" aria-labelledby="devices-tab-hardware" hidden>
-        <div class="ui-card hw-card" style="margin-bottom:20px"><div class="hw-hero-row"><div class="hw-mini-box"><div class="hw-mini-screen"><span></span><span></span></div></div><div class="hw-hero-text"><strong id="device-state">正在检查连接…</strong><p id="device-state-detail" class="small-note" hidden></p></div></div></div>
-        <details class="settings-advanced"><summary>接入与恢复<svg aria-hidden="true"><use href="#i-chevron"/></svg></summary><form id="device-setup-form"><fieldset id="device-setup-fields"><section class="settings-section"><p class="section-description">先保存设备原服务器地址，再修改设备配网页中的地址。</p>
-          <div class="settings-row" id="device-host-row"><div><label for="device-host">电脑局域网 IP</label><p>设备与电脑必须能在局域网互相访问</p></div><input id="device-host" autocomplete="off" required placeholder="例如：192.168.1.20"></div>
-          <div class="settings-row"><div><label for="device-mac">设备 MAC 地址</label><p>可留空；设备首次使用接入地址连接后自动配对</p></div><input id="device-mac" autocomplete="off" placeholder="留空自动记录，或填写已知 MAC"></div>
-          <div class="settings-row"><div><label for="device-original">原服务器 OTA 地址</label><p>按设备配网页原样记录；若原值为空，切回时清空此字段</p></div><input id="device-original" type="url" autocomplete="off" spellcheck="false" placeholder="原值可能为空，表示使用固件默认服务器"></div>
-          <label class="checkbox-control"><input id="device-original-recorded" type="checkbox" required><span>我已核对设备的原 OTA 设置，包括原值为空的情况。</span></label>
-        </section></fieldset><div class="settings-actions"><span class="small-note">保存不会修改设备连接。</span><button type="submit" class="primary-button">保存接入信息</button></div></form>
-        <section class="settings-section device-address-section"><h2 id="device-address-title">设备接入地址</h2><p id="device-launch-note" class="small-note"></p><label class="sr-only" for="device-local-url">设备 OTA 接入地址</label><div class="device-url-row"><input id="device-local-url" readonly placeholder="保存接入信息后生成"><button id="device-copy-local" type="button" class="btn-sticker yellow sm" disabled>复制地址</button></div><p class="small-note">在设备配网页填写此地址并重新联网，再按一下设备按钮建立连接。</p></section>
+        <div class="card-soft hw-card"><div class="card-soft-head"><h2 class="card-soft-title"><span class="ic-badge green"><svg><use href="#i-cpu"/></svg></span>AtomS3R</h2><div class="hw-head-badges"><span class="soft-badge" id="device-fw-badge">固件版本</span><strong id="device-state" class="soft-badge">正在检查…</strong></div></div><div class="card-soft-body"><div class="hw-hero-row"><div class="hw-mini-box"><div class="hw-mini-screen"><span></span><span></span></div></div><div class="hw-hero-text"><strong>AtomS3R 桌面终端</strong><p id="device-state-detail" class="small-note" hidden></p></div></div></div></div>
+        <details class="card-soft accordion"><summary class="accordion-head">接入与恢复<svg class="disclosure-chevron" aria-hidden="true"><use href="#i-chevron"/></svg></summary><form id="device-setup-form"><fieldset id="device-setup-fields"><section class="settings-section">
+          <div class="settings-row" id="device-host-row"><div><label for="device-host">电脑局域网 IP</label></div><input id="device-host" autocomplete="off" required placeholder="例如：192.168.1.20"></div>
+          <div class="settings-row"><div><label for="device-mac">设备 MAC 地址</label></div><input id="device-mac" autocomplete="off" placeholder="留空自动记录，或填写已知 MAC"></div>
+          <div class="settings-row"><div><label for="device-original">原服务地址</label></div><input id="device-original" type="url" autocomplete="off" spellcheck="false" placeholder="原值可能为空，表示使用固件默认服务器"></div>
+          <label class="checkbox-control"><input id="device-original-recorded" type="checkbox" required><span>已留存原服务地址</span></label>
+        </section></fieldset><div class="settings-actions"><button type="submit" class="primary-button">保存接入信息</button></div></form>
+        <section class="settings-section device-address-section"><h2 id="device-address-title">设备接入地址</h2><p id="device-launch-note" class="small-note"></p><label class="sr-only" for="device-local-url">设备接入地址</label><div class="device-url-row"><input id="device-local-url" readonly placeholder="保存接入信息后生成"><button id="device-copy-local" type="button" class="btn-sticker yellow sm" disabled>复制地址</button></div></section>
         </details><form id="device-preferences-form" class="ui-card"><fieldset id="device-preferences-fields"><section class="settings-section">
           <div class="settings-row"><label for="device-text">屏幕文字</label><input id="device-text" maxlength="120" required value="已连接电脑服务"></div>
           <div class="field-row"><div class="field-label-bar"><span class="field-label" for="device-brightness">屏幕亮度</span><span class="val-pill" id="device-brightness-value">60</span></div><input id="device-brightness" type="range" min="10" max="100" step="1" value="60" data-pill="device-brightness-value"></div>
+          <div class="field-row"><div class="field-label-bar"><span class="field-label" for="device-volume">设备音量</span><span id="device-volume-value" class="val-pill">75</span></div><div class="voice-inline tuning"><input id="device-volume" type="range" min="0" max="100" step="1" value="75"><button id="volume-apply" type="button" class="btn-soft sm">应用到设备</button><span id="volume-status" class="small-note" role="status"></span></div></div>
           <div class="settings-row"><label for="device-theme">屏幕主题</label><select id="device-theme"><option value="dark">深色</option><option value="light">浅色</option></select></div>
-        </section></fieldset><div class="settings-actions"><span id="device-preferences-note" class="small-note">保存与应用是两个独立操作。</span><button type="submit" class="secondary-button">保存设置</button><button id="device-apply" type="button" class="primary-button" disabled>应用已保存设置</button></div></form>
+        </section></fieldset><div class="settings-actions"><span id="device-preferences-note" class="small-note" hidden></span><button type="submit" class="secondary-button">保存设置</button><button id="device-apply" type="button" class="primary-button" disabled>应用已保存设置</button></div></form>
         <div id="device-application" class="device-application" aria-live="polite"><p class="small-note">设备尚未连接，尚无实机验证结果。</p></div>
-        <details class="settings-advanced device-recovery"><summary>切回原服务<svg aria-hidden="true"><use href="#i-chevron"/></svg></summary><ol><li>让设备重新进入配网设置，打开高级选项。</li><li>将保存的原 OTA 地址填回设备；若原值为空，清空设备中的 OTA 字段。保存并重新联网。</li><li>确认小智平台恢复在线，并用设备实际对话验证。</li></ol><p id="device-recovery-value" class="small-note">尚未保存原设备设置。</p><button id="device-copy-original" type="button" class="btn-sticker yellow sm" disabled>复制已保存的原地址</button><p class="small-note">需在设备配网页切换；此处不会远程改设备。</p></details>
+        <details class="card-soft accordion device-recovery"><summary class="accordion-head">切回原服务<svg class="disclosure-chevron" aria-hidden="true"><use href="#i-chevron"/></svg></summary><ol><li>设备重新进入配网设置。</li><li>把原服务地址填回设备（原值为空则留空），保存并重新联网。</li><li>确认原服务恢复在线。</li></ol><p id="device-recovery-value" class="small-note">尚未保存原服务设置。</p><button id="device-copy-original" type="button" class="btn-sticker yellow sm" disabled>复制已保存的原地址</button></details>
         </section>
       </div></section>
       <section id="capabilities-view" class="page-view" aria-label="技能与知识库" hidden><div class="page-content capability-content">

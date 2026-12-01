@@ -1575,3 +1575,208 @@ details.api-disclosure > .api-group,
 .desktop-node-title { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
 .desktop-node-title .ic-badge { margin-right:2px; }
 .desktop-node-card .doc-meta { margin-top:2px; }
+
+/* ================= M1 外壳 + 对话页 ================= */
+.xy-avatar { position:relative; width:34px; height:34px; border-radius:50%; background:var(--yellow); border:2px solid var(--ink-border); box-shadow:var(--shadow-sticker); display:inline-flex; align-items:center; justify-content:center; flex-shrink:0; }
+.xy-avatar.sm { width:30px; height:30px; }
+.xy-avatar-eyes { display:flex; gap:5px; margin-top:-1px; }
+.xy-avatar-eyes span { width:4px; height:5px; border-radius:999px; background:#1C1B18; }
+.xy-avatar-online { position:absolute; right:-2px; bottom:-2px; width:10px; height:10px; border-radius:50%; background:var(--green); border:2px solid var(--surface); }
+
+/* 侧栏 */
+@media (min-width:701px) { .app-shell { grid-template-columns:264px minmax(0,1fr); } }
+.sidebar { padding:0; display:flex; flex-direction:column; min-height:0; background:var(--sidebar); border-right:1.5px solid var(--line-soft); }
+.brand-band { background:var(--yellow-band); border-bottom:1.5px solid var(--line-soft); padding:13px 14px; display:flex; align-items:center; justify-content:space-between; gap:10px; flex-shrink:0; }
+.brand-band .brand { display:flex; align-items:center; gap:9px; text-decoration:none; color:var(--ink); }
+.brand-band .brand strong { font-family:var(--font-serif); font-size:22px; font-weight:900; line-height:1.05; }
+.sidebar-top-action { padding:14px 14px 6px; }
+.sidebar-top-action #new-session, .btn-sticker.full { width:100%; }
+#new-session { display:inline-flex; align-items:center; justify-content:center; gap:8px; }
+#new-session svg { width:17px; height:17px; }
+.history-heading { display:flex; align-items:center; justify-content:space-between; padding:8px 16px 6px; color:var(--muted); font-size:12px; font-weight:700; }
+.history-heading .text-button { font-size:11.5px; color:var(--muted); padding:2px 4px; }
+.session-list { flex:1; overflow-y:auto; min-height:0; padding:4px 12px 12px; display:flex; flex-direction:column; gap:6px; }
+.session-item { display:flex; align-items:center; gap:9px; width:100%; text-align:left; padding:8px 10px; border:1.5px solid transparent; border-radius:10px; font-size:13px; color:var(--ink); }
+.session-item:hover { background:var(--surface); border-color:var(--line-soft); }
+.session-item.active { background:var(--yellow-tint); border:2px solid var(--ink-border); box-shadow:var(--shadow-sticker); font-weight:600; }
+.session-text { min-width:0; flex:1; display:flex; flex-direction:column; gap:1px; }
+.session-title { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:13.5px; font-weight:600; }
+.session-time { font-family:var(--font-mono); font-size:11px; color:var(--muted); }
+.session-row-check { display:flex; align-items:center; gap:8px; padding:8px 10px; border-radius:8px; }
+.session-row-check span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.sidebar-footer { flex-shrink:0; border-top:1.5px solid var(--line-soft); padding:10px; display:grid; grid-template-columns:1fr 1fr; gap:8px; background:var(--surface); }
+.footer-nav-btn { display:inline-flex; align-items:center; justify-content:center; gap:6px; padding:9px 10px; border-radius:10px; border:1.5px solid var(--line-soft); background:var(--surface-alt); color:var(--ink); font-size:13px; font-weight:600; }
+.footer-nav-btn:hover { border-color:var(--ink-border); }
+.footer-nav-btn svg { width:16px; height:16px; }
+.footer-nav-btn.active { background:var(--yellow); border:2px solid var(--ink-border); box-shadow:var(--shadow-sticker); }
+
+/* 顶栏 */
+.toolbar { height:60px; padding:0 20px; border-bottom:1.5px solid var(--line-soft); background:var(--surface); gap:12px; }
+.breadcrumb { display:flex; align-items:center; gap:8px; min-width:0; font-weight:700; font-size:15px; }
+.breadcrumb-root { font-family:var(--font-serif); font-size:17px; font-weight:900; }
+.breadcrumb-sep { color:var(--muted); }
+#view-title { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.toolbar-right { gap:8px; }
+.runtime-status-pill { display:inline-flex; align-items:center; gap:5px; padding:5px 10px; border:1.5px solid var(--line-soft); border-radius:999px; background:var(--surface-alt); color:var(--muted); font-size:12px; font-weight:600; }
+.runtime-status-pill svg { width:14px; height:14px; color:var(--muted); }
+.runtime-status-pill[data-online="true"] svg { color:var(--green); }
+.runtime-status-text { font-weight:600; }
+.stop-all { border:2px solid var(--ink-border); }
+.toolbar .thread-action { width:30px; height:30px; color:var(--muted); }
+
+/* 对话区 */
+.welcome-card { border:1.5px solid var(--line-soft); border-radius:16px; background:var(--surface); padding:30px 24px; display:flex; flex-direction:column; align-items:center; text-align:center; gap:16px; box-shadow:var(--shadow-card); }
+.welcome-title { font-family:var(--font-serif); font-size:22px; font-weight:900; }
+.suggestions { display:flex; flex-wrap:wrap; gap:10px; justify-content:center; margin-top:2px; }
+.suggestions .btn-soft { font-size:13px; }
+.empty-state { margin:auto; padding:40px 24px 80px; max-width:680px; }
+
+/* 助手消息卡 */
+.message.assistant { display:block; }
+.msg-assistant-row { display:flex; gap:12px; align-items:flex-start; }
+.card-assistant { flex:1; min-width:0; max-width:84%; border:1.5px solid var(--line-soft); border-radius:14px; background:var(--surface); box-shadow:var(--shadow-card); overflow:hidden; }
+.card-assistant-head { background:var(--mint-band); border-bottom:1.5px solid var(--line-soft); padding:9px 14px; display:flex; align-items:center; justify-content:space-between; gap:10px; }
+.capsule-row { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+.capsule { display:inline-flex; align-items:center; gap:6px; padding:3px 10px; border-radius:999px; border:1.5px solid var(--line-soft); background:var(--surface); font-size:12px; font-weight:600; }
+.capsule.green { color:var(--green); border-color:color-mix(in srgb,var(--green) 35%,var(--line-soft)); }
+.card-assistant-body { padding:14px 16px; font-size:14px; line-height:1.8; overflow-wrap:anywhere; }
+.card-assistant-body p { white-space:pre-wrap; margin:0 0 12px; }
+.message-footer { padding:0 16px 10px; display:flex; align-items:center; gap:8px; font-size:12px; color:var(--muted); flex-wrap:wrap; }
+.msg-detail-panel { margin:0 16px 14px; padding:12px 14px; border-top:1.5px dashed var(--line-soft); background:var(--surface-alt); border-radius:0 0 12px 12px; display:flex; flex-direction:column; gap:10px; }
+.dotted-link { font-weight:700; color:var(--blue); background-image:radial-gradient(circle,var(--blue) 1.3px,transparent 1.3px); background-position:0 100%; background-size:6px 3px; background-repeat:repeat-x; padding-bottom:2px; font-size:13px; }
+.msg-detail-toggle { border:0; background:none; }
+
+/* 确认卡 */
+.approval-card { max-width:84%; border:2px solid var(--ink-border); border-radius:14px; box-shadow:var(--shadow-focus); background:var(--surface); overflow:hidden; margin:10px 0 0; }
+.approval-card-head { background:var(--yellow-band); border-bottom:1.5px solid var(--line-soft); padding:10px 14px; display:flex; align-items:center; justify-content:space-between; gap:10px; }
+.approval-card-head strong { font-size:14px; font-weight:700; }
+.approval-summary { font-family:var(--font-mono); font-size:13px; margin:12px 14px; padding:10px 12px; border:1.5px solid var(--line-soft); border-radius:8px; background:var(--surface-alt); }
+.approval-actions { display:flex; align-items:center; gap:10px; flex-wrap:wrap; padding:0 14px 14px; }
+
+/* 输入栏 */
+.composer-wrap { width:min(100%,792px); margin:0 auto; padding:10px 28px 18px; border-top:0; }
+.composer-box { display:flex; align-items:center; gap:8px; padding:7px 9px; border:1.5px solid var(--line-soft); border-radius:16px; background:var(--surface); box-shadow:var(--shadow-card); }
+.composer-box:focus-within { border-color:var(--ink-border); }
+.composer-box textarea { flex:1; min-width:0; border:0; outline:none; background:transparent; resize:none; padding:6px 4px; font-size:14.5px; line-height:1.5; min-height:24px; max-height:180px; }
+.composer-box .mic-btn, .composer-box .icon-btn { width:36px; height:36px; border-radius:10px; border:1.5px solid var(--line-soft); background:var(--surface); color:var(--ink); display:inline-flex; align-items:center; justify-content:center; flex-shrink:0; }
+.composer-box .mic-btn.listening, .composer-box .mic-btn[aria-pressed="true"] { background:var(--red); color:#fff; border-color:var(--ink-border); animation:pulse-red 1.3s infinite; }
+@keyframes pulse-red { 0%,100%{box-shadow:0 0 0 0 rgba(209,42,34,.4);} 50%{box-shadow:0 0 0 8px rgba(209,42,34,0);} }
+.composer-box .knowledge-toggle { display:inline-flex; align-items:center; gap:5px; padding:6px 10px; border:1.5px solid var(--line-soft); border-radius:999px; background:var(--surface); color:var(--muted); font-size:12px; font-weight:600; flex-shrink:0; }
+.composer-box .knowledge-toggle[aria-pressed="true"] { background:var(--yellow-tint); color:var(--ink); border-color:var(--ink-border); }
+.composer-box .knowledge-toggle svg { width:14px; height:14px; }
+.composer-box .send-btn { flex-shrink:0; }
+.composer-footnote { padding:8px 4px 0; min-height:14px; }
+.composer-footnote .text-button { font-size:12px; color:var(--muted); }
+
+/* 蓝点下划线只留给消息卡片详情按钮 */
+.session-more, .kb-row-more > summary, .tabbar-refresh, .docs-link a { background-image:none!important; padding-bottom:0!important; }
+
+/* M1 实测修复 */
+/* 1. 新对话按钮：对称留白，去掉旧 margin/calc 造成的右偏与投影裁切 */
+.sidebar-top-action { padding:12px 14px 10px; }
+.sidebar-top-action #new-session { margin:0!important; width:100%!important; box-sizing:border-box; }
+/* 2. 侧栏底部两按钮统一细边框软按钮；仅 active(设置) 用黄色贴纸高亮 */
+.sidebar-footer .footer-nav-btn,
+#theme-toggle { border:1.5px solid var(--line-soft)!important; background:var(--surface)!important; box-shadow:none!important; }
+.sidebar-footer .footer-nav-btn:hover,
+#theme-toggle:hover { border-color:var(--ink-border)!important; background:var(--surface-alt)!important; }
+.sidebar-footer .footer-nav-btn.active { border:2px solid var(--ink-border)!important; background:var(--yellow)!important; box-shadow:var(--shadow-sticker)!important; }
+
+/* 停止按钮：实心红贴纸（白字 + 墨边 + 硬投影） */
+.stop-all { background:var(--red)!important; color:#fff!important; border:2px solid var(--ink-border)!important; box-shadow:var(--shadow-sticker)!important; font-weight:700; }
+.stop-all svg { color:#fff!important; width:15px; height:15px; }
+.stop-all:disabled { opacity:.55; }
+
+/* ===== M2 助手页 / 模型页 卡片与折叠 ===== */
+.settings-page #role-fields > .card-soft, .settings-page #config-fields > .card-soft { min-width:0; }
+#role-pane .card-soft-title, #voice-pane .card-soft-title, .settings-page .card-soft-head .card-soft-title { font-size:15px!important; }
+.card-soft-head .header-btn { margin-left:auto; }
+/* 折叠卡（连接凭证与高级设置）单层干净边框 */
+details.card-soft > summary.accordion-head { list-style:none; cursor:pointer; border-bottom:0; }
+details.card-soft > summary.accordion-head::-webkit-details-marker { display:none; }
+details.card-soft[open] > summary.accordion-head { border-bottom:1.5px solid var(--line-soft); }
+details.card-soft > summary .disclosure-chevron { transition:transform .15s; }
+details.card-soft[open] > summary .disclosure-chevron { transform:rotate(180deg); }
+/* 助手声音卡：隐藏的技术源块不占位 */
+.rt-voice-source[hidden], .tts-preview-source[hidden] { display:none!important; }
+
+/* 连接凭证卡：含开关的行改为「标签左 + 开关右」横排 */
+#rt-creds .settings-row:has(.switch) { flex-direction:row; align-items:center; justify-content:space-between; gap:12px; }
+#rt-creds .settings-row:has(.switch) > div:first-child { flex:1; min-width:0; }
+#rt-creds .ack-config { flex-wrap:nowrap; }
+
+/* 修复：音色卡名称防塌陷（选中/未选中均稳定显示名称） */
+.voice-card-name { flex:1 1 auto; min-width:4.5em; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.voice-card { flex-wrap:nowrap; }
+.voice-card-side { flex:0 0 auto; }
+/* 修复：深色下黄底按钮文字/图标锁墨色（含侧栏底部激活的 设置 按钮） */
+.footer-nav-btn.active, .footer-nav-btn.active svg { color:#1C1B18!important; }
+:root[data-theme="dark"] .footer-nav-btn.active, :root[data-theme="dark"] .footer-nav-btn.active svg { color:#1C1B18!important; }
+:root[data-theme="dark"] .btn-sticker.yellow, :root[data-theme="dark"] .btn-sticker.yellow svg { color:#1C1B18!important; }
+
+/* ===== M3 技能 2×2 + 知识库 doc-row ===== */
+.cap-grid { align-items:stretch; }
+.cap-grid .cap-card { display:flex; flex-direction:column; }
+.cap-grid .cap-card .capability-item-header { flex-wrap:nowrap; }
+.cap-grid .cap-card .capability-item-title { min-width:0; }
+.cap-grid .cap-card .capability-item-title h3 { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.cap-icon-btn { width:28px; height:28px; border:1.5px solid var(--line-soft); border-radius:7px; background:var(--surface); color:var(--muted); display:inline-flex; align-items:center; justify-content:center; flex-shrink:0; }
+.cap-icon-btn:hover { border-color:var(--ink-border); color:var(--ink); background:var(--surface-alt); }
+.cap-icon-btn svg { width:15px; height:15px; }
+.cap-card .doc-row { margin-top:8px; }
+.cap-card .doc-row + .doc-row { margin-top:8px; }
+.custom-interface .doc-row, .cap-card .doc-row { background:var(--surface-alt); }
+
+/* 知识库资料行：分色徽章 + 单行 meta + 行内操作，不裁切、无内层滚动条 */
+#kb-documents, .kb-doc-list { overflow:visible!important; }
+.doc-row { align-items:center; }
+.doc-left { flex:1 1 auto; min-width:0; }
+.doc-info { min-width:0; flex:1 1 auto; }
+.doc-name { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.doc-meta { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+.doc-row-actions { flex:0 0 auto; display:flex; align-items:center; gap:6px; }
+.doc-row-actions .cap-icon-btn { background:var(--surface); }
+
+/* ===== M4 设备 + 记录 ===== */
+/* 记录：徽章绝不挤扁、文本弹性截断，行卡化 */
+.insight-list { display:flex; flex-direction:column; gap:8px; }
+.insight-status, .insight-tag, .soft-badge, .sticker-badge { flex-shrink:0; white-space:nowrap; }
+.insight-doc-row { align-items:center; }
+.insight-doc-row .doc-left { flex:1 1 auto; min-width:0; }
+.insight-doc-row .doc-info { min-width:0; flex:1 1 auto; }
+.insight-doc-row .doc-name, .insight-doc-row .doc-meta { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; }
+.insight-doc-row .doc-row-actions { flex:0 0 auto; display:flex; align-items:center; gap:8px; flex-wrap:nowrap; }
+.insight-doc-row .doc-row-actions .doc-meta { flex-shrink:0; }
+.insight-more { position:relative; }
+.insight-more > summary { cursor:pointer; list-style:none; color:var(--blue); font-weight:600; white-space:nowrap; }
+.insight-more > summary::-webkit-details-marker { display:none; }
+.insight-more > pre { position:absolute; right:0; top:calc(100% + 4px); z-index:9; margin:0; max-width:520px; max-height:320px; overflow:auto; background:var(--surface); border:1.5px solid var(--line-soft); border-radius:10px; padding:10px 12px; box-shadow:var(--shadow-card); }
+.insight-empty { color:var(--muted); padding:14px 0; }
+#insights-view .page-content { max-width:1100px; }
+
+/* 设备：硬件卡头徽章 + 折叠卡内边距 */
+.hw-head-badges { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+.hw-head-badges .soft-badge { font-weight:600; }
+.hw-card { margin-bottom:20px; }
+.hw-card .card-soft-body { padding:16px; }
+details.card-soft.accordion > .settings-section,
+details.card-soft.accordion > form,
+details.card-soft.accordion > .card-soft-body { padding:16px; }
+details.card-soft.accordion > form > .settings-actions { padding-top:10px; }
+
+/* M4 实测修复 */
+/* 1. 深色命令条只读输入：透明底 + 无边框 + 浅白等宽字（浅/深主题一致） */
+.desktop-cmd-block .device-url-row input,
+.code-copy-row input,
+.code-copy-row code {
+  background:transparent!important; border:0!important; box-shadow:none!important;
+  color:#F2F0E8!important; -webkit-text-fill-color:#F2F0E8!important; caret-color:#F2F0E8;
+  font-family:var(--font-mono)!important; padding:0!important; border-radius:0!important;
+}
+:root[data-theme="dark"] .desktop-cmd-block .device-url-row input,
+:root[data-theme="dark"] .code-copy-row input {
+  background:transparent!important; color:#F2F0E8!important; -webkit-text-fill-color:#F2F0E8!important;
+}
+/* 2. 记录页刷新按钮中性色（与设备/知识库一致，无蓝点下划线） */
+.tabbar-refresh { color:var(--muted)!important; }
+.tabbar-refresh:hover:not(:disabled) { color:var(--ink)!important; background:none; }
