@@ -737,17 +737,12 @@ def test_chat_stream_sse_progress_and_multistep_desktop_limit(tmp_path, monkeypa
         cfg,
         settings_store=SettingsStore(tmp_path / ".env"),
         provider_factory=lambda c: _ScriptedLLM([
-            # Turn 1: initial open blocked before lease
+            # Turn 1: initial open blocked before lease -> short-circuits confirmation prompt without 2nd LLM call
             [Completion(reply="", usage=None, finish_reason="tool_calls", tool_calls=[{
                 "id": "c-ask", "type": "function",
                 "function": {"name": "desktop_open", "arguments": '{"target": "飞书"}'},
             }])],
-            ["请先确认打开飞书。", Completion(reply="请先确认打开飞书。", usage=None, finish_reason="stop")],
-            # Turn 2: after approve_desktop_lease -> 6 consecutive tool rounds (> old limit 4!)
-            [Completion(reply="", usage=None, finish_reason="tool_calls", tool_calls=[{
-                "id": "r1", "type": "function",
-                "function": {"name": "desktop_open", "arguments": '{"target": "飞书"}'},
-            }])],
+            # Turn 2: after approve_desktop_lease -> server runs preconfirmed desktop_open immediately, then 5 follow-up rounds (= 6 total RPCs)
             [Completion(reply="", usage=None, finish_reason="tool_calls", tool_calls=[{
                 "id": "r2", "type": "function",
                 "function": {"name": "desktop_inspect_screen", "arguments": '{"question": "飞书是否前置"}'},
@@ -1731,6 +1726,7 @@ def test_focus_and_wait_actions_activate_existing_windows_and_preserve_rpc_valid
 def test_desktop_screen_preview_is_only_in_tool_sse_and_omitted_from_persistence(tmp_path, monkeypatch):
     cfg = _base_settings(tmp_path)
     hub = DesktopHub(path=tmp_path / "desktop-nodes.json")
+    hub.active["demo"] = SimpleNamespace(public=lambda: {"node_id": "demo", "online": True}, close=lambda: None)  # type: ignore[assignment]
     captured_at = "2026-11-24T00:00:00Z"
     image = "data:image/jpeg;base64," + base64.b64encode(b"annotated-frame").decode()
     monkeypatch.setattr(hub, "inspect_screen", AsyncMock(return_value={
@@ -2021,3 +2017,42 @@ def test_capture_after_updates_state_and_populates_direct_vision(tmp_path, monke
         assert open_vision_trace.get("vision_image") == conn.last_som_screenshot
 
     asyncio.run(_verify_tools())
+
+
+def test_spoken_confirm_deny_desktop_verbs_and_offline_fastfail(tmp_path):
+    from backend.app.text_tool_selection import DESKTOP_INTENT_RE
+    from backend.app.tool_gateway import SideEffectConfirmationStore
+
+    # 1. Spoken desktop action verbs matched
+    for phrase in ("往下滑一点", "帮我切换窗口", "输入测试文字", "关掉窗口"):
+        assert DESKTOP_INTENT_RE.search(phrase), phrase
+
+    # 2. Spoken confirm/deny with optional wake prefix + confirmed_action carries arguments
+    store = SideEffectConfirmationStore()
+    sid = uuid4()
+    t1, t2, t3, t4 = uuid4(), uuid4(), uuid4(), uuid4()
+    assert store.authorize(sid, t1, "desktop_open", {"target": "Calculator", "kind": "app"}) == "ask"
+    store.begin_turn(sid, t2, "小塔菲，打开吧！")
+    confirmed = store.confirmed_action(sid, t2)
+    assert confirmed is not None
+    assert confirmed["tool_name"] == "desktop_open"
+    assert confirmed["arguments"] == {"target": "Calculator", "kind": "app"}
+    assert store.has_desktop_lease(sid) is True
+
+    assert store.authorize(sid, t3, "desktop_run_command", {"command": "ls"}) == "ask"
+    store.begin_turn(sid, t4, "别开了")
+    assert store.denied_action(sid, t4) == {"tool_name": "desktop_run_command"}
+
+    # 3. Offline desktop 0-token fast-fail
+    cfg = _base_settings(tmp_path)
+    hub = DesktopHub(path=tmp_path / "desktop-nodes.json")
+    llm = _ScriptedLLM([])  # Must never be called when 0 desktop nodes are online
+    app = create_app(cfg, provider=llm, desktop_hub=hub, settings_store=SettingsStore(tmp_path / ".env"))
+    with TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 50000)) as client:
+        sel = client.put("/api/assistant/selection", json={"selected_tool_ids": ["desktop_control"]}, headers=HEADERS)
+        assert sel.status_code == 200
+        res = client.post("/chat", json={"message": "帮我打开计算器"})
+        assert res.status_code == 200
+        payload = res.json()
+        assert "没有在线的电脑节点" in payload["reply"]
+        assert payload["usage"] is None

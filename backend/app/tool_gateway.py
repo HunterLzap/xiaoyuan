@@ -12,13 +12,15 @@ from uuid import UUID, uuid4
 from .audit_store import redact_value
 from .llm import ProviderError
 
+_WAKE_PREFIX_RE = re.compile(r"^(?:(?:小?(?:塔|太)[菲妃]|小?菲|taffy)[，,、\s]*)+", re.I)
 _CONFIRM_RE = re.compile(
-    r"^(?:(?:好[的呀啦]?|嗯|行|是[的啊呀]?|可以)[，,、\s]*)?"
-    r"(?:好[的呀啦]?|是[的啊呀]?|对|没错|确定|确认|可以|行|没问题|执行|继续|就这么[办定]|准)"
-    r"(?:[，,、\s]*(?:确认|执行|操作))?[吧呀啊啦呢]?[。！!，,\s]*$",
+    r"^(?:(?:好[的呀啦]?|嗯|行|是[的啊呀]?|可以|那)[，,、\s]*)?"
+    r"(?:好[的呀啦]?|是[的啊呀]?|对|没错|确定|确认|可以|行|没问题|执行|继续|就这么[办定]|准|"
+    r"打开|开|点|点一下|点击|发|发送|敲|输入|走|弄|搞起|来|帮我(?:打开|开|点|发|弄|执行))"
+    r"(?:[，,、\s]*(?:确认|执行|操作|吧|呀|啊|啦|呢))?[吧呀啊啦呢]?[。！!，,\s]*$",
 )
 _DENY_RE = re.compile(
-    r"(?:取消|算了|别执行|不要执行|不用了|不是|不对|先别|停止执行|放弃)",
+    r"(?:取消|算了|算了吧|别执行|不要执行|不用了|不是|不对|先别|停止执行|放弃|别开了|别点了|不用打开|不用点了|不发了|不要打开)",
 )
 
 
@@ -78,6 +80,7 @@ class _PendingAction:
     summary: str
     permission: str = "write"
     arguments_preview: dict = field(default_factory=dict)
+    raw_arguments: dict = field(default_factory=dict)
     created_at: float = field(default_factory=monotonic)
     expires_at: float = field(default_factory=lambda: monotonic() + 300.0)
     status: str = "pending"  # pending | approved | denied | expired | consumed | superseded
@@ -104,6 +107,7 @@ class _SessionConfirmationState:
     confirmed_tool: str = ""
     confirmed_digest: str = ""
     confirmed_summary: str = ""
+    confirmed_arguments: dict = field(default_factory=dict)
     denied_for_turn: UUID | None = None
     denied_tool: str = ""
     desktop_lease_until: float = 0.0
@@ -144,7 +148,7 @@ class SideEffectConfirmationStore:
             pending.status = "expired"
             state.pending = None
             return
-        text = (question or "").strip()
+        text = _WAKE_PREFIX_RE.sub("", (question or "").strip()).strip()
         if not text:
             return
         if _DENY_RE.search(text):
@@ -160,6 +164,7 @@ class SideEffectConfirmationStore:
             state.confirmed_tool = pending.tool_name
             state.confirmed_digest = pending.args_digest
             state.confirmed_summary = pending.summary
+            state.confirmed_arguments = dict(pending.raw_arguments)
             # Voice/text confirmation of an interactive desktop tool also grants the 3-minute
             # desktop lease so multi-step GUI follow-ups don't prompt on every single click.
             if was_pending and pending.tool_name in DESKTOP_LEASE_TOOLS:
@@ -206,6 +211,7 @@ class SideEffectConfirmationStore:
             summary=summary,
             permission=permission,
             arguments_preview=preview if isinstance(preview, dict) else {},
+            raw_arguments=dict(arguments) if isinstance(arguments, dict) else {},
             expires_at=monotonic() + self.ttl_seconds,
         )
         state.pending = action
@@ -223,7 +229,11 @@ class SideEffectConfirmationStore:
         state = self._sessions.get(session_id)
         if state is None or state.confirmed_for_turn != turn_id or not state.confirmed_tool:
             return None
-        return {"tool_name": state.confirmed_tool, "summary": state.confirmed_summary}
+        return {
+            "tool_name": state.confirmed_tool,
+            "summary": state.confirmed_summary,
+            "arguments": dict(state.confirmed_arguments),
+        }
 
     def denied_action(self, session_id: UUID, turn_id: UUID) -> dict | None:
         state = self._sessions.get(session_id)

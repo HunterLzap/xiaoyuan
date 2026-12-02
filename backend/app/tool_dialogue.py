@@ -740,6 +740,83 @@ def is_readonly_tool(context, name: str) -> bool:
     return getattr(tool.spec, "permission", None) == "read"
 
 
+def desktop_is_offline(desktop, question: str = "") -> bool:
+    """Return True only when a real DesktopHub is attached and has zero online nodes."""
+    if desktop is None:
+        return False
+    if not (hasattr(desktop, "active") and hasattr(desktop, "list_nodes")):
+        return False
+    if re.search(r"节点|列表|配对|历史电脑", question or ""):
+        return False
+    if getattr(desktop, "active", None):
+        return False
+    if any(isinstance(n, dict) and n.get("online") for n in desktop.list_nodes()):
+        return False
+    return True
+
+
+def _format_confirmation_prompt(pa: dict) -> str:
+    tool_name = str(pa.get("tool_name") or "")
+    raw_args = pa.get("arguments")
+    args: dict = raw_args if isinstance(raw_args, dict) else {}
+    summary = str(pa.get("summary") or "").strip()
+    if tool_name == "desktop_open":
+        target = str(args.get("target") or summary or "目标应用").strip()
+        return f"需要你确认一下：要我帮你打开 {target} 吗？"
+    if tool_name == "desktop_gui_action":
+        action = str(args.get("action") or "操作").strip()
+        return f"需要你确认一下：要我执行电脑界面操作（{action}）吗？"
+    if tool_name == "desktop_set_clipboard":
+        return "需要你确认一下：要我帮你写入电脑剪贴板吗？"
+    if tool_name == "desktop_run_command":
+        cmd = str(args.get("command") or summary or "命令").strip()
+        return f"需要你确认一下：要在电脑终端执行 {cmd} 吗？"
+    return f"需要你确认一下：要我执行 {tool_name}（{summary}）吗？"
+
+
+async def run_preconfirmed_desktop_step(tool_context, messages: list[dict]) -> bool:
+    """Execute a confirmed desktop action immediately before calling the visual LLM."""
+    gateway = getattr(tool_context, "tool_gateway", None)
+    confirmations = getattr(gateway, "confirmations", None) if gateway is not None else None
+    if confirmations is None:
+        return False
+    confirmed = confirmations.confirmed_action(tool_context.session_id, tool_context.turn_id)
+    if not confirmed:
+        return False
+    tool_name = str(confirmed.get("tool_name") or "")
+    raw_args = confirmed.get("arguments")
+    if (
+        tool_name not in DESKTOP_TOOL_NAMES
+        or not isinstance(raw_args, dict)
+        or tool_name not in (getattr(tool_context, "allowed", None) or set())
+    ):
+        return False
+    args_json = json.dumps(raw_args, ensure_ascii=False)
+    call_id = f"confirmed_{tool_context.turn_id.hex[:12]}"
+    output = await tool_context.execute(tool_name, args_json, call_id)
+    messages.append({
+        "role": "assistant",
+        "content": None,
+        "tool_calls": [{
+            "id": call_id,
+            "type": "function",
+            "function": {"name": tool_name, "arguments": args_json},
+        }],
+    })
+    messages.append({
+        "role": "tool",
+        "tool_call_id": call_id,
+        "content": function_call_output_payload(output),
+    })
+    tool_context.mark_sent([call_id])
+    consume_frames = getattr(tool_context, "consume_vision_images", None)
+    frames = consume_frames() if callable(consume_frames) else []
+    if isinstance(frames, list) and frames:
+        _prune_prior_desktop_images(messages)
+        messages.append(_build_desktop_vision_user_message(frames[-1]))
+    return True
+
+
 class ToolConversation:
     def __init__(self, provider, context):
         self.provider, self.context = provider, context
@@ -778,6 +855,8 @@ class ToolConversation:
             if extra and messages and messages[0].get("role") == "system":
                 messages[0] = {**messages[0], "content": (messages[0].get("content") or "") + extra}
         pending = list(self.context.outputs)
+        if is_desktop:
+            await run_preconfirmed_desktop_step(self.context, messages)
         allowed_for_turn = self.context.allowed if is_desktop else (set(self.context.allowed) - DESKTOP_TOOL_NAMES)
         max_rounds, _ = turn_limits(allowed_for_turn)
         consecutive_error_rounds = 0
@@ -844,6 +923,18 @@ class ToolConversation:
             for call, output in zip(result.tool_calls, round_outputs, strict=True):
                 messages.append({"role": "tool", "tool_call_id": call["id"], "content": function_call_output_payload(output)})
                 pending.append(call["id"])
+            if (
+                self.context.pending_approval
+                and round_outputs
+                and all(isinstance(o, dict) and o.get("error") == "confirmation_required" for o in round_outputs)
+            ):
+                confirm_msg = _format_confirmation_prompt(self.context.pending_approval)
+                yield confirm_msg
+                yield replace(
+                    Completion(confirm_msg, None, "stop"),
+                    usage=combine_usage(self.results),
+                )
+                return
             if round_outputs and all(
                 isinstance(o, dict) and o.get("error") and not o.get("confirmation_required")
                 for o in round_outputs

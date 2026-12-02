@@ -27,6 +27,7 @@ from .tool_dialogue import (
     TurnTools,
     combine_usage,
     context_is_desktop_turn,
+    desktop_is_offline,
 )
 from .tool_gateway import ToolGateway, TurnTraceSummary
 from .prompt_builder import build_system_prompt, build_turn_ephemeral_note
@@ -606,65 +607,72 @@ class ChatService:
             identity = turn_id or uuid4()
             tool_context = self.tool_context(session_id, identity, source, request.message)
             tool_context.begin_turn(request.message, session.history)
+            is_desktop = bool((tool_context.allowed & DESKTOP_TOOL_NAMES) and context_is_desktop_turn(tool_context))
             if not request.use_m5stack and tts_factory is None:
                 pure_plan = is_pure_control_command(request.message, session.messages)
-                if pure_plan:
-                    needed_tools = {action["tool"] for action in pure_plan}
-                    if any(action["tool"] == "set_device_volume" and action["kind"] == "relative" for action in pure_plan):
-                        needed_tools.add("get_device_status")
-                    if needed_tools <= tool_context.allowed:
-                        started = perf_counter()
-                        typed_source = cast(Literal["text", "web_voice", "device_voice"], source)
-                        question = TranscriptMessage(role="user", content=request.message, source=typed_source, turn_id=identity)
-                        if not session.history:
-                            session.title = request.message[:40]
-                        session.history.append(question)
-                        session.updated_at = datetime.now(timezone.utc)
-                        await self._persist_async(session_id)
-                        yield "session", {"session_id": str(session_id), "turn_id": str(identity),
-                                          "history_persisted": session.history_persisted}
-                        _fast_status, fast_reply = await execute_control_plan(pure_plan, tool_context, config, identity)
+                needed_tools = {action["tool"] for action in pure_plan} if pure_plan else set()
+                if pure_plan and any(action["tool"] == "set_device_volume" and action["kind"] == "relative" for action in pure_plan):
+                    needed_tools.add("get_device_status")
+                control_plan_to_run = pure_plan if (pure_plan and needed_tools <= tool_context.allowed) else None
+                run_offline_fastfail = bool(control_plan_to_run is None and is_desktop and desktop_is_offline(self.desktop, request.message))
+                if control_plan_to_run is not None or run_offline_fastfail:
+                    started = perf_counter()
+                    typed_source = cast(Literal["text", "web_voice", "device_voice"], source)
+                    question = TranscriptMessage(role="user", content=request.message, source=typed_source, turn_id=identity)
+                    if not session.history:
+                        session.title = request.message[:40]
+                    session.history.append(question)
+                    session.updated_at = datetime.now(timezone.utc)
+                    await self._persist_async(session_id)
+                    yield "session", {"session_id": str(session_id), "turn_id": str(identity),
+                                      "history_persisted": session.history_persisted}
+                    if control_plan_to_run is not None:
+                        _fast_status, fast_reply = await execute_control_plan(control_plan_to_run, tool_context, config, identity)
                         tool_context.mark_sent([call["call_id"] for call in tool_context.calls])
-                        elapsed_ms = int((perf_counter() - started) * 1000)
-                        use_rt_meta = config.effective_text_mode == "realtime"
-                        model_name = config.rt_model if use_rt_meta else config.model
-                        prov_name = (("百炼" if config.rt_provider == "bailian" else "实时接口")
-                                     if use_rt_meta else config.provider)
-                        answer = TranscriptMessage(
-                            role="assistant", content=fast_reply, source=typed_source, turn_id=identity,
-                            status="complete", model=model_name, provider=prov_name,
-                            currency=config.currency, tool_calls=tool_context.summaries(),
-                            elapsed_ms=elapsed_ms, first_response_ms=elapsed_ms,
-                        )
-                        session.history.append(answer)
-                        self.rebuild_context(session, self.settings.history_turns)
-                        session.updated_at = datetime.now(timezone.utc)
-                        await self._persist_async(session_id)
-                        self.queue_tool_audit(tool_context, fast_reply, "complete", None)
-                        self.queue_turn_trace(
-                            TurnTraceSummary(
-                                trace_id=str(identity), session_id=str(session_id), source=source,
-                                voice_mode=config.voice_mode, provider=prov_name, model=model_name,
-                                user_text=request.message, reply_text=fast_reply, status="complete",
-                                elapsed_ms=elapsed_ms, tool_calls=answer.tool_calls,
-                            ),
-                            secrets=tool_context.secrets,
-                        )
-                        yield "text", {"delta": fast_reply, "full": fast_reply}
-                        fast_response = ChatResponse(
-                            session_id=session_id, reply=fast_reply, provider=prov_name, model=model_name,
-                            finish_reason="stop", usage=None, estimated_cost=None, currency=config.currency,
-                            session_usage=session.usage.model_copy(), history_persisted=session.history_persisted,
-                            knowledge=None, sources=[], tool_calls=answer.tool_calls,
-                            pending_approval=None, elapsed_ms=elapsed_ms, first_response_ms=elapsed_ms,
-                        ).model_dump(mode="json")
-                        yield "done", {**fast_response, "turn_id": str(identity), "ms": elapsed_ms,
-                                       "first_ms": None, "packets": 0, "audio_status": None}
-                        self.trim_sessions(session_id)
-                        return
+                        fast_error = None
+                    else:
+                        fast_reply = "当前没有在线的电脑节点，请先在电脑上启动连接端。"
+                        fast_error = "desktop_offline"
+                    elapsed_ms = int((perf_counter() - started) * 1000)
+                    use_rt_meta = config.effective_text_mode == "realtime"
+                    model_name = config.rt_model if use_rt_meta else config.model
+                    prov_name = (("百炼" if config.rt_provider == "bailian" else "实时接口")
+                                 if use_rt_meta else config.provider)
+                    answer = TranscriptMessage(
+                        role="assistant", content=fast_reply, source=typed_source, turn_id=identity,
+                        status="complete", model=model_name, provider=prov_name,
+                        currency=config.currency, tool_calls=tool_context.summaries(),
+                        elapsed_ms=elapsed_ms, first_response_ms=elapsed_ms,
+                    )
+                    session.history.append(answer)
+                    self.rebuild_context(session, self.settings.history_turns)
+                    session.updated_at = datetime.now(timezone.utc)
+                    await self._persist_async(session_id)
+                    if tool_context.calls:
+                        self.queue_tool_audit(tool_context, fast_reply, "complete", fast_error)
+                    self.queue_turn_trace(
+                        TurnTraceSummary(
+                            trace_id=str(identity), session_id=str(session_id), source=source,
+                            voice_mode=config.voice_mode, provider=prov_name, model=model_name,
+                            user_text=request.message, reply_text=fast_reply, status="complete",
+                            error_code=fast_error, elapsed_ms=elapsed_ms, tool_calls=answer.tool_calls,
+                        ),
+                        secrets=tool_context.secrets,
+                    )
+                    yield "text", {"delta": fast_reply, "full": fast_reply}
+                    fast_response = ChatResponse(
+                        session_id=session_id, reply=fast_reply, provider=prov_name, model=model_name,
+                        finish_reason="stop", usage=None, estimated_cost=None, currency=config.currency,
+                        session_usage=session.usage.model_copy(), history_persisted=session.history_persisted,
+                        knowledge=None, sources=[], tool_calls=answer.tool_calls,
+                        pending_approval=None, elapsed_ms=elapsed_ms, first_response_ms=elapsed_ms,
+                    ).model_dump(mode="json")
+                    yield "done", {**fast_response, "turn_id": str(identity), "ms": elapsed_ms,
+                                   "first_ms": None, "packets": 0, "audio_status": None}
+                    self.trim_sessions(session_id)
+                    return
 
             adapter = tts_factory(config) if tts_factory else None
-            is_desktop = bool((tool_context.allowed & DESKTOP_TOOL_NAMES) and context_is_desktop_turn(tool_context))
             turn_planner: ChatProvider | None = None
             close_planner = False
             using_shared_provider = True

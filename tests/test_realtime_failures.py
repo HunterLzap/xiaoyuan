@@ -896,24 +896,14 @@ class RealtimeAcknowledgements(unittest.IsolatedAsyncioTestCase):
 
             async def complete_stream(self, messages, tools=None):
                 planner_calls.append({"model": self.cfg.model, "tool_names": [t.get("function", t)["name"] for t in (tools or [])]})
-                # Turn 1 step 1 -> requests desktop_open -> gets confirmation_required; step 2 -> asks user.
+                # Turn 1 step 1 -> requests desktop_open -> confirmation_required short-circuits asking user.
                 if len(planner_calls) == 1:
                     yield Completion(None, TokenUsage(prompt_tokens=20, completion_tokens=5, total_tokens=25), "tool_calls", tool_calls=[
                         {"id": "c1", "function": {"name": "desktop_open", "arguments": json.dumps({"target": "Google Chrome", "kind": "app"})}},
                     ])
                     return
+                # Turn 2 after voice confirmation -> desktop_open already executed server-side -> planner proceeds to click!
                 if len(planner_calls) == 2:
-                    msg = "塔菲准备打开谷歌浏览器，确认可以执行吗？"
-                    yield msg
-                    yield Completion(msg, TokenUsage(prompt_tokens=25, completion_tokens=8, total_tokens=33), "stop")
-                    return
-                # Turn 2 after voice confirmation -> executes desktop_open + desktop_gui_action (via auto lease) -> speaks result.
-                if len(planner_calls) == 3:
-                    yield Completion(None, TokenUsage(prompt_tokens=30, completion_tokens=6, total_tokens=36), "tool_calls", tool_calls=[
-                        {"id": "c2", "function": {"name": "desktop_open", "arguments": json.dumps({"target": "Google Chrome", "kind": "app"})}},
-                    ])
-                    return
-                if len(planner_calls) == 4:
                     yield Completion(None, TokenUsage(prompt_tokens=35, completion_tokens=6, total_tokens=41), "tool_calls", tool_calls=[
                         {"id": "c3", "function": {"name": "desktop_gui_action", "arguments": json.dumps({"action": "click", "x": 100, "y": 200})}},
                     ])
@@ -1008,7 +998,7 @@ class RealtimeAcknowledgements(unittest.IsolatedAsyncioTestCase):
         socket.feed("conversation.item.input_audio_transcription.completed", transcript="退下")
         await asyncio.wait_for(receiver, timeout=3.0)
 
-        self.assertGreaterEqual(len(planner_calls), 5)
+        self.assertEqual(len(planner_calls), 3)
         self.assertEqual(planner_calls[0]["model"], "qwen3.8-max-0902")
         self.assertEqual(len(opened_targets), 1)
         self.assertEqual(opened_targets[0]["target"], "Google Chrome")
@@ -1289,6 +1279,63 @@ class RealtimeAcknowledgements(unittest.IsolatedAsyncioTestCase):
             self.assertTrue(planner.closed)
             self.assertNotIn(id(planner), service.provider_users)
             self.assertNotIn(id(planner), service.retired_providers)
+
+    async def test_realtime_desktop_antinoise_progress_and_offline_fastfail(self):
+        from backend.app.desktop import DesktopHub
+        from backend.app.realtime import RealtimeTurn
+        from backend.app.service import ChatService
+        import tempfile
+        from pathlib import Path
+
+        tmp_dir = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp_dir.cleanup)
+        hub = DesktopHub(path=Path(tmp_dir.name) / "desktop_nodes.json")
+
+        cfg = Settings(
+            _env_file=None,
+            voice_mode="realtime",
+            rt_provider="bailian",
+            rt_model="qwen-audio-3.1-realtime-flash",
+            rt_api_key="fixture-secret-key",
+            desktop_planner_model="qwen3.8-max-0902",
+            desktop_control_enabled=True,
+            history_db_path=None,
+            usage_log_path=None,
+        )
+        service = ChatService(cfg, None)
+        service.desktop = hub
+        sid = service.new_session()
+
+        # 1. Offline desktop fast-fail skips planner completely
+        turn_off = RealtimeTurn(service, sid, "web_voice", AsyncMock(), False, config=cfg)
+        turn_off.user = "帮我打开计算器"
+        turn_off.continue_in_session = AsyncMock(return_value=True)
+        await turn_off._start_desktop_delegation()
+        self.assertIsNone(turn_off.tool_task)
+        self.assertEqual(turn_off.control_failure, "desktop_offline")
+        turn_off.continue_in_session.assert_awaited_once_with("当前没有在线的电脑节点，请先在电脑上启动连接端。")
+
+        # 2. Anti-noise VAD guard keeps active desktop tool_task alive on raw speech_started & filler transcript
+        turn_noise = RealtimeTurn(service, sid, "web_voice", AsyncMock(), False, config=cfg)
+        turn_noise.continuous = True
+        turn_noise._delegating_desktop = True
+        turn_noise.tool_task = asyncio.create_task(asyncio.sleep(10))
+        desktop_mock = SimpleNamespace(abort_all=AsyncMock(return_value=0))
+        turn_noise.service = SimpleNamespace(sessions={}, tool_gateway=None, desktop=desktop_mock, commit_external_turn=AsyncMock(return_value=True))
+        turn_noise.audio = SimpleNamespace(push=AsyncMock(), finish=AsyncMock(), close=AsyncMock())
+        turn_noise.ws = SimpleNamespace(
+            send=AsyncMock(),
+            close=AsyncMock(),
+            recv=AsyncMock(side_effect=[
+                json.dumps({"type": "input_audio_buffer.speech_started", "item_id": "noise-1"}),
+                json.dumps({"type": "conversation.item.input_audio_transcription.completed", "transcript": "嗯"}),
+                json.dumps({"type": "conversation.item.input_audio_transcription.completed", "transcript": "停止"}),
+            ]),
+        )
+        await turn_noise.receive()
+        self.assertIsNone(turn_noise.tool_task)
+        desktop_mock.abort_all.assert_awaited_once()
+        turn_noise.emit.assert_any_await("notice", "好的，已停止操作")
 
 
 if __name__ == "__main__":
