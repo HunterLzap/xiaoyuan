@@ -1938,12 +1938,12 @@ def test_capture_after_updates_state_and_populates_direct_vision(tmp_path, monke
 
     adapter = _AfterAdapter()
     plain_shot = execute_rpc(adapter, "screenshot", {})
-    assert shot_calls[-1] == {"max_width": 1280, "max_height": 800, "quality": 70}
+    assert shot_calls[-1] == {"max_width": 1024, "max_height": 640, "quality": 65}
     assert plain_shot["som_annotated"] is True
 
     click_res = execute_rpc(adapter, "gui_action", {"action": "click", "x": 10, "y": 20})
     assert sleeps[-1] == 0.45
-    assert shot_calls[-1] == {"max_width": 1280, "max_height": 800, "quality": 70}
+    assert shot_calls[-1] == {"max_width": 1024, "max_height": 640, "quality": 65}
     assert click_res["after_screenshot"]["som_annotated"] is True
 
     sleeps.clear()
@@ -2001,6 +2001,8 @@ def test_capture_after_updates_state_and_populates_direct_vision(tmp_path, monke
         assert gui_out["active_window"] == {"app": "Feishu", "title": "Chat"}
         assert gui_out["focused_element"]["name"] == "Search"
         assert gui_out["ui_elements"][0]["name"] == "Send"
+        assert "x" not in gui_out["ui_elements"][0]
+        assert conn.last_ui_elements[0]["x"] == 500
         serialized_gui = json.dumps(gui_out, ensure_ascii=False)
         assert "after_screenshot" not in serialized_gui
         assert "image_base64" not in serialized_gui

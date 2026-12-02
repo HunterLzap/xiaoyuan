@@ -4113,7 +4113,13 @@ function renderPublicDesktopStatus(health) {
   details.append(summary, body);
   list.append(details);
 }
+let desktopPublicReadOnly = false;
 async function loadDesktopNodes() {
+  if (desktopPublicReadOnly) {
+    const health = await request("/health").catch(() => null);
+    renderPublicDesktopStatus(health);
+    return;
+  }
   try {
     const data = await request("/api/desktop");
     const setupBox = document.querySelector(".desktop-setup-box");
@@ -4122,6 +4128,7 @@ async function loadDesktopNodes() {
     renderDesktopNodes(data);
   } catch (error) {
     if (error.status === 403 || error.code === "desktop_admin_local_only") {
+      desktopPublicReadOnly = true;
       const health = await request("/health").catch(() => null);
       renderPublicDesktopStatus(health);
       return;

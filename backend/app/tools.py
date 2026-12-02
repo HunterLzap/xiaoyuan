@@ -184,25 +184,22 @@ PERSONAL_KB_SPEC = ToolSpec("search_personal_knowledge",
                   "description": "仅填真实分组名；未指定时省略，勿填文件名。"}},
      "required": ["query"], "additionalProperties": False})
 DEVICE_VOLUME_SPEC = ToolSpec("set_device_volume",
-    "调整设备硬件音量（0-100）。仅在用户要求调音量时调用。",
+    "调设备音量。",
     {"type": "object", "properties": {
-        "volume": {"type": "integer", "minimum": 0, "maximum": 100,
-                   "description": "目标音量（0-100）。"}},
+        "volume": {"type": "integer", "minimum": 0, "maximum": 100}},
      "required": ["volume"], "additionalProperties": False}, permission="local")
 SPEECH_RATE_SPEC = ToolSpec("set_speech_rate",
-    "调整合成语音语速倍率（0.5-2.0，1.0为正常）。",
+    "调语速（1.0正常）。",
     {"type": "object", "properties": {
-        "rate": {"type": "number", "minimum": 0.5, "maximum": 2.0,
-                 "description": "语速倍率，0.5 到 2.0。"}},
+        "rate": {"type": "number", "minimum": 0.5, "maximum": 2.0}},
      "required": ["rate"], "additionalProperties": False}, permission="local")
 SPEECH_PITCH_SPEC = ToolSpec("set_speech_pitch",
-    "调整合成语音音调偏移（半音，-8到8，0为正常）。",
+    "调音调半音（0正常）。",
     {"type": "object", "properties": {
-        "pitch": {"type": "number", "minimum": -8.0, "maximum": 8.0,
-                  "description": "音调半音偏移，-8 到 8。"}},
+        "pitch": {"type": "number", "minimum": -8.0, "maximum": 8.0}},
      "required": ["pitch"], "additionalProperties": False}, permission="local")
 DEVICE_STATUS_SPEC = ToolSpec("get_device_status",
-    "读取设备当前音量、亮度与屏幕状态。",
+    "读设备音量与屏幕状态。",
     {"type": "object", "properties": {}, "additionalProperties": False}, permission="read")
 WEATHER_SPEC = ToolSpec("get_weather",
     "查询城市实时天气或未来每日预报（Open-Meteo 模型）。无日期查实况；用 days 或 start_date/end_date 查预报；时间方向不明先反问。",

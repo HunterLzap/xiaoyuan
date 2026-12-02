@@ -771,7 +771,7 @@ class ToolConversation:
             if item.get("function", item).get("name") not in excluded
         ]
         selection = None
-        if len(raw_definitions) > 5 and self.context.registry is not None:
+        if not is_desktop and len(raw_definitions) > 5 and self.context.registry is not None:
             from .text_tool_selection import TextToolSelection
             selection = TextToolSelection(self.context, exclude=excluded)
             extra = selection.instructions()
@@ -824,7 +824,8 @@ class ToolConversation:
                 return
             messages.append({"role": "assistant", "content": text or None, "tool_calls": result.tool_calls})
             pending = []
-            if any(call["function"]["name"] == "desktop_inspect_screen" for call in result.tool_calls):
+            if any(call["function"]["name"] in {"desktop_inspect_screen", "desktop_open", "desktop_gui_action"}
+                   for call in result.tool_calls):
                 _prune_prior_desktop_ui_elements(messages)
             if len(result.tool_calls) > 1 and all(
                 is_readonly_tool(self.context, call["function"]["name"]) for call in result.tool_calls

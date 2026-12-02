@@ -250,6 +250,16 @@ def _ingest_screenshot_payload(conn: DesktopNodeConnection, raw_shot: dict) -> d
                 item["height"] = int(elem["height"])
         clean_elements.append(item)
     conn.last_ui_elements = clean_elements.copy()
+    model_elements = [
+        {
+            "index": item["index"],
+            "role": item["role"],
+            "name": item["name"],
+            **({"value": item["value"]} if item.get("value") else {}),
+            **({"focused": True} if item.get("focused") else {}),
+        }
+        for item in clean_elements
+    ]
     captured_at = _utc_now()
     if b64:
         with suppress(ValueError, TypeError):
@@ -286,7 +296,7 @@ def _ingest_screenshot_payload(conn: DesktopNodeConnection, raw_shot: dict) -> d
         "captured_at": captured_at,
         "som_annotated": som_annotated,
         "screenshot_url": f"/api/desktop/nodes/{conn.node_id}/screenshot",
-        "ui_elements": clean_elements,
+        "ui_elements": model_elements,
         "_vision_b64": vision_b64,
         "_vision_mime": vision_mime,
     }
@@ -536,7 +546,7 @@ class DesktopHub:
         conn = self.resolve_node(node_id)
         shot = await conn.rpc(
             "screenshot",
-            {"max_width": 1280, "max_height": 800, "quality": 70, "som": include_som},
+            {"max_width": 1024, "max_height": 640, "quality": 65, "som": include_som},
             timeout=25.0,
         )
         ingested = _ingest_screenshot_payload(conn, shot)
@@ -547,7 +557,6 @@ class DesktopHub:
         img_h = ingested["image"]["height"]
         scr_w = ingested["screen"]["width"]
         scr_h = ingested["screen"]["height"]
-        som_annotated = ingested["som_annotated"]
         out: dict = {
             "node_id": conn.node_id,
             "node_name": conn.name,
@@ -556,17 +565,7 @@ class DesktopHub:
         }
         if clean_elements:
             out["ui_elements"] = clean_elements
-            out["targeting_hint"] = (
-                "已获取当前窗口控件树 ui_elements"
-                + ("（截图上已绘制对应 [index] 高亮方框 Set-of-Mark）" if som_annotated else "")
-                + "：如果目标按钮/搜索框/联系人出现在 ui_elements 中，"
-                "调用 desktop_gui_action 时直接传 element_index=<index>（精准度 100%，无需估算坐标）；"
-                "列表中未覆盖的自绘区域再用图像坐标或 suggested_screen_coords。"
-            )
-        if img_w and img_h and scr_w and scr_h:
-            out["coordinate_hint"] = (
-                f"当前截图尺寸为 {img_w}x{img_h}，对应逻辑屏幕坐标 {scr_w}x{scr_h}。"
-            )
+            out["targeting_hint"] = "优先传 element_index"
         clean_q = (question or "").strip()
         if analyze_vision and vision_b64 and clean_q:
             vision = await self._analyze_screenshot(

@@ -39,9 +39,9 @@ def default_node_id(os_name: str, host: str) -> str:
 def _capture_som_screenshot(adapter: DesktopAdapter, params: dict | None = None) -> dict:
     opts = params or {}
     shot = adapter.capture_screenshot(
-        max_width=int(opts.get("max_width") or 1280),
-        max_height=int(opts.get("max_height") or 800),
-        quality=int(opts.get("quality") or 70),
+        max_width=int(opts.get("max_width") or 1024),
+        max_height=int(opts.get("max_height") or 640),
+        quality=int(opts.get("quality") or 65),
     )
     if opts.get("som", True) and shot.get("image_base64") and shot.get("ui_elements"):
         try:
@@ -74,9 +74,9 @@ def _attach_after_screenshot(
         shot = _capture_som_screenshot(
             adapter,
             {
-                "max_width": int(params.get("max_width") or 1280),
-                "max_height": int(params.get("max_height") or 800),
-                "quality": int(params.get("quality") or 70),
+                "max_width": int(params.get("max_width") or 1024),
+                "max_height": int(params.get("max_height") or 640),
+                "quality": int(params.get("quality") or 65),
                 "som": params.get("som", True),
             },
         )
