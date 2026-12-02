@@ -299,11 +299,9 @@ class RealtimeTurn:
         await self.emit("notice", honest_text)
         if self.ws is None:
             return False
-        note = build_turn_ephemeral_note(
-            "仅用当前声音简短口语播报下方结果或确认问句；不得改写或猜测任何名称、数字与状态，不得再次调用工具。\n"
-            "服务端结果：" + json.dumps({
-                "message": normalize_for_speech(honest_text), "calls": self.tool_context.summaries(),
-            }, ensure_ascii=False)
+        note = (
+            "仅用当前声音简短口语播报以下结果，限1句话、不扩写、不反问、不再调工具：\n"
+            + normalize_for_speech(honest_text)
         )
         session_patch: dict = {
             "tools": [],
@@ -587,6 +585,50 @@ class RealtimeTurn:
         await self.finish_notice_as_text()
         return True
 
+    async def _begin_new_turn(
+        self,
+        *,
+        item_id: str | None = None,
+        emit_next: bool = True,
+        refresh: bool = True,
+    ) -> None:
+        self._awaiting_session_update_turn_id = None
+        self._voice_tool_selection = None
+        self._delegating_desktop = False
+        self.pending_tools.clear()
+        if self.active_response:
+            self.ignore_responses.add(self.active_response)
+        await self.persist("interrupted")
+        self.turn_id = uuid4()
+        self.tool_context = self.service.tool_context(self.sid, self.turn_id, self.source)
+        self.required_controls.clear()
+        self.pending_audio.clear()
+        self.held_text = False
+        self.control_failure = None
+        self.control_plan_cache = None
+        self.control_continuation = False
+        self.control_notice = ""
+        self.tool_rounds = 0
+        self.model_results = []
+        self.usage = None
+        if refresh and not self._defer_response:
+            await self.refresh_tools()
+        self.started = monotonic()
+        self.first_audio_ms = None
+        self.session.active_turn_id = self.turn_id
+        self.previous_item = self.item
+        if item_id is not None:
+            self.item = item_id
+        self.reply = self.user = ""
+        self.transcription_done = False
+        self.transcription_ready.clear()
+        self._response_text = ""
+        self._transcript_seq = 0
+        self.saved = self.response_done = False
+        self.active_response = None
+        if emit_next:
+            await self.emit("next", {"session_id": str(self.sid), "turn_id": str(self.turn_id)})
+
     async def _handle_speech_started(self, event: dict) -> bool:
         if getattr(self, "_delegating_desktop", False) and self.tool_task is not None and not self.tool_task.done():
             # Keep desktop task running across raw VAD triggers; explicit abort/end cancels on transcript completion.
@@ -603,36 +645,7 @@ class RealtimeTurn:
                 desktop = getattr(getattr(self, "service", None), "desktop", None)
                 if desktop is not None and hasattr(desktop, "abort_all"):
                     await desktop.abort_all()
-            self.pending_tools.clear()
-            if self.active_response:
-                self.ignore_responses.add(self.active_response)
-            await self.persist("interrupted")
-            self.turn_id = uuid4()
-            self.tool_context = self.service.tool_context(self.sid, self.turn_id, self.source)
-            self.required_controls.clear()
-            self.pending_audio.clear()
-            self.held_text = False
-            self.control_failure = None
-            self.control_plan_cache = None
-            self.control_continuation = False
-            self.control_notice = ""
-            self.tool_rounds = 0
-            self.model_results = []
-            self.usage = None
-            if not self._defer_response:
-                await self.refresh_tools()
-            self.started = monotonic()
-            self.first_audio_ms = None
-            self.session.active_turn_id = self.turn_id
-            self.previous_item = self.item
-            self.reply = self.user = ""
-            self.transcription_done = False
-            self.transcription_ready.clear()
-            self._response_text = ""
-            self._transcript_seq = 0
-            self.saved = self.response_done = False
-            self.active_response = None
-            await self.emit("next", {"session_id": str(self.sid), "turn_id": str(self.turn_id)})
+            await self._begin_new_turn()
         elif not self.begun:
             self.saved = False
         self.item = event.get("item_id")
@@ -671,16 +684,13 @@ class RealtimeTurn:
                         self.input_closed = True
                     await self.emit("thinking", {})
                 elif kind == "conversation.item.input_audio_transcription.completed":
-                    self.user = event.get("transcript","")
-                    self.transcription_done = True
-                    self.tool_context.question = self.user
-                    self.tool_context.begin_order_turn(self.user, self.session.history)
-                    self.control_plan_cache = control_plan(self.user, self.session.messages)
-                    self.required_controls = {action["tool"] for action in self.control_plan_cache}
-                    self.transcription_ready.set()
+                    transcript = event.get("transcript", "")
 
                     # Check for conversation end intent
-                    if _is_end_intent(self.user):
+                    if _is_end_intent(transcript):
+                        self.user = transcript
+                        self.transcription_done = True
+                        self.transcription_ready.set()
                         await self._abort_running_tasks()
                         if self.active_response:
                             self.ignore_responses.add(self.active_response)
@@ -697,7 +707,10 @@ class RealtimeTurn:
                         await self.emit("idle", {"reason": "end_intent"})
                         return
 
-                    if _is_abort_task_intent(self.user):
+                    if _is_abort_task_intent(transcript):
+                        self.user = transcript
+                        self.transcription_done = True
+                        self.transcription_ready.set()
                         await self._abort_running_tasks()
                         if self.active_response:
                             self.ignore_responses.add(self.active_response)
@@ -715,9 +728,20 @@ class RealtimeTurn:
                         return
 
                     if getattr(self, "_delegating_desktop", False) and self.tool_task is not None and not self.tool_task.done():
-                        if len((self.user or "").strip()) <= 2:
+                        if len(transcript.strip()) <= 2:
                             continue
                         await self._abort_running_tasks()
+                        await self._begin_new_turn(item_id=event.get("item_id"), emit_next=True, refresh=False)
+                    elif self.saved and self.continuous:
+                        await self._begin_new_turn(item_id=event.get("item_id"), emit_next=True, refresh=False)
+
+                    self.user = transcript
+                    self.transcription_done = True
+                    self.tool_context.question = self.user
+                    self.tool_context.begin_order_turn(self.user, self.session.history)
+                    self.control_plan_cache = control_plan(self.user, self.session.messages)
+                    self.required_controls = {action["tool"] for action in self.control_plan_cache}
+                    self.transcription_ready.set()
 
                     if self._should_delegate_desktop_turn():
                         await self._start_desktop_delegation()
@@ -1023,9 +1047,15 @@ class RealtimeTurn:
         should_close_planner = True
         honest = ""
         try:
-            await self._push_tool_ack_if_ready(turn_id)
-            if self.turn_id != turn_id:
-                return
+            gateway = getattr(self.tool_context, "tool_gateway", None)
+            confirmations = getattr(gateway, "confirmations", None) if gateway is not None else None
+            has_preconfirmed = bool(
+                confirmations is not None and confirmations.confirmed_action(self.sid, turn_id)
+            )
+            if not has_preconfirmed:
+                await self._push_tool_ack_if_ready(turn_id)
+                if self.turn_id != turn_id:
+                    return
             if self.source == "device_voice":
                 await self.emit("activity", {"state": "searching", "turn_id": str(turn_id)})
             if callable(getattr(self.service, "get_desktop_planner", None)):
@@ -1119,6 +1149,7 @@ class RealtimeTurn:
                 self.tool_task = None
         if self.turn_id != turn_id or not honest:
             return
+        self.control_notice = honest
         self.response_done = False
         self.reply = ""
         self._response_text = ""
@@ -1199,7 +1230,8 @@ class RealtimeTurn:
                 self.reader.cancel()
 
     async def persist(self, status, audio_status=None):
-        if self.saved or not (self.user or self.reply):
+        effective_reply = self.reply or self.control_notice
+        if self.saved or not (self.user or effective_reply):
             return
         elapsed_ms = int(max(0.0, monotonic() - self.started) * 1000)
         first_ms = getattr(self, "first_audio_ms", None)
@@ -1209,7 +1241,7 @@ class RealtimeTurn:
             turn_id=self.turn_id,
             source=self.source,
             user_text=self.user,
-            reply_text=self.reply,
+            reply_text=effective_reply,
             provider=self.provider,
             model=self.config.rt_model,
             usage=self.usage,

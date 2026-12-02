@@ -1337,6 +1337,46 @@ class RealtimeAcknowledgements(unittest.IsolatedAsyncioTestCase):
         desktop_mock.abort_all.assert_awaited_once()
         turn_noise.emit.assert_any_await("notice", "好的，已停止操作")
 
+    async def test_realtime_turn_atomic_reset_guaranteed_persist_and_concise_continuation(self):
+        from backend.app.realtime import RealtimeTurn
+        from backend.app.service import ChatService
+
+        cfg = Settings(
+            _env_file=None,
+            voice_mode="realtime",
+            rt_provider="bailian",
+            rt_model="qwen-audio-3.1-realtime-flash",
+            rt_api_key="fixture-secret-key",
+            history_db_path=None,
+            usage_log_path=None,
+        )
+        service = ChatService(cfg, None)
+        sid = service.new_session()
+
+        # 1. Interrupted continue_in_session still persists control_notice and sends concise note without calls JSON
+        turn = RealtimeTurn(service, sid, "web_voice", AsyncMock(), False, config=cfg)
+        turn.ws = SimpleNamespace(send=AsyncMock(), close=AsyncMock())
+        turn.audio = SimpleNamespace(push=AsyncMock(), finish=AsyncMock(), close=AsyncMock())
+        turn.user = "帮我打开计算器"
+        turn.tool_context.calls.append({"call_id": "c1", "tool_name": "desktop_open", "status": "ok"})
+        await turn.continue_in_session("计算器已经打开啦。")
+        sent_items = [json.loads(c.args[0]) for c in turn.ws.send.await_args_list]
+        item_create = next(ev for ev in sent_items if ev.get("type") == "conversation.item.create")
+        note_text = item_create["item"]["content"][0]["text"]
+        self.assertIn("限1句话", note_text)
+        self.assertNotIn("desktop_open", note_text)
+
+        # Simulate interruption before response.done -> persist still saves control_notice!
+        first_turn_id = turn.turn_id
+        turn.reply = ""
+        await turn._begin_new_turn(item_id="item-next", emit_next=True, refresh=False)
+        self.assertNotEqual(turn.turn_id, first_turn_id)
+        self.assertFalse(turn.saved)
+        self.assertFalse(turn.control_continuation)
+        self.assertEqual(turn.control_notice, "")
+        history = service.get_session(sid).history
+        self.assertEqual([m.content for m in history], ["帮我打开计算器", "计算器已经打开啦。"])
+
 
 if __name__ == "__main__":
     unittest.main()

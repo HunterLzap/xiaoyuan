@@ -2056,3 +2056,39 @@ def test_spoken_confirm_deny_desktop_verbs_and_offline_fastfail(tmp_path):
         payload = res.json()
         assert "没有在线的电脑节点" in payload["reply"]
         assert payload["usage"] is None
+
+
+def test_same_turn_duplicate_desktop_open_is_idempotent(tmp_path):
+    from backend.app.desktop_tools import build_desktop_tools
+    from backend.app.tool_dialogue import TurnTools
+    from backend.app.tool_gateway import ToolGateway
+    from backend.app.tools import ToolRegistry
+
+    hub = DesktopHub(path=tmp_path / "desktop-nodes.json")
+    open_calls = []
+
+    class _FakeNode:
+        node_id = "mac-dup"
+        name = "Mac"
+        os_name = "macos"
+        screen = {"width": 1280, "height": 800}
+
+        async def rpc(self, action, params=None, timeout=25.0):
+            open_calls.append((action, params))
+            return {"ok": True, "opened": params["target"]}
+
+    hub.active["mac-dup"] = _FakeNode()  # type: ignore[assignment]
+    gateway = ToolGateway()
+    sid, t1, t2 = uuid4(), uuid4(), uuid4()
+    assert gateway.confirmations.authorize(sid, t1, "desktop_open", {"target": "https://www.google.com"}) == "ask"
+    gateway.confirmations.begin_turn(sid, t2, "打开吧")
+    ctx = TurnTools(ToolRegistry(build_desktop_tools(hub)), None, [], sid, t2, "text", "打开吧", tool_gateway=gateway)
+
+    async def _run():
+        first = await ctx.execute("desktop_open", '{"target": "https://www.google.com"}', "c1")
+        second = await ctx.execute("desktop_open", '{"target": " https://www.google.com "}', "c2")
+        assert first["opened"] == "https://www.google.com"
+        assert second == {"ok": True, "already_opened": True, "target": " https://www.google.com "}
+        assert len(open_calls) == 1
+
+    asyncio.run(_run())

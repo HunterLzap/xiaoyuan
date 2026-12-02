@@ -344,6 +344,10 @@
         if (id !== generation) return;
         const {type,data} = JSON.parse(raw);
         if (type === "error") {fail(new Error(data),id); return;}
+        if (type === "interrupt") {
+          stopPlayback();
+          return;
+        }
         if (type === "idle") {
           cancelTurn(); setStage("对话已结束"); return;
         }
@@ -365,6 +369,27 @@
           if (reply) updateAssistant(reply);
         } else if (type === "text") {
           reply = data; setAssistantTranscript(data); if (progress) updateAssistant(data);
+        } else if (type === "tool") {
+          if (data?.phase === "start") {
+            const labels = {
+              desktop_open: "正在打开",
+              desktop_inspect_screen: "正在观察屏幕",
+              desktop_gui_action: "正在操作界面",
+              desktop_run_command: "正在执行命令",
+              desktop_list_nodes: "正在检查电脑节点",
+              search_personal_knowledge: "正在检索资料",
+              search_m5stack: "正在检索资料",
+              web_search: "正在联网搜索",
+            };
+            const base = labels[data.tool_name] || "正在处理";
+            const line = `${base}${data.detail ? `：${data.detail}` : ""}…`;
+            setStage(line);
+            if (progress && !progress.receivedText) {
+              window.atoms3rVoiceMessages.updateAssistant(progress.article, line);
+              setAssistantTranscript(line);
+              follow();
+            }
+          }
         } else if (type === "audio") {
           enqueuePacket(data,id);
         } else if (type === "done") {

@@ -103,9 +103,11 @@ def build_tool_instructions(tool_names=None, channel="text", compact=False):
     if names & CONTROL_TOOLS:
         parts.append("控制以本轮工具成功结果为据。")
     if names & DESKTOP_TOOL_NAMES:
+        voice_concise = "语音汇报电脑结果限1句话（≤20字），直接说结论，不啰嗦不反问。" if channel == "voice" else ""
         parts.append(
             "\n电脑操控：操作已在线节点；GUI前先desktop_inspect_screen看坐标，优先传element_index或click_and_type。"
-            "有副作用操作直接发起调用，返回confirmation_required后再请用户确认；不得先说正在打开或已完成。"
+            "打开网页或搜索直接desktop_open(url)一步到位，勿先开空浏览器再重复打开。"
+            f"有副作用操作直接发起调用，返回confirmation_required后再请用户确认；不得先说正在打开或已完成。{voice_concise}"
         )
     return "".join(parts)
 MAX_TOOL_CALLS = 8
@@ -400,8 +402,21 @@ class TurnTools:
                         "detail": call["detail"],
                     })
             self.authorize_control(name, args)
-            registry = self.current_registry() if self.current_registry else self.registry
-            if self.tool_gateway is not None:
+            target_norm = str(args.get("target") or "").strip().lower() if name == "desktop_open" else ""
+            already_opened = bool(
+                target_norm
+                and any(
+                    prev["tool_name"] == "desktop_open"
+                    and prev["status"] == "ok"
+                    and str(((prev.get("request") or {}).get("arguments") or {}).get("target") or "").strip().lower()
+                    == target_norm
+                    for prev in self.calls[:-1]
+                )
+            )
+            if already_opened:
+                result = {"ok": True, "already_opened": True, "target": args.get("target")}
+            elif self.tool_gateway is not None:
+                registry = self.current_registry() if self.current_registry else self.registry
                 if registry is None:
                     raise ProviderError(403, "tool_not_allowed", "工具已被取消选用或停用，未执行。")
                 result = await self.tool_gateway.execute_conversational(
@@ -414,6 +429,7 @@ class TurnTools:
                     trace=trace,
                 )
             else:
+                registry = self.current_registry() if self.current_registry else self.registry
                 if registry is None or name not in {item["name"] for item in registry.definitions()}:
                     raise ProviderError(403, "tool_not_allowed", "工具已被取消选用或停用，未执行。")
                 result = await registry.call(name, args, trace=trace)
