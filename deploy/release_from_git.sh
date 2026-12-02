@@ -170,7 +170,7 @@ log "Exporting ${SHORT_SHA} (${TARGET_COMMIT}) to ${RELEASE_DIR}..."
 if [[ "$DRY_RUN" -eq 0 ]]; then
   mkdir -p "${RELEASE_DIR}"
   git -C "${REPO_DIR}" archive --format=tar "${TARGET_COMMIT}" -- \
-    backend deploy requirements.txt .env.example \
+    backend deploy requirements.txt .env.example third_party scripts/speech_worker.py \
     | tar -xf - -C "${RELEASE_DIR}"
 
   ln -sfn "${SHARED_DIR}/.env" "${RELEASE_DIR}/.env"
