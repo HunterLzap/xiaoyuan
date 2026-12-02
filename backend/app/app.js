@@ -4049,6 +4049,7 @@ function renderDesktopNodes(data) {
     list.append(card);
   }
 }
+let desktopPublicGuideOpen = false;
 function renderPublicDesktopStatus(health) {
   desktopData = null;
   const online = Number(health?.desktop_online_nodes || 0);
@@ -4058,7 +4059,9 @@ function renderPublicDesktopStatus(health) {
   el("desktop-state-detail").hidden = true;
   const setupBox = document.querySelector(".desktop-setup-box");
   if (setupBox) setupBox.hidden = true;
-  const list = el("desktop-nodes"); list.replaceChildren();
+  const list = el("desktop-nodes");
+  desktopPublicGuideOpen = desktopPublicGuideOpen || Boolean(list.querySelector(".desktop-public-guide")?.open);
+  list.replaceChildren();
   const nodes = Array.isArray(health?.desktop_nodes) ? health.desktop_nodes : [];
   if (!nodes.length) {
     list.append(node("p", "small-note desktop-public-empty", "暂无在线或已接入的个人电脑；展开下方「接入新电脑」查看启动命令。"));
@@ -4081,10 +4084,13 @@ function renderPublicDesktopStatus(health) {
     }
   }
   const details = node("details", "settings-advanced desktop-public-guide ui-card");
+  details.open = desktopPublicGuideOpen;
+  details.addEventListener("toggle", () => {
+    desktopPublicGuideOpen = details.open;
+  });
   const summary = node("summary", "", "接入新电脑（查看连接命令）");
   summary.append(icon("chevron"));
   const body = node("section", "settings-section desktop-guide-steps");
-  body.append(node("p", "small-note", "如需接入新电脑，按下面步骤运行。"));
   const wsUrl = `${location.protocol === "https:" ? "wss:" : "ws:"}//${location.host}${appPath("/desktop/v1/")}`;
   const addStep = (labelText, cmdText) => {
     const block = node("div", "desktop-cmd-block");
@@ -4100,9 +4106,9 @@ function renderPublicDesktopStatus(health) {
     block.append(row);
     body.append(block);
   };
-  addStep("1. 查看接入令牌", "sudo cat /opt/xiaodan/shared/data/desktop_nodes.json");
-  addStep("2. 在 Mac 电脑上运行", `.venv/bin/python -m desktop_node --server "${wsUrl}" --token "替换为接入令牌"`);
-  addStep("2. 在 Windows 电脑上运行", `.venv\\Scripts\\python.exe -m desktop_node --server "${wsUrl}" --token "替换为接入令牌"`);
+  addStep("1. 在云端服务器 SSH 终端运行（获取令牌）", "sudo python3 -c 'import json; print(json.load(open(\"/opt/xiaodan/shared/data/desktop_nodes.json\"))[\"gateway_token\"])'");
+  addStep("2. 在 Mac 终端进入项目根目录后运行", `.venv/bin/python -m desktop_node --server "${wsUrl}" --token "替换为第1步令牌"`);
+  addStep("3. 在 Windows PowerShell 进入项目根目录后运行", `.venv\\Scripts\\python.exe -m desktop_node --server "${wsUrl}" --token "替换为第1步令牌"`);
   body.append(node("p", "small-note", "Mac 首次使用请在系统设置中授予终端「辅助功能」与「录屏」权限。"));
   details.append(summary, body);
   list.append(details);
