@@ -119,6 +119,16 @@ def _is_abort_task_intent(text: str) -> bool:
     return False
 
 
+def _is_benign_cancel_error(event: dict) -> bool:
+    raw_err = event.get("error")
+    err: dict = raw_err if isinstance(raw_err, dict) else {}
+    code = str(err.get("code") or "").strip().lower()
+    msg = str(err.get("message") or "").strip().lower()
+    if code == "response_cancel_not_active":
+        return True
+    return "no active response" in msg or "cancellation failed" in msg
+
+
 def is_qwen_audio_realtime(model: str) -> bool:
     return (model or "").strip().lower().startswith("qwen-audio-")
 
@@ -678,6 +688,9 @@ class RealtimeTurn:
                     self.active_response = rid
                     self._start_response_segment()
                 if kind == "error":
+                    if _is_benign_cancel_error(event):
+                        logger.debug("realtime_benign_cancel_error code=%s", (event.get("error") or {}).get("code"))
+                        continue
                     raise self.upstream_error(event)
                 if kind in {"input_audio_buffer.speech_stopped","input_audio_buffer.committed"}:
                     if not self.continuous:

@@ -2043,6 +2043,15 @@ def test_spoken_confirm_deny_desktop_verbs_and_offline_fastfail(tmp_path):
     store.begin_turn(sid, t4, "别开了")
     assert store.denied_action(sid, t4) == {"tool_name": "desktop_run_command"}
 
+    sid2, t5, t6, t7, t8 = uuid4(), uuid4(), uuid4(), uuid4(), uuid4()
+    assert store.authorize(sid2, t5, "desktop_open", {"target": "Calculator"}) == "ask"
+    store.begin_turn(sid2, t6, "需要。")
+    confirmed2 = store.confirmed_action(sid2, t6)
+    assert confirmed2 is not None and confirmed2["tool_name"] == "desktop_open"
+    assert store.authorize(sid2, t7, "desktop_run_command", {"command": "ls"}) == "ask"
+    store.begin_turn(sid2, t8, "不需要")
+    assert store.denied_action(sid2, t8) == {"tool_name": "desktop_run_command"}
+
     # 3. Offline desktop 0-token fast-fail
     cfg = _base_settings(tmp_path)
     hub = DesktopHub(path=tmp_path / "desktop-nodes.json")
@@ -2092,3 +2101,30 @@ def test_same_turn_duplicate_desktop_open_is_idempotent(tmp_path):
         assert len(open_calls) == 1
 
     asyncio.run(_run())
+
+
+def test_confirmation_shortcircuit_drops_pretool_promise_text():
+    from backend.app.llm import Completion
+    from backend.app.tool_dialogue import ToolConversation, TurnTools
+    from backend.app.tool_gateway import ToolGateway
+    from backend.app.tools import ToolRegistry, ToolSpec
+
+    class _DummyWriteTool:
+        spec = ToolSpec("desktop_open", "open", {"type": "object", "properties": {"target": {"type": "string"}}}, permission="write")
+        async def run(self, arguments, *, trace=None):
+            return {"ok": True}
+
+    class _PromiseProvider:
+        async def complete_stream(self, messages, tools=None):
+            yield "好嘞，塔菲这就给你打开喵！"
+            yield Completion(
+                "好嘞，塔菲这就给你打开喵！",
+                None,
+                "tool_calls",
+                tool_calls=[{"id": "c1", "type": "function", "function": {"name": "desktop_open", "arguments": '{"target":"Calculator"}'}}],
+            )
+
+    ctx = TurnTools(ToolRegistry([_DummyWriteTool()]), None, [], uuid4(), uuid4(), "voice", "打开计算器", tool_gateway=ToolGateway())
+    conv = ToolConversation(_PromiseProvider(), ctx)
+    res = asyncio.run(conv.complete([{"role": "system", "content": "sys"}, {"role": "user", "content": "打开计算器"}]))
+    assert res.reply == "需要你确认一下：要我帮你打开 Calculator 吗？"

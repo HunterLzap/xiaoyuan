@@ -846,8 +846,13 @@ class ToolConversation:
                     reply += item
                 else:
                     result = item
+        final_reply = (
+            result.reply
+            if (result is not None and result.reply and getattr(self.context, "pending_approval", None))
+            else reply
+        )
         result = result or Completion(None, None, None)
-        result.reply = _strip_dsml(reply)
+        result.reply = _strip_dsml(final_reply or "")
         return result
 
     async def complete_stream(self, messages) -> AsyncGenerator[str | Completion, None]:

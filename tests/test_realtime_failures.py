@@ -1377,6 +1377,25 @@ class RealtimeAcknowledgements(unittest.IsolatedAsyncioTestCase):
         history = service.get_session(sid).history
         self.assertEqual([m.content for m in history], ["帮我打开计算器", "计算器已经打开啦。"])
 
+        # 2. Benign response.cancel race error does NOT crash receive() or cancel active tool_task
+        turn_err = RealtimeTurn(service, sid, "device_voice", AsyncMock(), False, config=cfg)
+        turn_err.continuous = True
+        turn_err._delegating_desktop = True
+        turn_err.tool_task = asyncio.create_task(asyncio.sleep(10))
+        turn_err.ws = SimpleNamespace(
+            send=AsyncMock(),
+            close=AsyncMock(),
+            recv=AsyncMock(side_effect=[
+                json.dumps({"type": "error", "error": {"code": "response_cancel_not_active", "message": "Cancellation failed: no active response found"}}),
+                json.dumps({"type": "conversation.item.input_audio_transcription.completed", "transcript": "退下"}),
+            ]),
+        )
+        turn_err.audio = SimpleNamespace(push=AsyncMock(), finish=AsyncMock(), close=AsyncMock())
+        await turn_err.receive()
+        turn_err.emit.assert_any_await("idle", {"reason": "end_intent"})
+        for call in turn_err.emit.await_args_list:
+            self.assertNotEqual(call.args[0], "error")
+
 
 if __name__ == "__main__":
     unittest.main()
