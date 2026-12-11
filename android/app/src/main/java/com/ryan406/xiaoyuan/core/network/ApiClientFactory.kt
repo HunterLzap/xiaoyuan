@@ -1,6 +1,7 @@
 package com.ryan406.xiaoyuan.core.network
 
 import kotlinx.serialization.json.Json
+import okhttp3.CookieJar
 import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -40,9 +41,25 @@ object ApiClientFactory {
         chain.proceed(request)
     }
 
-    /** 新建一个配置好的 OkHttpClient（SSE / WS 长连接友好）。 */
-    fun createClient(): OkHttpClient = OkHttpClient.Builder()
+    /** 新建一个配置好的 OkHttpClient（SSE / WS 长连接友好，支持可选持久化 Cookie 与 401 回调）。 */
+    fun createClient(
+        cookieJar: CookieJar = CookieJar.NO_COOKIES,
+        onAuthRequired: (() -> Unit)? = null,
+    ): OkHttpClient = OkHttpClient.Builder()
+        .cookieJar(cookieJar)
         .addInterceptor(localSettingsInterceptor)
+        .apply {
+            if (onAuthRequired != null) {
+                addInterceptor { chain ->
+                    val request = chain.request()
+                    val response = chain.proceed(request)
+                    if (response.code == 401 && !request.url.encodedPath.endsWith("/api/auth/login")) {
+                        onAuthRequired()
+                    }
+                    response
+                }
+            }
+        }
         .connectTimeout(30, TimeUnit.SECONDS)
         // 0 表示不设读超时，保证 SSE 与 WebSocket 持续可读
         .readTimeout(0, TimeUnit.SECONDS)
