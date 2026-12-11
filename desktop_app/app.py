@@ -336,8 +336,21 @@ class XiaoyuanDesktopApp:
     def _on_window_loaded(self) -> None:
         if self.window is None:
             return
+        script = (
+            "(() => {"
+            "  document.documentElement.dataset.desktopShell = '1';"
+            "  const btn = document.getElementById('get-app-link');"
+            "  if (btn) btn.style.setProperty('display', 'none', 'important');"
+            "  if (!document.getElementById('xy-desktop-shell-style')) {"
+            "    const st = document.createElement('style');"
+            "    st.id = 'xy-desktop-shell-style';"
+            "    st.textContent = '#get-app-link{display:none !important;}';"
+            "    (document.head || document.documentElement).appendChild(st);"
+            "  }"
+            "})();"
+        )
         try:
-            self.window.evaluate_js("document.documentElement.dataset.desktopShell = '1';")
+            self.window.evaluate_js(script)
         except Exception:
             pass
 
@@ -418,7 +431,7 @@ class XiaoyuanDesktopApp:
                 return
             try:
                 import AppKit
-                from PyObjCTools import AppHelper
+                import webview.platforms.cocoa as cocoa
 
                 owner = self
 
@@ -440,18 +453,16 @@ class XiaoyuanDesktopApp:
                     def applicationSupportsSecureRestorableState_(self, _app):
                         return True
 
-                def _bind() -> None:
-                    delegate = _XiaoyuanMacAppDelegate.alloc().init()
-                    owner._mac_app_delegate = delegate
-                    AppKit.NSApplication.sharedApplication().setDelegate_(delegate)
-
-                AppHelper.callAfter(_bind)
+                delegate = _XiaoyuanMacAppDelegate.alloc().init()
+                owner._mac_app_delegate = delegate
+                cocoa.BrowserView._shared_app_delegate = delegate
             except Exception as err:
                 logger.debug("macos_app_delegate_skipped err=%s", type(err).__name__)
 
+        _install_macos_app_delegate()
+
         def _on_started() -> None:
             _apply_macos_dock_icon()
-            _install_macos_app_delegate()
             if self.tray is not None:
                 self.tray.start()
             if self.hotkey is not None:
