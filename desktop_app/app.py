@@ -205,7 +205,11 @@ class XiaoyuanDesktopApp:
             except Exception as err:
                 logger.debug("update_check_failed err=%s", type(err).__name__)
                 if not silent:
-                    self._notify_web_message("检查更新失败，请稍后重试。")
+                    code = getattr(err, "code", None)
+                    if code == 401:
+                        self._notify_web_message("检查更新需要先完成配对，请点击菜单栏「连接与权限设置…」填入配对令牌。")
+                    else:
+                        self._notify_web_message(f"检查更新失败（{type(err).__name__}），请稍后重试。")
                 return
             if not release:
                 if not silent:
@@ -213,7 +217,7 @@ class XiaoyuanDesktopApp:
                 return
             ver = str(release.get("version") or "")
             notes = str(release.get("notes") or "").strip()
-            msg = f"发现小圆新版本 v{ver}" + (f"\\n\\n{notes}" if notes else "") + "\\n\\n是否立即下载并更新？"
+            msg = f"发现小圆新版本 v{ver}" + (f"\n\n{notes}" if notes else "") + "\n\n是否立即下载并更新？"
             if self._confirm_in_window(msg):
                 try:
                     pkg = download_and_verify(self.cfg.web_url, release, token=self.cfg.token)
@@ -227,7 +231,32 @@ class XiaoyuanDesktopApp:
 
         threading.Thread(target=_worker, name="xiaoyuan-updater", daemon=True).start()
 
-    def _notify_web_message(self, text: str) -> None:
+    def _notify_web_message(self, text: str, title: str = "小圆") -> None:
+        sys_name = platform.system().lower()
+        if sys_name == "darwin":
+            try:
+                import AppKit
+                from PyObjCTools import AppHelper
+
+                def _show() -> None:
+                    AppKit.NSApplication.sharedApplication().activateIgnoringOtherApps_(True)
+                    alert = AppKit.NSAlert.alloc().init()
+                    alert.setMessageText_(title)
+                    alert.setInformativeText_(text)
+                    alert.addButtonWithTitle_("好")
+                    alert.runModal()
+
+                AppHelper.callAfter(_show)
+                return
+            except Exception:
+                pass
+        elif sys_name == "windows":
+            try:
+                import ctypes
+                ctypes.windll.user32.MessageBoxW(0, text, title, 0x40)  # type: ignore[attr-defined]
+                return
+            except Exception:
+                pass
         if self.window is None:
             return
         try:
@@ -235,7 +264,41 @@ class XiaoyuanDesktopApp:
         except Exception:
             pass
 
-    def _confirm_in_window(self, text: str) -> bool:
+    def _confirm_in_window(self, text: str, title: str = "小圆更新") -> bool:
+        sys_name = platform.system().lower()
+        if sys_name == "darwin":
+            try:
+                import AppKit
+                from PyObjCTools import AppHelper
+
+                done = threading.Event()
+                result = [False]
+
+                def _ask() -> None:
+                    try:
+                        AppKit.NSApplication.sharedApplication().activateIgnoringOtherApps_(True)
+                        alert = AppKit.NSAlert.alloc().init()
+                        alert.setMessageText_(title)
+                        alert.setInformativeText_(text)
+                        alert.addButtonWithTitle_("立即更新")
+                        alert.addButtonWithTitle_("稍后")
+                        resp = alert.runModal()
+                        result[0] = (resp == AppKit.NSAlertFirstButtonReturn)
+                    finally:
+                        done.set()
+
+                AppHelper.callAfter(_ask)
+                done.wait(timeout=120)
+                return result[0]
+            except Exception:
+                pass
+        elif sys_name == "windows":
+            try:
+                import ctypes
+                resp = ctypes.windll.user32.MessageBoxW(0, text, title, 0x24)  # type: ignore[attr-defined]
+                return resp == 6
+            except Exception:
+                pass
         if self.window is None:
             return False
         try:
@@ -263,6 +326,14 @@ class XiaoyuanDesktopApp:
             self.window.hide()
         return False
 
+    def _on_window_loaded(self) -> None:
+        if self.window is None:
+            return
+        try:
+            self.window.evaluate_js("document.documentElement.dataset.desktopShell = '1';")
+        except Exception:
+            pass
+
     def run(self) -> int:
         show_setup = self.force_setup or not self.cfg.is_paired
         if show_setup:
@@ -285,6 +356,7 @@ class XiaoyuanDesktopApp:
             )
         assert self.window is not None
         self.window.events.closing += self._on_window_closing
+        self.window.events.loaded += self._on_window_loaded
 
         self.quickbar_window = webview.create_window(
             "小圆快捷条",

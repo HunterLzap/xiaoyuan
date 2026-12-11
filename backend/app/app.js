@@ -1,4 +1,9 @@
 "use strict";
+const _markDesktopShell = () => {
+  if (window.pywebview) document.documentElement.dataset.desktopShell = "1";
+};
+_markDesktopShell();
+window.addEventListener("pywebviewready", _markDesktopShell, { once: true });
 const appPath = window.assistantPaths.path;
 const appFetch = window.assistantPaths.fetch;
 const el = id => document.getElementById(id);

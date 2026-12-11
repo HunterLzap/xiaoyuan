@@ -130,8 +130,26 @@ fun ChatScreen(
 
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 if (state.messages.isEmpty()) {
+                    val style = LocalXiaoyuanStyle.current
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Text("小圆", color = colors.textSubtle, fontSize = 20.sp, fontWeight = FontWeight.Medium)
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            Icon(
+                                imageVector = XyIcons.XiaoyuanBrand,
+                                contentDescription = "小圆",
+                                tint = colors.ink,
+                                modifier = Modifier.size(76.dp),
+                            )
+                            Text(
+                                text = "小圆",
+                                color = colors.ink,
+                                fontFamily = if (style.useSerifHeadings) FontFamily.Serif else FontFamily.SansSerif,
+                                fontSize = 20.sp,
+                                fontWeight = FontWeight.Bold,
+                            )
+                        }
                     }
                 } else {
                     LazyColumn(

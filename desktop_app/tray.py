@@ -6,6 +6,8 @@ import logging
 from pathlib import Path
 import platform
 
+from .version import APP_VERSION
+
 logger = logging.getLogger("desktop_app.tray")
 ASSETS_DIR = Path(__file__).parent / "assets"
 
@@ -152,7 +154,7 @@ class TrayController:
             pystray.MenuItem("紧急停止操控", lambda icon, item: self.on_abort()),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("开机自动启动", lambda icon, item: self.on_toggle_autostart(), checked=lambda item: self.get_autostart()),
-            pystray.MenuItem("检查更新…", lambda icon, item: self.on_check_update() if self.on_check_update else None),
+            pystray.MenuItem(f"检查更新 (v{APP_VERSION})…", lambda icon, item: self.on_check_update() if self.on_check_update else None),
             pystray.MenuItem("连接与权限设置…", lambda icon, item: self.on_open_setup()),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("退出小圆", lambda icon, item: self.on_quit()),
@@ -269,7 +271,7 @@ class TrayController:
         _add("紧急停止操控", "abortNow:")
         menu.addItem_(AppKit.NSMenuItem.separatorItem())
         _add("开机自动启动", "toggleAutostart:", checked=self.get_autostart())
-        _add("检查更新…", "checkUpdate:")
+        _add(f"检查更新 (v{APP_VERSION})…", "checkUpdate:")
         _add("连接与权限设置…", "openSetup:")
         menu.addItem_(AppKit.NSMenuItem.separatorItem())
         _add("退出小圆", "quitApp:")

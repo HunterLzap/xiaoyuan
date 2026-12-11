@@ -41,6 +41,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
 import com.ryan406.xiaoyuan.core.config.AppAppearance
 import com.ryan406.xiaoyuan.ui.theme.LocalXiaoyuanColors
 import com.ryan406.xiaoyuan.ui.theme.LocalXiaoyuanStyle
@@ -675,6 +676,86 @@ fun XyTopBar(
         }
         if (style.showTopBarDivider) {
             Box(Modifier.fillMaxWidth().height(style.borderWidth).background(colors.lineSoft))
+        }
+    }
+}
+
+/** 随当前外观（经典 / 悬浮岛 / 瑞士网格）联动的居中反馈弹窗。 */
+@Composable
+fun XyFeedbackDialog(
+    title: String,
+    message: String,
+    isError: Boolean,
+    onDismiss: () -> Unit,
+) {
+    val colors = LocalXiaoyuanColors.current
+    val style = LocalXiaoyuanStyle.current
+    val shape = RoundedCornerShape(style.cardRadius)
+    val borderColor = if (style.appearance == AppAppearance.SWISS) colors.inkBorder else colors.lineSoft
+    val dialogModifier = when (style.appearance) {
+        AppAppearance.CLASSIC -> Modifier.xyStickerSurface(
+            shape = shape,
+            backgroundColor = colors.surface,
+            borderColor = colors.inkBorder,
+            borderWidth = 2.dp,
+            shadowColor = colors.hardShadow,
+            shadowOffset = 3.dp,
+        )
+        AppAppearance.ISLAND -> Modifier.xySoftSurface(
+            shape = shape,
+            backgroundColor = colors.surface,
+            borderColor = colors.lineSoft,
+            borderWidth = style.borderWidth,
+            softElevation = 14.dp,
+        )
+        AppAppearance.SWISS -> Modifier.xyStickerSurface(
+            shape = shape,
+            backgroundColor = colors.surface,
+            borderColor = borderColor,
+            borderWidth = 1.5.dp,
+            shadowColor = colors.inkBorder,
+            shadowOffset = 4.dp,
+        )
+    }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(dialogModifier)
+                .padding(horizontal = 20.dp, vertical = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                XyIconBadge(
+                    icon = if (isError) XyIcons.ShieldAlert else XyIcons.Check,
+                    tone = if (isError) XyBadgeTone.RED else XyBadgeTone.GREEN,
+                )
+                Text(
+                    text = title,
+                    color = colors.ink,
+                    fontFamily = if (style.useSerifHeadings) FontFamily.Serif else FontFamily.SansSerif,
+                    fontSize = 16.sp,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Text(
+                text = message,
+                color = if (isError) colors.error else colors.textPrimary,
+                fontSize = 13.5.sp,
+                lineHeight = 20.sp,
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End,
+            ) {
+                XyPrimaryButton(text = "知道了", onClick = onDismiss)
+            }
         }
     }
 }

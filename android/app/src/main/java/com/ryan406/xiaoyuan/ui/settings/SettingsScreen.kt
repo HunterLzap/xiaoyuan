@@ -25,7 +25,6 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -44,6 +43,7 @@ import com.ryan406.xiaoyuan.ui.components.XyBadgeTone
 import com.ryan406.xiaoyuan.ui.components.XyBand
 import com.ryan406.xiaoyuan.ui.components.XyCard
 import com.ryan406.xiaoyuan.ui.components.XyDottedTextButton
+import com.ryan406.xiaoyuan.ui.components.XyFeedbackDialog
 import com.ryan406.xiaoyuan.ui.components.XyIcons
 import com.ryan406.xiaoyuan.ui.components.XyPrimaryButton
 import com.ryan406.xiaoyuan.ui.components.XySecondaryButton
@@ -56,7 +56,6 @@ import com.ryan406.xiaoyuan.ui.components.XyTextField
 import com.ryan406.xiaoyuan.ui.components.XyTopBar
 import com.ryan406.xiaoyuan.ui.theme.LocalXiaoyuanColors
 import com.ryan406.xiaoyuan.ui.theme.LocalXiaoyuanStyle
-import kotlinx.coroutines.delay
 import java.io.File
 
 /** 设置页：模型 / 人设与声音 / 能力与联网 / 连接与外观。 */
@@ -73,12 +72,8 @@ fun SettingsScreen(viewModel: SettingsViewModel, onBack: () -> Unit) {
         }.getOrNull()?.takeIf { it.isNotBlank() } ?: "0.1.2"
     }
 
-    LaunchedEffect(state.message) {
-        if (state.message != null) {
-            delay(2500)
-            viewModel.consumeMessage()
-        }
-    }
+    val feedbackMessage = state.error ?: state.message
+    val feedbackIsError = state.error != null
 
     Column(modifier = Modifier.fillMaxSize().background(colors.bg)) {
         XyTopBar(title = "设置", onBack = onBack, band = XyBand.YELLOW)
@@ -90,9 +85,6 @@ fun SettingsScreen(viewModel: SettingsViewModel, onBack: () -> Unit) {
                 .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            state.message?.let { Text(it, color = colors.success, fontSize = 12.sp) }
-            state.error?.let { Text(it, color = colors.error, fontSize = 12.sp) }
-
             // 模型
             XySectionCard(title = "模型", icon = XyIcons.Cpu, tone = XyBadgeTone.BLUE, band = XyBand.BLUE) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
@@ -244,6 +236,15 @@ fun SettingsScreen(viewModel: SettingsViewModel, onBack: () -> Unit) {
                 }
             }
         }
+    }
+
+    if (!feedbackMessage.isNullOrBlank()) {
+        XyFeedbackDialog(
+            title = if (feedbackIsError) "操作未完成" else "提示",
+            message = feedbackMessage,
+            isError = feedbackIsError,
+            onDismiss = viewModel::consumeMessage,
+        )
     }
 }
 
