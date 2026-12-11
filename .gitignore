@@ -7,7 +7,7 @@ __pycache__/
 .env.*
 !.env.example
 logs/
-data/
+/data/
 .playwright-cli/
 output/
 .venv-speech/
