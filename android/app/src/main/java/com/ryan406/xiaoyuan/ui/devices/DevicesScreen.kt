@@ -52,6 +52,7 @@ import com.ryan406.xiaoyuan.ui.components.XySegmentedTabs
 import com.ryan406.xiaoyuan.ui.components.XyStatusTag
 import com.ryan406.xiaoyuan.ui.components.XyTagTone
 import com.ryan406.xiaoyuan.ui.components.XyTopBar
+import com.ryan406.xiaoyuan.ui.components.XyFeedbackDialog
 import com.ryan406.xiaoyuan.ui.components.xyStickerSurface
 import com.ryan406.xiaoyuan.ui.theme.LocalXiaoyuanColors
 import com.ryan406.xiaoyuan.ui.theme.XiaoyuanColors
@@ -64,13 +65,8 @@ import kotlin.math.roundToInt
 fun DevicesScreen(viewModel: DevicesViewModel, onBack: () -> Unit) {
     val colors = LocalXiaoyuanColors.current
     val state by viewModel.state.collectAsState()
-
-    LaunchedEffect(state.message) {
-        if (state.message != null) {
-            delay(2500)
-            viewModel.consumeMessage()
-        }
-    }
+    val feedbackMessage = state.error ?: state.message
+    val feedbackIsError = state.error != null
 
     Column(modifier = Modifier.fillMaxSize().background(colors.paper)) {
         XyTopBar(title = "设备", onBack = onBack, band = XyBand.BLUE)
@@ -89,15 +85,21 @@ fun DevicesScreen(viewModel: DevicesViewModel, onBack: () -> Unit) {
                 icons = listOf(XyIcons.Laptop, XyIcons.Cpu),
             )
 
-            state.message?.let { Text(it, color = colors.green, fontSize = 12.sp) }
-            state.error?.let { Text(it, color = colors.red, fontSize = 12.sp) }
-
             if (state.tab == 0) {
                 DesktopTab(state)
             } else {
                 HardwareTab(state, viewModel)
             }
         }
+    }
+
+    if (!feedbackMessage.isNullOrBlank()) {
+        XyFeedbackDialog(
+            title = if (feedbackIsError) "操作未完成" else "提示",
+            message = feedbackMessage,
+            isError = feedbackIsError,
+            onDismiss = viewModel::consumeMessage,
+        )
     }
 }
 

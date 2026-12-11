@@ -12,7 +12,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        val container = XiaoyuanAppContainer(applicationContext)
+        val container = XiaoyuanAppContainer.getInstance(applicationContext)
         setContent {
             XiaoyuanApp(container)
         }

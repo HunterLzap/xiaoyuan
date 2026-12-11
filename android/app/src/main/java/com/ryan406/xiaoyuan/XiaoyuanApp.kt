@@ -129,6 +129,25 @@ class XiaoyuanAppContainer(context: Context) {
             _authError.value = e.message ?: "无法连接到服务器"
         }
     }
+
+    /** 主动退出登录：通知服务端、清空本地 Cookie 并回到口令校验页。 */
+    suspend fun logout() {
+        repositories.auth.logout()
+        cookieJar.clear()
+        _authError.value = null
+        _authState.value = AuthGateState.LOCKED
+    }
+
+    companion object {
+        @Volatile
+        private var instance: XiaoyuanAppContainer? = null
+
+        /** 进程级单例：避免 Activity 因旋转或系统主题变更重建时打断语音与会话。 */
+        fun getInstance(context: Context): XiaoyuanAppContainer =
+            instance ?: synchronized(this) {
+                instance ?: XiaoyuanAppContainer(context.applicationContext).also { instance = it }
+            }
+    }
 }
 
 /**
@@ -145,7 +164,9 @@ fun XiaoyuanApp(container: XiaoyuanAppContainer) {
     val scope = rememberCoroutineScope()
 
     LaunchedEffect(container) {
-        container.checkAuthSession()
+        if (container.authState.value == AuthGateState.CHECKING) {
+            container.checkAuthSession()
+        }
     }
 
     val darkTheme = when (themeMode) {

@@ -197,10 +197,16 @@ fun SettingsScreen(viewModel: SettingsViewModel, onBack: () -> Unit) {
                         Text("应用版本", color = colors.textPrimary, fontSize = 13.sp)
                         Text("v$appVersion", color = colors.textMuted, fontSize = 11.5.sp)
                     }
-                    XySecondaryButton(
-                        text = if (state.checkingUpdate) "检查中…" else "检查更新",
-                        onClick = { viewModel.checkForUpdate(appVersion) },
-                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        XySecondaryButton(
+                            text = if (state.checkingUpdate) "检查中…" else "检查更新",
+                            onClick = { viewModel.checkForUpdate(appVersion) },
+                        )
+                        XySecondaryButton(
+                            text = "重验口令",
+                            onClick = viewModel::logout,
+                        )
+                    }
                 }
                 val latest = state.latestRelease
                 val downloadUrl = state.updateDownloadUrl

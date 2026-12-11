@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 import platform
+import plistlib
 import shutil
 import subprocess
 import sys
@@ -51,6 +52,14 @@ def main() -> int:
     ver = args.version.lstrip("v")
     if sys_name == "darwin":
         app_bundle = dist_dir / "Xiaoyuan.app"
+        plist_path = app_bundle / "Contents" / "Info.plist"
+        if plist_path.is_file():
+            with plist_path.open("rb") as fh:
+                info = plistlib.load(fh)
+            info["CFBundleShortVersionString"] = ver
+            info["CFBundleVersion"] = ver
+            with plist_path.open("wb") as fh:
+                plistlib.dump(info, fh)
         zip_path = out_dir / f"xiaoyuan-{ver}-macos-arm64.zip"
         subprocess.run(["ditto", "-c", "-k", "--keepParent", str(app_bundle), str(zip_path)], check=True)
         print(f"Built {zip_path}")

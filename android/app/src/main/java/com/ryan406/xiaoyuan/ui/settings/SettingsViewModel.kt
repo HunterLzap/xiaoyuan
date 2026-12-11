@@ -41,7 +41,7 @@ data class SettingsUiState(
 )
 
 /** 设置页：模型、人设与声音、能力与联网、连接与外观。 */
-class SettingsViewModel(container: XiaoyuanAppContainer) : ViewModel() {
+class SettingsViewModel(private val container: XiaoyuanAppContainer) : ViewModel() {
 
     private val repo = container.repositories.settings
     private val prefs = container.preferences
@@ -235,6 +235,11 @@ class SettingsViewModel(container: XiaoyuanAppContainer) : ViewModel() {
         _state.value.settings?.ttsVoice?.takeIf { it.isNotBlank() } ?: "塔菲复刻音色"
 
     fun consumeMessage() = _state.update { it.copy(message = null, error = null) }
+
+    /** 退出当前口令会话并返回口令验证页。 */
+    fun logout() {
+        viewModelScope.launch { container.logout() }
+    }
 
     companion object {
         fun factory(container: XiaoyuanAppContainer) = viewModelFactory {

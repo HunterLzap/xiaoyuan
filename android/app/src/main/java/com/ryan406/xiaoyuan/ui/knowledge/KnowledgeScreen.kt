@@ -40,6 +40,7 @@ import com.ryan406.xiaoyuan.ui.components.XyBadgeTone
 import com.ryan406.xiaoyuan.ui.components.XyBand
 import com.ryan406.xiaoyuan.ui.components.XyCard
 import com.ryan406.xiaoyuan.ui.components.XyChip
+import com.ryan406.xiaoyuan.ui.components.XyFeedbackDialog
 import com.ryan406.xiaoyuan.ui.components.XyIconBadge
 import com.ryan406.xiaoyuan.ui.components.XyIcons
 import com.ryan406.xiaoyuan.ui.components.XyPrimaryButton
@@ -73,12 +74,8 @@ fun KnowledgeScreen(viewModel: KnowledgeViewModel, onBack: () -> Unit) {
         }
     }
 
-    LaunchedEffect(state.message) {
-        if (state.message != null) {
-            delay(2500)
-            viewModel.consumeMessage()
-        }
-    }
+    val feedbackMessage = state.error ?: state.message
+    val feedbackIsError = state.error != null
 
     Column(modifier = Modifier.fillMaxSize().background(colors.bg)) {
         XyTopBar(
@@ -138,9 +135,6 @@ fun KnowledgeScreen(viewModel: KnowledgeViewModel, onBack: () -> Unit) {
                     XySecondaryButton("搜索", viewModel::search)
                 }
             }
-
-            state.message?.let { Text(it, color = colors.success, fontSize = 12.sp) }
-            state.error?.let { Text(it, color = colors.error, fontSize = 12.sp) }
 
             XySectionCard(
                 title = "文档列表",
@@ -207,6 +201,15 @@ fun KnowledgeScreen(viewModel: KnowledgeViewModel, onBack: () -> Unit) {
         CreateLibraryDialog(
             onDismiss = { showCreateDialog = false },
             onConfirm = { name -> viewModel.createLibrary(name); showCreateDialog = false },
+        )
+    }
+
+    if (!feedbackMessage.isNullOrBlank()) {
+        XyFeedbackDialog(
+            title = if (feedbackIsError) "操作未完成" else "提示",
+            message = feedbackMessage,
+            isError = feedbackIsError,
+            onDismiss = viewModel::consumeMessage,
         )
     }
 }

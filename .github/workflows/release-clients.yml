@@ -114,7 +114,7 @@ jobs:
         working-directory: android
         run: |
           chmod +x gradlew
-          ./gradlew assembleDebug -PappVersionName="${{ steps.meta.outputs.version }}"
+          ./gradlew testDebugUnitTest assembleDebug -PappVersionName="${{ steps.meta.outputs.version }}"
       - name: Upload to Xiaoyuan Cloud Release Manager
         env:
           UPLOAD_TOKEN: ${{ secrets.RELEASE_UPLOAD_TOKEN }}

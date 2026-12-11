@@ -155,6 +155,13 @@ class XiaoyuanDesktopApp:
             self.quickbar_hide()
         else:
             self._quickbar_visible = True
+            if platform.system().lower() == "darwin":
+                try:
+                    import AppKit
+                    from PyObjCTools import AppHelper
+                    AppHelper.callAfter(lambda: AppKit.NSApplication.sharedApplication().activateIgnoringOtherApps_(True))
+                except Exception:
+                    pass
             self.quickbar_window.show()
             try:
                 self.quickbar_window.evaluate_js("window.focusQuickbar && window.focusQuickbar()")
@@ -385,6 +392,8 @@ class XiaoyuanDesktopApp:
         )
         self.hotkey = GlobalHotkeyListener(on_trigger=self.toggle_quickbar)
 
+        self._mac_app_delegate: object | None = None
+
         def _apply_macos_dock_icon() -> None:
             if platform.system().lower() != "darwin":
                 return
@@ -404,8 +413,45 @@ class XiaoyuanDesktopApp:
             except Exception as err:
                 logger.debug("macos_dock_icon_skipped err=%s", type(err).__name__)
 
+        def _install_macos_app_delegate() -> None:
+            if platform.system().lower() != "darwin":
+                return
+            try:
+                import AppKit
+                from PyObjCTools import AppHelper
+
+                owner = self
+
+                class _XiaoyuanMacAppDelegate(AppKit.NSObject):
+                    def applicationShouldTerminate_(self, _app):
+                        owner._quitting = True
+                        owner.stop_node_background()
+                        if owner.hotkey is not None:
+                            owner.hotkey.stop()
+                        if owner.tray is not None:
+                            owner.tray.stop()
+                        return AppKit.NSTerminateNow
+
+                    def applicationShouldHandleReopen_hasVisibleWindows_(self, _app, has_visible):
+                        if not has_visible:
+                            owner.show_window()
+                        return True
+
+                    def applicationSupportsSecureRestorableState_(self, _app):
+                        return True
+
+                def _bind() -> None:
+                    delegate = _XiaoyuanMacAppDelegate.alloc().init()
+                    owner._mac_app_delegate = delegate
+                    AppKit.NSApplication.sharedApplication().setDelegate_(delegate)
+
+                AppHelper.callAfter(_bind)
+            except Exception as err:
+                logger.debug("macos_app_delegate_skipped err=%s", type(err).__name__)
+
         def _on_started() -> None:
             _apply_macos_dock_icon()
+            _install_macos_app_delegate()
             if self.tray is not None:
                 self.tray.start()
             if self.hotkey is not None:

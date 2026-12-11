@@ -156,8 +156,8 @@ def apply_update_and_restart(package_path: Path) -> bool:
             return False
         if package_path.suffix.lower() != ".zip":
             return False
-        with zipfile.ZipFile(package_path, "r") as zf:
-            zf.extractall(stage_dir)
+        # Use macOS ditto so symlinks, code signatures and executable bits inside .app are preserved.
+        subprocess.run(["ditto", "-x", "-k", str(package_path), str(stage_dir)], check=True)
         new_apps = list(stage_dir.rglob("*.app"))
         if not new_apps:
             raise ValueError("更新压缩包中未找到 .app 应用。")

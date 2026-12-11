@@ -32,19 +32,32 @@ def is_autostart_enabled() -> bool:
     return False
 
 
+def _find_macos_app_bundle(executable: Path) -> Path | None:
+    for parent in executable.resolve().parents:
+        if parent.suffix == ".app":
+            return parent
+    return None
+
+
 def set_autostart(enabled: bool, *, python_exe: str | None = None, workdir: Path | None = None) -> bool:
     sys_name = platform.system().lower()
+    is_frozen = bool(getattr(sys, "frozen", False)) and python_exe is None
     exe = python_exe or sys.executable
-    cwd = str(workdir or _repo_root())
+    cwd = str(workdir or (Path(exe).resolve().parent if is_frozen else _repo_root()))
     if sys_name == "darwin":
         plist_path = _mac_plist_path()
         if not enabled:
             plist_path.unlink(missing_ok=True)
             return False
         plist_path.parent.mkdir(parents=True, exist_ok=True)
+        if is_frozen:
+            bundle = _find_macos_app_bundle(Path(exe))
+            prog_args = ["/usr/bin/open", "-a", str(bundle)] if bundle else [exe]
+        else:
+            prog_args = [exe, "-m", "desktop_app"]
         payload = {
             "Label": MAC_LAUNCH_AGENT_LABEL,
-            "ProgramArguments": [exe, "-m", "desktop_app"],
+            "ProgramArguments": prog_args,
             "WorkingDirectory": cwd,
             "RunAtLoad": True,
             "KeepAlive": False,
@@ -59,10 +72,11 @@ def set_autostart(enabled: bool, *, python_exe: str | None = None, workdir: Path
         vbs_path.parent.mkdir(parents=True, exist_ok=True)
         escaped_exe = exe.replace('"', '""')
         escaped_cwd = cwd.replace('"', '""')
+        run_cmd = f'"""{escaped_exe}"""' if is_frozen else f'"""{escaped_exe}"" -m desktop_app"'
         script = (
             'Set WshShell = CreateObject("WScript.Shell")\n'
             f'WshShell.CurrentDirectory = "{escaped_cwd}"\n'
-            f'WshShell.Run """{escaped_exe}"" -m desktop_app", 0, False\n'
+            f'WshShell.Run {run_cmd}, 0, False\n'
         )
         vbs_path.write_text(script, encoding="utf-8")
         return True

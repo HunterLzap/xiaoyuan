@@ -62,6 +62,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.ryan406.xiaoyuan.core.config.AppAppearance
 import com.ryan406.xiaoyuan.data.model.ApprovalDecisionRequest
 import com.ryan406.xiaoyuan.data.model.DesktopNode
 import com.ryan406.xiaoyuan.ui.components.XyAvatar
@@ -70,6 +71,7 @@ import com.ryan406.xiaoyuan.ui.components.XyDottedTextButton
 import com.ryan406.xiaoyuan.ui.components.XyIconBadge
 import com.ryan406.xiaoyuan.ui.components.XyIconButton
 import com.ryan406.xiaoyuan.ui.components.XyIcons
+import com.ryan406.xiaoyuan.ui.components.xyAccentSurface
 import com.ryan406.xiaoyuan.ui.components.xySoftSurface
 import com.ryan406.xiaoyuan.ui.components.xyStickerSurface
 import com.ryan406.xiaoyuan.ui.theme.LocalXiaoyuanColors
@@ -313,17 +315,19 @@ private fun ChatMessageItem(
 @Composable
 private fun UserBubble(text: String) {
     val colors = LocalXiaoyuanColors.current
+    val style = LocalXiaoyuanStyle.current
     val maxWidth = LocalConfiguration.current.screenWidthDp.dp * 0.82f
+    val bubbleShape = RoundedCornerShape(style.cardRadius)
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
         Box(
             modifier = Modifier
                 .widthIn(max = maxWidth)
-                .xyStickerSurface(
-                    shape = RoundedCornerShape(12.dp),
+                .xyAccentSurface(
+                    style = style,
+                    shape = bubbleShape,
                     backgroundColor = colors.userBubble,
                     borderColor = colors.inkBorder,
                     shadowColor = colors.hardShadow,
-                    shadowOffset = 2.dp,
                 )
                 .padding(horizontal = 14.dp, vertical = 10.dp),
         ) {
@@ -342,16 +346,30 @@ private fun AssistantBlock(
     onReject: () -> Unit,
 ) {
     val colors = LocalXiaoyuanColors.current
+    val style = LocalXiaoyuanStyle.current
+    val cardShape = RoundedCornerShape(style.cardRadius)
+    val headerBg = when (style.appearance) {
+        AppAppearance.CLASSIC -> colors.mintBand
+        AppAppearance.ISLAND -> Color.Transparent
+        AppAppearance.SWISS -> colors.surfaceAlt
+    }
     Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .xySoftSurface(RoundedCornerShape(12.dp), colors.surface, colors.lineSoft),
+                .xySoftSurface(
+                    shape = cardShape,
+                    backgroundColor = colors.surface,
+                    borderColor = colors.lineSoft,
+                    borderWidth = style.borderWidth,
+                    softElevation = if (style.useSoftElevation) 6.dp else 0.dp,
+                )
+                .clip(cardShape),
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(colors.mintBand)
+                    .background(headerBg)
                     .padding(horizontal = 12.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -362,7 +380,7 @@ private fun AssistantBlock(
                     XyDottedTextButton(text = "详情", onClick = onShowDetail)
                 }
             }
-            Box(Modifier.fillMaxWidth().height(1.5.dp).background(colors.lineSoft))
+            Box(Modifier.fillMaxWidth().height(style.borderWidth).background(colors.lineSoft))
             Column(
                 modifier = Modifier.fillMaxWidth().padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -692,6 +710,14 @@ private fun ChatComposer(
     onCancelPtt: () -> Unit,
 ) {
     val colors = LocalXiaoyuanColors.current
+    val style = LocalXiaoyuanStyle.current
+    val composerShape = RoundedCornerShape(
+        when (style.appearance) {
+            AppAppearance.CLASSIC -> 10.dp
+            AppAppearance.ISLAND -> 999.dp
+            AppAppearance.SWISS -> 2.dp
+        },
+    )
     var voiceMode by remember { mutableStateOf(false) }
     var input by remember { mutableStateOf("") }
 
@@ -708,7 +734,13 @@ private fun ChatComposer(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 44.dp)
-                    .xySoftSurface(RoundedCornerShape(10.dp), colors.surface, colors.lineSoft)
+                    .xySoftSurface(
+                        shape = composerShape,
+                        backgroundColor = colors.surface,
+                        borderColor = colors.lineSoft,
+                        borderWidth = style.borderWidth,
+                        softElevation = if (style.useSoftElevation) 6.dp else 0.dp,
+                    )
                     .padding(start = 14.dp, end = 7.dp, top = 5.dp, bottom = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),

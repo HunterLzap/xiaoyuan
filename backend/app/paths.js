@@ -12,10 +12,19 @@
     url.pathname = path(url.pathname);
     return url;
   }
+  async function apiFetch(value, options) {
+    const resolved = path(value);
+    const res = await fetch(resolved, options);
+    if (res.status === 401 && !resolved.endsWith("/api/auth/login") && location.pathname !== path("/login")) {
+      const next = encodeURIComponent(location.pathname + location.search);
+      location.replace(`${path("/login")}?next=${next}`);
+    }
+    return res;
+  }
   window.assistantPaths = Object.freeze({
     path,
     localLink,
     routePath: () => basePath ? location.pathname.slice(basePath.length) || "/" : location.pathname,
-    fetch: (value, options) => fetch(path(value), options),
+    fetch: apiFetch,
   });
 })();
