@@ -60,6 +60,8 @@ def main() -> int:
             info["CFBundleVersion"] = ver
             with plist_path.open("wb") as fh:
                 plistlib.dump(info, fh)
+        # Re-sign after mutating Info.plist so Apple Silicon Gatekeeper never reports the bundle as damaged.
+        subprocess.run(["codesign", "--force", "--deep", "--sign", "-", str(app_bundle)], check=True)
         zip_path = out_dir / f"xiaoyuan-{ver}-macos-arm64.zip"
         subprocess.run(["ditto", "-c", "-k", "--keepParent", str(app_bundle), str(zip_path)], check=True)
         print(f"Built {zip_path}")

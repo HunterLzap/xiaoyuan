@@ -14,12 +14,23 @@ on:
         description: "Release notes shown in updater and /download"
         required: false
         default: ""
+      platforms:
+        description: "Target platform(s) to build: all | macos | windows | android"
+        required: false
+        default: "all"
+        type: choice
+        options:
+          - all
+          - macos
+          - windows
+          - android
 
 env:
   RELEASE_BASE_URL: ${{ vars.RELEASE_BASE_URL || 'https://ryan406.online/xiaoyuan' }}
 
 jobs:
   build-macos:
+    if: github.event_name == 'push' || inputs.platforms == 'all' || inputs.platforms == 'macos'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -58,6 +69,7 @@ jobs:
             "${RELEASE_BASE_URL}/api/releases/upload?platform=macos-arm64&version=${{ steps.meta.outputs.version }}&filename=${FNAME}"
 
   build-windows:
+    if: github.event_name == 'push' || inputs.platforms == 'all' || inputs.platforms == 'windows'
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -96,6 +108,7 @@ jobs:
             "${RELEASE_BASE_URL}/api/releases/upload?platform=windows-x64&version=${{ steps.meta.outputs.version }}&filename=${FNAME}"
 
   build-android:
+    if: github.event_name == 'push' || inputs.platforms == 'all' || inputs.platforms == 'android'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -110,6 +123,16 @@ jobs:
           VER="${{ github.event.inputs.version || github.ref_name }}"
           VER="${VER#v}"
           echo "version=${VER}" >> "$GITHUB_OUTPUT"
+      - name: Restore stable debug keystore (for in-place APK upgrades)
+        env:
+          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+        shell: bash
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_B64" ]; then
+            mkdir -p "$HOME/.android"
+            echo "$ANDROID_KEYSTORE_B64" | base64 -d > "$HOME/.android/debug.keystore"
+            echo "Restored persistent debug.keystore"
+          fi
       - name: Build Android APK
         working-directory: android
         run: |
