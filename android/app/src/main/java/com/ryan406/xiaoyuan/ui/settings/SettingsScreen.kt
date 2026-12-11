@@ -3,6 +3,7 @@ package com.ryan406.xiaoyuan.ui.settings
 import android.content.Context
 import android.media.MediaPlayer
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -11,10 +12,15 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -22,11 +28,14 @@ import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.ryan406.xiaoyuan.core.config.AppAppearance
 import com.ryan406.xiaoyuan.core.config.ThemeMode
 import com.ryan406.xiaoyuan.ui.components.XyBadgeTone
 import com.ryan406.xiaoyuan.ui.components.XyBand
@@ -43,6 +52,7 @@ import com.ryan406.xiaoyuan.ui.components.XyTagTone
 import com.ryan406.xiaoyuan.ui.components.XyTextField
 import com.ryan406.xiaoyuan.ui.components.XyTopBar
 import com.ryan406.xiaoyuan.ui.theme.LocalXiaoyuanColors
+import com.ryan406.xiaoyuan.ui.theme.LocalXiaoyuanStyle
 import kotlinx.coroutines.delay
 import java.io.File
 
@@ -159,6 +169,11 @@ fun SettingsScreen(viewModel: SettingsViewModel, onBack: () -> Unit) {
 
             // 连接与外观
             XySectionCard(title = "连接与外观", icon = XyIcons.Palette, tone = XyBadgeTone.NEUTRAL) {
+                Text("界面外观", color = colors.ink, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+                AppearancePickerRow(
+                    selected = state.appearance,
+                    onSelect = viewModel::setAppearance,
+                )
                 Text("服务器地址", color = colors.ink, fontSize = 13.sp, fontWeight = FontWeight.Medium)
                 XyTextField(
                     value = state.serverUrl,
@@ -176,6 +191,169 @@ fun SettingsScreen(viewModel: SettingsViewModel, onBack: () -> Unit) {
                     Spacer(Modifier.width(8.dp))
                     XyPrimaryButton("测试连接", viewModel::saveAndTestConnection)
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AppearancePickerRow(
+    selected: AppAppearance,
+    onSelect: (AppAppearance) -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        AppAppearance.entries.forEach { option ->
+            AppearanceCard(
+                appearance = option,
+                selected = option == selected,
+                onClick = { onSelect(option) },
+                modifier = Modifier.weight(1f),
+            )
+        }
+    }
+}
+
+@Composable
+private fun AppearanceCard(
+    appearance: AppAppearance,
+    selected: Boolean,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalXiaoyuanColors.current
+    val style = LocalXiaoyuanStyle.current
+    val cardRadius = when (style.appearance) {
+        AppAppearance.CLASSIC -> 10.dp
+        AppAppearance.ISLAND -> 14.dp
+        AppAppearance.SWISS -> 2.dp
+    }
+    val shape = RoundedCornerShape(cardRadius)
+    val borderColor = when {
+        selected && style.appearance == AppAppearance.SWISS -> Color(0xFFFF4D00)
+        selected -> colors.inkBorder
+        else -> colors.lineSoft
+    }
+    val borderWidth = if (selected) 2.dp else style.borderWidth
+    val cardBg = if (selected) colors.surface else colors.surfaceAlt
+
+    val swatchBg: Color
+    val swatchDot: Color
+    val swatchCta: Color
+    val swatchInk: Color
+    val swatchBorder: Color
+    val swatchRadius: androidx.compose.ui.unit.Dp
+    val swatchCtaRadius: androidx.compose.ui.unit.Dp
+    val dotShape = if (appearance == AppAppearance.SWISS) RoundedCornerShape(0.dp) else CircleShape
+    when (appearance) {
+        AppAppearance.CLASSIC -> {
+            swatchBg = Color(0xFFF6F4EE)
+            swatchDot = Color(0xFFFBEA5A)
+            swatchCta = Color(0xFFFBEA5A)
+            swatchInk = Color(0xFF1C1B18)
+            swatchBorder = Color(0x1F000000)
+            swatchRadius = 7.dp
+            swatchCtaRadius = 5.dp
+        }
+        AppAppearance.ISLAND -> {
+            swatchBg = Color(0xFFF4F4F6)
+            swatchDot = Color(0xFF1D1D1F)
+            swatchCta = Color(0xFF1D1D1F)
+            swatchInk = Color(0xFF1D1D1F)
+            swatchBorder = Color(0x14000000)
+            swatchRadius = 8.dp
+            swatchCtaRadius = 999.dp
+        }
+        AppAppearance.SWISS -> {
+            swatchBg = Color(0xFFF7F7F5)
+            swatchDot = Color(0xFFFF4D00)
+            swatchCta = Color(0xFFFF4D00)
+            swatchInk = Color(0xFF111111)
+            swatchBorder = Color(0xFF111111)
+            swatchRadius = 2.dp
+            swatchCtaRadius = 2.dp
+        }
+    }
+
+    Column(
+        modifier = modifier
+            .clip(shape)
+            .background(cardBg, shape)
+            .border(borderWidth, borderColor, shape)
+            .clickable(onClick = onClick)
+            .padding(8.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(42.dp)
+                .clip(RoundedCornerShape(swatchRadius))
+                .background(swatchBg, RoundedCornerShape(swatchRadius))
+                .border(1.dp, swatchBorder, RoundedCornerShape(swatchRadius))
+                .padding(6.dp),
+            verticalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(7.dp)
+                        .background(swatchDot, dotShape)
+                        .then(
+                            if (appearance == AppAppearance.CLASSIC) {
+                                Modifier.border(1.dp, swatchInk, dotShape)
+                            } else {
+                                Modifier
+                            },
+                        ),
+                )
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(5.dp)
+                        .background(swatchInk.copy(alpha = 0.2f), RoundedCornerShape(3.dp)),
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .align(Alignment.End)
+                    .fillMaxWidth(0.46f)
+                    .height(10.dp)
+                    .background(swatchCta, RoundedCornerShape(swatchCtaRadius))
+                    .then(
+                        if (appearance == AppAppearance.CLASSIC) {
+                            Modifier.border(1.dp, swatchInk, RoundedCornerShape(swatchCtaRadius))
+                        } else {
+                            Modifier
+                        },
+                    ),
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text(
+                text = appearance.label,
+                color = colors.ink,
+                fontSize = 12.5.sp,
+                fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (selected) {
+                Icon(
+                    imageVector = XyIcons.Check,
+                    contentDescription = null,
+                    tint = if (style.appearance == AppAppearance.SWISS) Color(0xFFFF4D00) else colors.ink,
+                    modifier = Modifier.size(14.dp),
+                )
             }
         }
     }

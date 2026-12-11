@@ -21,10 +21,18 @@ enum class ThemeMode {
     LIGHT
 }
 
+/** 界面外观：经典 / 悬浮岛 / 瑞士网格（对齐 Web 端 classic | island | swiss）。 */
+enum class AppAppearance(val id: String, val label: String) {
+    CLASSIC("classic", "经典"),
+    ISLAND("island", "悬浮岛"),
+    SWISS("swiss", "瑞士网格"),
+}
+
 /** 应用级持久配置快照。 */
 data class AppSettings(
     val serverUrl: String,
     val themeMode: ThemeMode,
+    val appearance: AppAppearance,
     val lastSessionId: String?
 )
 
@@ -44,6 +52,7 @@ class AppPreferences(private val context: Context) {
     private object Keys {
         val SERVER_URL = stringPreferencesKey("server_url")
         val THEME_MODE = stringPreferencesKey("theme_mode")
+        val APPEARANCE = stringPreferencesKey("appearance")
         val LAST_SESSION_ID = stringPreferencesKey("last_session_id")
     }
 
@@ -63,12 +72,14 @@ class AppPreferences(private val context: Context) {
             AppSettings(
                 serverUrl = normalizeServerUrl(prefs[Keys.SERVER_URL] ?: DEFAULT_SERVER_URL),
                 themeMode = parseThemeMode(prefs[Keys.THEME_MODE]),
+                appearance = parseAppearance(prefs[Keys.APPEARANCE]),
                 lastSessionId = prefs[Keys.LAST_SESSION_ID]?.takeIf { it.isNotBlank() }
             )
         }
 
     val serverUrl: Flow<String> = settings.map { it.serverUrl }
     val themeMode: Flow<ThemeMode> = settings.map { it.themeMode }
+    val appearance: Flow<AppAppearance> = settings.map { it.appearance }
     val lastSessionId: Flow<String?> = settings.map { it.lastSessionId }
 
     /** 读取一次当前配置。 */
@@ -81,6 +92,10 @@ class AppPreferences(private val context: Context) {
 
     suspend fun setThemeMode(mode: ThemeMode) {
         dataStore.edit { prefs -> prefs[Keys.THEME_MODE] = mode.name }
+    }
+
+    suspend fun setAppearance(appearance: AppAppearance) {
+        dataStore.edit { prefs -> prefs[Keys.APPEARANCE] = appearance.id }
     }
 
     suspend fun setLastSessionId(sessionId: String?) {
@@ -108,5 +123,12 @@ class AppPreferences(private val context: Context) {
             } else {
                 runCatching { ThemeMode.valueOf(raw) }.getOrDefault(ThemeMode.SYSTEM)
             }
+
+        /** 解析外观标识（兼容枚举名与 Web 端小写 id）；无效值回退经典外观。 */
+        fun parseAppearance(raw: String?): AppAppearance {
+            val key = raw?.trim()?.lowercase() ?: return AppAppearance.CLASSIC
+            return AppAppearance.entries.firstOrNull { it.id == key || it.name.lowercase() == key }
+                ?: AppAppearance.CLASSIC
+        }
     }
 }

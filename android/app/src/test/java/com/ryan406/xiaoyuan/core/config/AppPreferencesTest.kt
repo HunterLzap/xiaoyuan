@@ -35,4 +35,14 @@ class AppPreferencesTest {
             AppPreferences.normalizeServerUrl("  http://127.0.0.1:8000  ")
         )
     }
+
+    @Test
+    fun `parseAppearance resolves classic island swiss and falls back to classic`() {
+        assertEquals(AppAppearance.CLASSIC, AppPreferences.parseAppearance(null))
+        assertEquals(AppAppearance.CLASSIC, AppPreferences.parseAppearance("classic"))
+        assertEquals(AppAppearance.ISLAND, AppPreferences.parseAppearance("island"))
+        assertEquals(AppAppearance.ISLAND, AppPreferences.parseAppearance("ISLAND"))
+        assertEquals(AppAppearance.SWISS, AppPreferences.parseAppearance("swiss"))
+        assertEquals(AppAppearance.CLASSIC, AppPreferences.parseAppearance("unknown"))
+    }
 }

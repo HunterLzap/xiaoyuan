@@ -73,6 +73,7 @@ import com.ryan406.xiaoyuan.ui.components.XyIcons
 import com.ryan406.xiaoyuan.ui.components.xySoftSurface
 import com.ryan406.xiaoyuan.ui.components.xyStickerSurface
 import com.ryan406.xiaoyuan.ui.theme.LocalXiaoyuanColors
+import com.ryan406.xiaoyuan.ui.theme.LocalXiaoyuanStyle
 
 /**
  * 对话主屏：顶栏（抽屉/标题/在线电脑胶囊/新建）、消息流、浮动条与底部输入区。
@@ -190,6 +191,7 @@ private fun ChatTopBar(
     onNewChat: () -> Unit,
 ) {
     val colors = LocalXiaoyuanColors.current
+    val style = LocalXiaoyuanStyle.current
     Column(modifier = Modifier.fillMaxWidth().background(colors.yellowBand)) {
         Row(
             modifier = Modifier
@@ -206,7 +208,7 @@ private fun ChatTopBar(
             Text(
                 text = "小圆",
                 color = colors.ink,
-                fontFamily = FontFamily.Serif,
+                fontFamily = if (style.useSerifHeadings) FontFamily.Serif else FontFamily.SansSerif,
                 fontSize = 20.sp,
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,
@@ -218,7 +220,9 @@ private fun ChatTopBar(
             Spacer(Modifier.weight(1f))
             XyIconButton(icon = XyIcons.Plus, contentDescription = "新建对话", onClick = onNewChat)
         }
-        Box(Modifier.fillMaxWidth().height(1.5.dp).background(colors.lineSoft))
+        if (style.showTopBarDivider) {
+            Box(Modifier.fillMaxWidth().height(style.borderWidth).background(colors.lineSoft))
+        }
     }
 }
 

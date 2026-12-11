@@ -1,6 +1,7 @@
 package com.ryan406.xiaoyuan.ui.components
 
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathFillType
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
@@ -363,6 +364,47 @@ object XyIcons {
         "M7 21v-4a2 2 0 0 1 2-2h4",
         "M13 15 A2 2 0 1 1 17 15 A2 2 0 1 1 13 15 Z",
     )
+
+    /** 小圆全端统一品牌单色剪影（圆润猫猫头 + 镂空大胶囊眼，纯透明无底板）。 */
+    val XiaoyuanBrand: ImageVector = ImageVector.Builder(
+        name = "XiaoyuanBrand",
+        defaultWidth = 64.dp,
+        defaultHeight = 64.dp,
+        viewportWidth = 64f,
+        viewportHeight = 64f,
+    ).apply {
+        addPath(
+            pathData = PathParser().parsePathString(
+                "M13.5 13.0 " +
+                    "C16.2 11.4 19.6 13.6 24.0 18.6 " +
+                    "C26.5 18.0 29.2 17.7 32.0 17.7 " +
+                    "C34.8 17.7 37.5 18.0 40.0 18.6 " +
+                    "C44.4 13.6 47.8 11.4 50.5 13.0 " +
+                    "C53.2 14.6 54.4 19.4 54.4 27.6 " +
+                    "L54.4 37.2 " +
+                    "C54.4 48.2 46.8 54.2 32.0 54.2 " +
+                    "C17.2 54.2 9.6 48.2 9.6 37.2 " +
+                    "L9.6 27.6 " +
+                    "C9.6 19.4 10.8 14.6 13.5 13.0 Z " +
+                    "M23.3 29.2 " +
+                    "A4.1 4.1 0 0 1 27.4 33.3 " +
+                    "L27.4 39.1 " +
+                    "A4.1 4.1 0 0 1 23.3 43.2 " +
+                    "A4.1 4.1 0 0 1 19.2 39.1 " +
+                    "L19.2 33.3 " +
+                    "A4.1 4.1 0 0 1 23.3 29.2 Z " +
+                    "M40.7 29.2 " +
+                    "A4.1 4.1 0 0 1 44.8 33.3 " +
+                    "L44.8 39.1 " +
+                    "A4.1 4.1 0 0 1 40.7 43.2 " +
+                    "A4.1 4.1 0 0 1 36.6 39.1 " +
+                    "L36.6 33.3 " +
+                    "A4.1 4.1 0 0 1 40.7 29.2 Z",
+            ).toNodes(),
+            pathFillType = PathFillType.EvenOdd,
+            fill = SolidColor(Color.Black),
+        )
+    }.build()
 }
 
 private fun lucideIcon(name: String, vararg pathData: String): ImageVector {

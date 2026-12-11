@@ -21,7 +21,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -30,10 +32,12 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.ryan406.xiaoyuan.core.config.AppAppearance
 import com.ryan406.xiaoyuan.ui.theme.LocalXiaoyuanColors
+import com.ryan406.xiaoyuan.ui.theme.LocalXiaoyuanStyle
 
 
-/** 柔和贴纸开关（44x24，1.5dp 描边 + 白色圆点）。 */
+/** 开关（随当前外观切换圆角与描边）。 */
 @Composable
 fun XySwitch(
     checked: Boolean,
@@ -41,18 +45,23 @@ fun XySwitch(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalXiaoyuanColors.current
+    val style = LocalXiaoyuanStyle.current
+    val trackRadius = if (style.appearance == AppAppearance.SWISS) 2.dp else 999.dp
+    val thumbShape = if (style.appearance == AppAppearance.SWISS) RoundedCornerShape(2.dp) else CircleShape
     Box(
         modifier = modifier
             .width(44.dp)
             .height(24.dp)
-            .background(if (checked) colors.yellow else colors.track, RoundedCornerShape(999.dp))
+            .background(if (checked) colors.yellow else colors.track, RoundedCornerShape(trackRadius))
             .drawBehind {
+                val r = trackRadius.toPx().coerceAtMost(size.minDimension / 2f)
                 drawRoundRect(
                     color = if (checked) colors.inkBorder else colors.lineSoft,
-                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(12.dp.toPx(), 12.dp.toPx()),
-                    style = Stroke(width = 1.5.dp.toPx()),
+                    cornerRadius = CornerRadius(r, r),
+                    style = Stroke(width = style.borderWidth.toPx()),
                 )
             }
+            .clip(RoundedCornerShape(trackRadius))
             .clickable { onCheckedChange(!checked) },
     ) {
         Box(
@@ -60,13 +69,13 @@ fun XySwitch(
                 .align(if (checked) Alignment.CenterEnd else Alignment.CenterStart)
                 .padding(horizontal = 2.dp)
                 .size(18.dp)
-                .background(Color.White, CircleShape)
-                .border(1.5.dp, colors.inkBorder, CircleShape),
+                .background(Color.White, thumbShape)
+                .border(style.borderWidth, colors.inkBorder, thumbShape),
         )
     }
 }
 
-/** 柔和输入框（1.5dp line-soft，无硬投影）。 */
+/** 输入框（随当前外观切换圆角与背景）。 */
 @Composable
 fun XyTextField(
     value: String,
@@ -76,6 +85,8 @@ fun XyTextField(
     singleLine: Boolean = true,
 ) {
     val colors = LocalXiaoyuanColors.current
+    val style = LocalXiaoyuanStyle.current
+    val fieldBg = if (style.appearance == AppAppearance.ISLAND) colors.surfaceAlt else colors.surface
     BasicTextField(
         value = value,
         onValueChange = onValueChange,
@@ -84,7 +95,12 @@ fun XyTextField(
         textStyle = TextStyle(color = colors.ink, fontSize = 13.sp),
         modifier = modifier
             .fillMaxWidth()
-            .xySoftSurface(RoundedCornerShape(10.dp), colors.surface, colors.lineSoft)
+            .xySoftSurface(
+                shape = RoundedCornerShape(style.inputRadius),
+                backgroundColor = fieldBg,
+                borderColor = colors.inputBorder,
+                borderWidth = style.borderWidth,
+            )
             .padding(horizontal = 10.dp, vertical = 8.dp),
         decorationBox = { inner ->
             if (value.isEmpty() && placeholder.isNotEmpty()) {
@@ -95,7 +111,7 @@ fun XyTextField(
     )
 }
 
-/** 横向标签（柔和胶囊；选中主黄贴纸）。 */
+/** 横向标签（随当前外观切换圆角与选中态）。 */
 @Composable
 fun XyChip(
     text: String,
@@ -105,21 +121,30 @@ fun XyChip(
     icon: ImageVector? = null,
 ) {
     val colors = LocalXiaoyuanColors.current
+    val style = LocalXiaoyuanStyle.current
+    val shape = RoundedCornerShape(if (style.appearance == AppAppearance.SWISS) 2.dp else 999.dp)
     Row(
         modifier = modifier
             .then(
                 if (active) {
-                    Modifier.xyStickerSurface(
-                        shape = RoundedCornerShape(999.dp),
+                    Modifier.xyAccentSurface(
+                        style = style,
+                        shape = shape,
                         backgroundColor = colors.yellow,
-                        borderColor = colors.inkBorder,
+                        borderColor = if (style.appearance == AppAppearance.SWISS) colors.yellow else colors.inkBorder,
                         shadowColor = colors.hardShadow,
-                        shadowOffset = 2.dp,
                     )
                 } else {
-                    Modifier.xySoftSurface(RoundedCornerShape(999.dp), colors.surface, colors.lineSoft)
+                    Modifier.xySoftSurface(
+                        shape = shape,
+                        backgroundColor = colors.surface,
+                        borderColor = colors.lineSoft,
+                        borderWidth = style.borderWidth,
+                        softElevation = if (style.useSoftElevation) 2.dp else 0.dp,
+                    )
                 },
             )
+            .clip(shape)
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,

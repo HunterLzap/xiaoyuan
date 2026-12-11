@@ -24,7 +24,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
@@ -38,8 +41,11 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.ryan406.xiaoyuan.core.config.AppAppearance
 import com.ryan406.xiaoyuan.ui.theme.LocalXiaoyuanColors
+import com.ryan406.xiaoyuan.ui.theme.LocalXiaoyuanStyle
 import com.ryan406.xiaoyuan.ui.theme.XiaoyuanColors
+import com.ryan406.xiaoyuan.ui.theme.XiaoyuanStyle
 
 
 /** 柔彩章节色带。 */
@@ -73,16 +79,62 @@ fun Modifier.xyStickerSurface(
     drawOutline(outline, color = borderColor, style = Stroke(width = borderWidth.toPx()))
 }
 
-/** 柔和表面：1.5dp line-soft 描边、无硬投影（普通卡片/列表/输入）。 */
+/** 柔和表面：自动按当前外观切换描边与轻阴影。 */
 fun Modifier.xySoftSurface(
     shape: Shape,
     backgroundColor: Color,
     borderColor: Color,
     borderWidth: Dp = 1.5.dp,
-): Modifier = drawBehind {
-    val outline = shape.createOutline(size, layoutDirection, this)
-    drawOutline(outline, color = backgroundColor)
-    drawOutline(outline, color = borderColor, style = Stroke(width = borderWidth.toPx()))
+    softElevation: Dp = 0.dp,
+): Modifier = this
+    .then(
+        if (softElevation > 0.dp) {
+            Modifier.shadow(
+                elevation = softElevation,
+                shape = shape,
+                ambientColor = Color(0x1A000000),
+                spotColor = Color(0x1F000000),
+            )
+        } else {
+            Modifier
+        },
+    )
+    .drawBehind {
+        val outline = shape.createOutline(size, layoutDirection, this)
+        drawOutline(outline, color = backgroundColor)
+        if (borderWidth > 0.dp) {
+            drawOutline(outline, color = borderColor, style = Stroke(width = borderWidth.toPx()))
+        }
+    }
+
+/** 按当前外观渲染主操作表面：经典用贴纸硬投影、悬浮岛用胶囊轻阴影、瑞士网格用锐利边框。 */
+internal fun Modifier.xyAccentSurface(
+    style: XiaoyuanStyle,
+    shape: Shape,
+    backgroundColor: Color,
+    borderColor: Color,
+    shadowColor: Color,
+): Modifier = when (style.appearance) {
+    AppAppearance.CLASSIC -> xyStickerSurface(
+        shape = shape,
+        backgroundColor = backgroundColor,
+        borderColor = borderColor,
+        shadowColor = shadowColor,
+        shadowOffset = 2.dp,
+    )
+    AppAppearance.ISLAND -> xySoftSurface(
+        shape = shape,
+        backgroundColor = backgroundColor,
+        borderColor = Color.Transparent,
+        borderWidth = 0.dp,
+        softElevation = 4.dp,
+    )
+    AppAppearance.SWISS -> xySoftSurface(
+        shape = shape,
+        backgroundColor = backgroundColor,
+        borderColor = borderColor,
+        borderWidth = style.borderWidth,
+    )
 }
 
 /** 28dp 彩底圆角小图标徽章。 */
@@ -93,11 +145,20 @@ fun XyIconBadge(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalXiaoyuanColors.current
+    val style = LocalXiaoyuanStyle.current
+    val radius = when (style.appearance) {
+        AppAppearance.CLASSIC -> 8.dp
+        AppAppearance.ISLAND -> 10.dp
+        AppAppearance.SWISS -> 2.dp
+    }
     val bg: Color
     val fg: Color
     when (tone) {
         XyBadgeTone.BLUE -> { bg = colors.blueTint; fg = colors.blue }
-        XyBadgeTone.YELLOW -> { bg = colors.yellowTint; fg = if (colors.isDark) colors.yellow else colors.onPrimary }
+        XyBadgeTone.YELLOW -> {
+            bg = colors.yellowTint
+            fg = if (style.appearance == AppAppearance.CLASSIC && !colors.isDark) colors.onPrimary else colors.yellow
+        }
         XyBadgeTone.GREEN -> { bg = colors.greenTint; fg = colors.green }
         XyBadgeTone.RED -> { bg = colors.redTint; fg = colors.red }
         XyBadgeTone.NEUTRAL -> { bg = colors.surfaceAlt; fg = colors.ink }
@@ -105,12 +166,12 @@ fun XyIconBadge(
     Box(
         modifier = modifier
             .size(28.dp)
-            .background(bg, RoundedCornerShape(8.dp))
+            .background(bg, RoundedCornerShape(radius))
             .drawBehind {
                 drawRoundRect(
                     color = fg.copy(alpha = 0.35f),
-                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(8.dp.toPx(), 8.dp.toPx()),
-                    style = Stroke(width = 1.5.dp.toPx()),
+                    cornerRadius = CornerRadius(radius.toPx(), radius.toPx()),
+                    style = Stroke(width = style.borderWidth.toPx()),
                 )
             },
         contentAlignment = Alignment.Center,
@@ -119,26 +180,20 @@ fun XyIconBadge(
     }
 }
 
-/** 极简黄色圆脸「小圆」头像贴纸（带在线绿点）。 */
+/** 小圆全端统一品牌剪影头像（纯透明无底板，可选在线状态绿点）。 */
 @Composable
 fun XyAvatar(online: Boolean = true, modifier: Modifier = Modifier) {
     val colors = LocalXiaoyuanColors.current
     Box(
-        modifier = modifier
-            .size(30.dp)
-            .xyStickerSurface(
-                shape = CircleShape,
-                backgroundColor = colors.yellow,
-                borderColor = colors.inkBorder,
-                shadowColor = colors.hardShadow,
-                shadowOffset = 2.dp,
-            ),
+        modifier = modifier.size(30.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            Box(Modifier.size(width = 3.5.dp, height = 4.5.dp).background(colors.onPrimary, CircleShape))
-            Box(Modifier.size(width = 3.5.dp, height = 4.5.dp).background(colors.onPrimary, CircleShape))
-        }
+        Icon(
+            imageVector = XyIcons.XiaoyuanBrand,
+            contentDescription = "小圆",
+            tint = colors.ink,
+            modifier = Modifier.size(28.dp),
+        )
         if (online) {
             Box(
                 modifier = Modifier
@@ -152,7 +207,7 @@ fun XyAvatar(online: Boolean = true, modifier: Modifier = Modifier) {
     }
 }
 
-/** 34dp 图标按钮（柔和 1.5dp 描边；activeBlue 时为主蓝贴纸）。 */
+/** 34dp 图标按钮（随当前外观切换描边与圆角；activeBlue 时为主蓝强调）。 */
 @Composable
 fun XyIconButton(
     icon: ImageVector,
@@ -163,23 +218,31 @@ fun XyIconButton(
     activeBlue: Boolean = false,
 ) {
     val colors = LocalXiaoyuanColors.current
-    val shape = RoundedCornerShape(8.dp)
+    val style = LocalXiaoyuanStyle.current
+    val shape = RoundedCornerShape(style.buttonRadius)
     Box(
         modifier = modifier
             .size(34.dp)
             .then(
                 if (activeBlue) {
-                    Modifier.xyStickerSurface(
+                    Modifier.xyAccentSurface(
+                        style = style,
                         shape = shape,
                         backgroundColor = colors.blue,
                         borderColor = colors.inkBorder,
                         shadowColor = colors.hardShadow,
-                        shadowOffset = 2.dp,
                     )
                 } else {
-                    Modifier.xySoftSurface(shape, colors.surface, colors.lineSoft)
+                    Modifier.xySoftSurface(
+                        shape = shape,
+                        backgroundColor = colors.surface,
+                        borderColor = colors.lineSoft,
+                        borderWidth = style.borderWidth,
+                        softElevation = if (style.useSoftElevation) 3.dp else 0.dp,
+                    )
                 },
             )
+            .clip(shape)
             .clickable(onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
@@ -194,10 +257,11 @@ fun XyIconButton(
 
 enum class XyTagTone { AMBER, SUCCESS, ERROR, NEUTRAL }
 
-/** 状态胶囊徽章（柔和描边；AMBER 为主黄贴纸）。 */
+/** 状态胶囊徽章（柔和描边；AMBER 为主色强调）。 */
 @Composable
 fun XyStatusTag(text: String, tone: XyTagTone, modifier: Modifier = Modifier) {
     val colors = LocalXiaoyuanColors.current
+    val style = LocalXiaoyuanStyle.current
     val fg: Color
     val bg: Color
     val border: Color
@@ -207,14 +271,16 @@ fun XyStatusTag(text: String, tone: XyTagTone, modifier: Modifier = Modifier) {
         XyTagTone.ERROR -> { fg = colors.red; bg = colors.redTint; border = colors.red.copy(alpha = 0.35f) }
         XyTagTone.NEUTRAL -> { fg = colors.ink; bg = colors.surfaceAlt; border = colors.lineSoft }
     }
+    val shape = RoundedCornerShape(style.tagRadius)
     Box(
         modifier = modifier
-            .background(bg, RoundedCornerShape(6.dp))
+            .background(bg, shape)
             .drawBehind {
+                val r = style.tagRadius.toPx().coerceAtMost(size.minDimension / 2f)
                 drawRoundRect(
                     color = border,
-                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(6.dp.toPx(), 6.dp.toPx()),
-                    style = Stroke(width = if (tone == XyTagTone.AMBER) 1.5.dp.toPx() else 1.5.dp.toPx()),
+                    cornerRadius = CornerRadius(r, r),
+                    style = Stroke(width = style.borderWidth.toPx()),
                 )
             }
             .padding(horizontal = 8.dp, vertical = 3.dp),
@@ -223,7 +289,7 @@ fun XyStatusTag(text: String, tone: XyTagTone, modifier: Modifier = Modifier) {
     }
 }
 
-/** 柔和卡片容器（1.5dp line-soft，无硬投影）。 */
+/** 柔和卡片容器（随外观切换圆角、描边与悬浮阴影）。 */
 @Composable
 fun XyCard(
     modifier: Modifier = Modifier,
@@ -231,17 +297,25 @@ fun XyCard(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = LocalXiaoyuanColors.current
+    val style = LocalXiaoyuanStyle.current
+    val shape = RoundedCornerShape(style.cardRadius)
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .xySoftSurface(RoundedCornerShape(12.dp), backgroundColor ?: colors.surface, colors.lineSoft)
+            .xySoftSurface(
+                shape = shape,
+                backgroundColor = backgroundColor ?: colors.surface,
+                borderColor = colors.lineSoft,
+                borderWidth = style.borderWidth,
+                softElevation = if (style.useSoftElevation) 6.dp else 0.dp,
+            )
             .padding(12.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp),
         content = content,
     )
 }
 
-/** 章节卡片：柔彩头带 + 彩底图标徽章 + 标题 + 内容区。 */
+/** 章节卡片：头带 + 彩底图标徽章 + 标题 + 内容区。 */
 @Composable
 fun XySectionCard(
     title: String,
@@ -253,15 +327,29 @@ fun XySectionCard(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val colors = LocalXiaoyuanColors.current
+    val style = LocalXiaoyuanStyle.current
+    val shape = RoundedCornerShape(style.cardRadius)
+    val headerBg = when (style.appearance) {
+        AppAppearance.CLASSIC -> band.background(colors)
+        AppAppearance.ISLAND -> Color.Transparent
+        AppAppearance.SWISS -> colors.surfaceAlt
+    }
     Column(
         modifier = modifier
             .fillMaxWidth()
-            .xySoftSurface(RoundedCornerShape(12.dp), colors.surface, colors.lineSoft),
+            .xySoftSurface(
+                shape = shape,
+                backgroundColor = colors.surface,
+                borderColor = colors.lineSoft,
+                borderWidth = style.borderWidth,
+                softElevation = if (style.useSoftElevation) 6.dp else 0.dp,
+            )
+            .clip(shape),
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(band.background(colors))
+                .background(headerBg)
                 .padding(horizontal = 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -278,7 +366,7 @@ fun XySectionCard(
             )
             trailing()
         }
-        Box(Modifier.fillMaxWidth().height(1.5.dp).background(colors.lineSoft))
+        Box(Modifier.fillMaxWidth().height(style.borderWidth).background(colors.lineSoft))
         Column(
             modifier = Modifier.fillMaxWidth().padding(12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
@@ -295,15 +383,19 @@ fun XyPrimaryButton(
     icon: ImageVector? = null,
 ) {
     val colors = LocalXiaoyuanColors.current
+    val style = LocalXiaoyuanStyle.current
+    val shape = RoundedCornerShape(style.buttonRadius)
+    val border = if (style.appearance == AppAppearance.SWISS) colors.yellow else colors.inkBorder
     Row(
         modifier = modifier
-            .xyStickerSurface(
-                shape = RoundedCornerShape(8.dp),
+            .xyAccentSurface(
+                style = style,
+                shape = shape,
                 backgroundColor = colors.yellow,
-                borderColor = colors.inkBorder,
+                borderColor = border,
                 shadowColor = colors.hardShadow,
-                shadowOffset = 2.dp,
             )
+            .clip(shape)
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -324,9 +416,18 @@ fun XySecondaryButton(
     icon: ImageVector? = null,
 ) {
     val colors = LocalXiaoyuanColors.current
+    val style = LocalXiaoyuanStyle.current
+    val shape = RoundedCornerShape(style.buttonRadius)
     Row(
         modifier = modifier
-            .xySoftSurface(RoundedCornerShape(8.dp), colors.surface, colors.lineSoft)
+            .xySoftSurface(
+                shape = shape,
+                backgroundColor = colors.surface,
+                borderColor = colors.lineSoft,
+                borderWidth = style.borderWidth,
+                softElevation = if (style.useSoftElevation) 3.dp else 0.dp,
+            )
+            .clip(shape)
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -347,15 +448,18 @@ fun XySuccessButton(
     icon: ImageVector? = null,
 ) {
     val colors = LocalXiaoyuanColors.current
+    val style = LocalXiaoyuanStyle.current
+    val shape = RoundedCornerShape(style.buttonRadius)
     Row(
         modifier = modifier
-            .xyStickerSurface(
-                shape = RoundedCornerShape(8.dp),
+            .xyAccentSurface(
+                style = style,
+                shape = shape,
                 backgroundColor = colors.green,
                 borderColor = colors.inkBorder,
                 shadowColor = colors.hardShadow,
-                shadowOffset = 2.dp,
             )
+            .clip(shape)
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -376,15 +480,18 @@ fun XyDangerGhostButton(
     icon: ImageVector? = null,
 ) {
     val colors = LocalXiaoyuanColors.current
+    val style = LocalXiaoyuanStyle.current
+    val shape = RoundedCornerShape(style.buttonRadius)
     Row(
         modifier = modifier
-            .xyStickerSurface(
-                shape = RoundedCornerShape(8.dp),
+            .xyAccentSurface(
+                style = style,
+                shape = shape,
                 backgroundColor = colors.red,
                 borderColor = colors.inkBorder,
                 shadowColor = colors.hardShadow,
-                shadowOffset = 2.dp,
             )
+            .clip(shape)
             .clickable(onClick = onClick)
             .padding(horizontal = 12.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -428,7 +535,7 @@ fun XyDottedTextButton(
     )
 }
 
-/** 分段页签（柔和容器；选中主黄贴纸）。 */
+/** 分段页签（随当前外观切换容器与选中态样式）。 */
 @Composable
 fun XySegmentedTabs(
     labels: List<String>,
@@ -438,9 +545,27 @@ fun XySegmentedTabs(
     icons: List<ImageVector?>? = null,
 ) {
     val colors = LocalXiaoyuanColors.current
+    val style = LocalXiaoyuanStyle.current
+    val outerShape = RoundedCornerShape(style.segmentRadius)
+    val itemShape = RoundedCornerShape(style.segmentItemRadius)
+    val activeBg = when (style.appearance) {
+        AppAppearance.CLASSIC -> colors.yellow
+        AppAppearance.ISLAND -> colors.surface
+        AppAppearance.SWISS -> colors.ink
+    }
+    val activeFg = when (style.appearance) {
+        AppAppearance.CLASSIC -> colors.onPrimary
+        AppAppearance.ISLAND -> colors.ink
+        AppAppearance.SWISS -> colors.surface
+    }
     Row(
         modifier = modifier
-            .xySoftSurface(RoundedCornerShape(10.dp), colors.surface, colors.lineSoft)
+            .xySoftSurface(
+                shape = outerShape,
+                backgroundColor = if (style.appearance == AppAppearance.ISLAND) colors.surfaceAlt else colors.surface,
+                borderColor = colors.lineSoft,
+                borderWidth = style.borderWidth,
+            )
             .padding(3.dp),
         horizontalArrangement = Arrangement.spacedBy(4.dp),
     ) {
@@ -452,19 +577,31 @@ fun XySegmentedTabs(
                     .weight(1f)
                     .then(
                         if (active) {
-                            Modifier
-                                .background(colors.yellow, RoundedCornerShape(7.dp))
-                                .drawBehind {
-                                    drawRoundRect(
-                                        color = colors.inkBorder,
-                                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(7.dp.toPx(), 7.dp.toPx()),
-                                        style = Stroke(width = 1.5.dp.toPx()),
-                                    )
-                                }
+                            when (style.appearance) {
+                                AppAppearance.CLASSIC -> Modifier
+                                    .background(activeBg, itemShape)
+                                    .drawBehind {
+                                        val r = style.segmentItemRadius.toPx().coerceAtMost(size.minDimension / 2f)
+                                        drawRoundRect(
+                                            color = colors.inkBorder,
+                                            cornerRadius = CornerRadius(r, r),
+                                            style = Stroke(width = style.borderWidth.toPx()),
+                                        )
+                                    }
+                                AppAppearance.ISLAND -> Modifier.xySoftSurface(
+                                    shape = itemShape,
+                                    backgroundColor = activeBg,
+                                    borderColor = Color.Transparent,
+                                    borderWidth = 0.dp,
+                                    softElevation = 3.dp,
+                                )
+                                AppAppearance.SWISS -> Modifier.background(activeBg, itemShape)
+                            }
                         } else {
                             Modifier
                         },
                     )
+                    .clip(itemShape)
                     .clickable { onSelect(index) }
                     .padding(vertical = 6.dp),
                 horizontalArrangement = Arrangement.Center,
@@ -474,14 +611,14 @@ fun XySegmentedTabs(
                     Icon(
                         imageVector = icon,
                         contentDescription = null,
-                        tint = if (active) colors.onPrimary else colors.muted,
+                        tint = if (active) activeFg else colors.muted,
                         modifier = Modifier.size(14.dp),
                     )
                     Spacer(Modifier.width(5.dp))
                 }
                 Text(
                     text = label,
-                    color = if (active) colors.onPrimary else colors.muted,
+                    color = if (active) activeFg else colors.muted,
                     fontSize = 13.sp,
                     fontWeight = FontWeight.Bold,
                     maxLines = 1,
@@ -491,7 +628,7 @@ fun XySegmentedTabs(
     }
 }
 
-/** 通用顶栏：柔彩章节色带 + 衬线标题 + 1.5dp 底线。 */
+/** 通用顶栏：随外观切换色带、标题字体与底线。 */
 @Composable
 fun XyTopBar(
     title: String,
@@ -501,7 +638,13 @@ fun XyTopBar(
     trailing: @Composable RowScope.() -> Unit = {},
 ) {
     val colors = LocalXiaoyuanColors.current
-    Column(modifier = modifier.fillMaxWidth().background(band.background(colors))) {
+    val style = LocalXiaoyuanStyle.current
+    val topBg = when (style.appearance) {
+        AppAppearance.CLASSIC -> band.background(colors)
+        AppAppearance.ISLAND -> colors.paper
+        AppAppearance.SWISS -> colors.surface
+    }
+    Column(modifier = modifier.fillMaxWidth().background(topBg)) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -521,7 +664,7 @@ fun XyTopBar(
             Text(
                 text = title,
                 color = colors.ink,
-                fontFamily = FontFamily.Serif,
+                fontFamily = if (style.useSerifHeadings) FontFamily.Serif else FontFamily.SansSerif,
                 fontSize = 20.sp,
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,
@@ -530,6 +673,8 @@ fun XyTopBar(
             )
             trailing()
         }
-        Box(Modifier.fillMaxWidth().height(1.5.dp).background(colors.lineSoft))
+        if (style.showTopBarDivider) {
+            Box(Modifier.fillMaxWidth().height(style.borderWidth).background(colors.lineSoft))
+        }
     }
 }

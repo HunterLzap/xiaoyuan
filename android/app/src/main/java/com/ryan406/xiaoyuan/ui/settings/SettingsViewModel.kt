@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
 import com.ryan406.xiaoyuan.XiaoyuanAppContainer
+import com.ryan406.xiaoyuan.core.config.AppAppearance
 import com.ryan406.xiaoyuan.core.config.ThemeMode
 import com.ryan406.xiaoyuan.data.model.CapabilitySettingsUpdateRequest
 import com.ryan406.xiaoyuan.data.model.DesktopModelTestRequest
@@ -26,6 +27,7 @@ data class SettingsUiState(
     val voices: List<JsonObject> = emptyList(),
     val serverUrl: String = "",
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val appearance: AppAppearance = AppAppearance.CLASSIC,
     val advancedOpen: Boolean = false,
     val onDemandTools: Boolean = true,
     val announceFirstResponse: Boolean = true,
@@ -43,7 +45,13 @@ class SettingsViewModel(container: XiaoyuanAppContainer) : ViewModel() {
 
     init {
         viewModelScope.launch {
-            _state.update { it.copy(serverUrl = prefs.serverUrl.first(), themeMode = prefs.themeMode.first()) }
+            _state.update {
+                it.copy(
+                    serverUrl = prefs.serverUrl.first(),
+                    themeMode = prefs.themeMode.first(),
+                    appearance = prefs.appearance.first(),
+                )
+            }
         }
         load()
     }
@@ -71,6 +79,11 @@ class SettingsViewModel(container: XiaoyuanAppContainer) : ViewModel() {
     fun setThemeMode(mode: ThemeMode) {
         _state.update { it.copy(themeMode = mode) }
         viewModelScope.launch { prefs.setThemeMode(mode) }
+    }
+
+    fun setAppearance(appearance: AppAppearance) {
+        _state.update { it.copy(appearance = appearance) }
+        viewModelScope.launch { prefs.setAppearance(appearance) }
     }
 
     /** 保存服务器地址并测试连接。 */

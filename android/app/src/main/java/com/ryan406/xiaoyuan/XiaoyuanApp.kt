@@ -6,6 +6,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.ryan406.xiaoyuan.core.config.AppAppearance
 import com.ryan406.xiaoyuan.core.config.AppPreferences
 import com.ryan406.xiaoyuan.core.config.ThemeMode
 import com.ryan406.xiaoyuan.data.XiaoyuanRepositories
@@ -56,13 +57,14 @@ class XiaoyuanAppContainer(context: Context) {
 @Composable
 fun XiaoyuanApp(container: XiaoyuanAppContainer) {
     val themeMode by container.preferences.themeMode.collectAsState(initial = ThemeMode.SYSTEM)
+    val appearance by container.preferences.appearance.collectAsState(initial = AppAppearance.CLASSIC)
     val darkTheme = when (themeMode) {
         ThemeMode.SYSTEM -> isSystemInDarkTheme()
         ThemeMode.DARK -> true
         ThemeMode.LIGHT -> false
     }
 
-    XiaoyuanTheme(darkTheme = darkTheme) {
+    XiaoyuanTheme(darkTheme = darkTheme, appearance = appearance) {
         val chatViewModel: ChatViewModel = viewModel(factory = ChatViewModel.factory(container))
         AppRoot(viewModel = chatViewModel, container = container)
     }

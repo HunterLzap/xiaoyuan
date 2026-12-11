@@ -48,6 +48,7 @@ import com.ryan406.xiaoyuan.ui.components.XyTextField
 import com.ryan406.xiaoyuan.ui.components.xyStickerSurface
 import com.ryan406.xiaoyuan.ui.navigation.Routes
 import com.ryan406.xiaoyuan.ui.theme.LocalXiaoyuanColors
+import com.ryan406.xiaoyuan.ui.theme.LocalXiaoyuanStyle
 import com.ryan406.xiaoyuan.ui.util.formatSessionTime
 
 /**
@@ -65,6 +66,7 @@ fun SessionDrawer(
     modifier: Modifier = Modifier,
 ) {
     val colors = LocalXiaoyuanColors.current
+    val style = LocalXiaoyuanStyle.current
     var renameTarget by remember { mutableStateOf<SessionSummary?>(null) }
     var deleteTarget by remember { mutableStateOf<SessionSummary?>(null) }
 
@@ -82,13 +84,15 @@ fun SessionDrawer(
             Text(
                 text = "小圆",
                 color = colors.ink,
-                fontFamily = FontFamily.Serif,
+                fontFamily = if (style.useSerifHeadings) FontFamily.Serif else FontFamily.SansSerif,
                 fontSize = 22.sp,
                 fontWeight = FontWeight.Bold,
                 modifier = Modifier.weight(1f),
             )
         }
-        Box(Modifier.fillMaxWidth().height(1.5.dp).background(colors.lineSoft))
+        if (style.showTopBarDivider) {
+            Box(Modifier.fillMaxWidth().height(style.borderWidth).background(colors.lineSoft))
+        }
 
         XyPrimaryButton(
             text = "新对话",
