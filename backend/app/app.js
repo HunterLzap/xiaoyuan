@@ -78,15 +78,26 @@ function refreshControls() {
   el("new-session").disabled = state.busy;
   el("send").hidden = state.busy;
   el("send").disabled = state.busy || !state.configured || !el("message").value.trim();
-  el("stop-turn").hidden = false;
+  el("stop-turn").hidden = !state.busy;
   el("stop-turn").disabled = Boolean(activeTurn?.stopping);
+  const pauseBtn = el("pause-desktop");
+  if (pauseBtn) {
+    pauseBtn.hidden = !(state.busy && desktopRuntimeOnline);
+    pauseBtn.textContent = desktopRuntimePaused ? "继续操控" : "暂停接管";
+  }
   el("message").disabled = false;
-  el("message").placeholder = state.busy ? "运行中，可点右侧停止或输入“停止”…" : "发消息…";
+  el("message").placeholder = state.busy ? "运行中，可点右侧停止或输入“停止”…" : "说点什么，或输入指令…";
   el("voice-toggle").disabled = state.busy;
-  el("use-knowledge").disabled = state.busy || !state.m5stackEnabled;
-  el("use-knowledge").setAttribute("aria-pressed", String(state.useKnowledge));
+  const uk = el("use-knowledge");
+  if (uk) {
+    uk.disabled = state.busy || !state.m5stackEnabled;
+    uk.setAttribute("aria-pressed", String(state.useKnowledge));
+  }
+  const moreWrap = el("session-more-wrap");
+  if (moreWrap) moreWrap.hidden = state.view !== "chat" || !state.active;
   for (const id of ["rename-session", "delete-session", "export-session"]) {
-    el(id).hidden = state.view !== "chat"; el(id).disabled = state.busy || !state.active;
+    const btn = el(id);
+    if (btn) btn.disabled = state.busy || !state.active;
   }
   document.querySelectorAll(".session-item").forEach(button => { button.disabled = state.busy; });
   document.querySelectorAll(".session-row-check input").forEach(input => { input.disabled = state.busy; });
@@ -345,8 +356,14 @@ function messageNode(message) {
   const article = node("article", `message ${message.role}`);
   if (message.role === "user") { article.append(node("div", "user-text", message.content)); return article; }
   const row = node("div", "msg-assistant-row");
-  const avatar = node("div", "xy-avatar");
-  avatar.innerHTML = '<span class="xy-avatar-eyes"><span></span><span></span></span><span class="xy-avatar-online"></span>';
+  const avatar = node("div", "xy-avatar msg");
+  const avatarImg = document.createElement("img");
+  avatarImg.src = appPath("/assets/avatar-small.svg");
+  avatarImg.alt = "小圆";
+  avatarImg.width = 32;
+  avatarImg.height = 32;
+  avatarImg.decoding = "async";
+  avatar.append(avatarImg);
   const card = node("div", "card-assistant");
   const head = node("div", "card-assistant-head");
   const capRow = node("div", "capsule-row");
@@ -427,7 +444,7 @@ function renderApprovalCard(article, message) {
   if (status === "pending" && pa.approval_id) {
     const actions = node("div", "approval-actions");
     const approveBtn = node("button", "btn-sticker green sm", "允许本次"); approveBtn.type = "button";
-    const leaseBtn = DESKTOP_LEASE_TOOLS.has(pa.tool_name) ? node("button", "btn-sticker yellow sm", "3 分钟免问") : null;
+    const leaseBtn = DESKTOP_LEASE_TOOLS.has(pa.tool_name) ? node("button", "btn-sticker yellow sm", "允许并保持开启（10 分钟）") : null;
     if (leaseBtn) leaseBtn.type = "button";
     const denyBtn = node("button", "btn-sticker red sm", "拒绝"); denyBtn.type = "button";
     const setBusy = flag => {
@@ -1876,7 +1893,24 @@ el("test").addEventListener("click", async () => {
     el("test-result").textContent = data.reply; el("test-usage").textContent = usageText(data); notice("模型调用成功；本次测试不会保存设置。", "success");
   } catch (error) { el("test-result").textContent = error.message; notice(error.message, "error"); } finally { busy(false); }
 });
-el("rename-session").addEventListener("click", () => { el("rename-title").value = state.detail.title; el("rename-form").hidden = false; el("view-title").hidden = true; el("rename-title").focus(); el("rename-title").select(); });
+function closeToolbarMenus() {
+  const sMenu = el("session-more-menu");
+  if (sMenu) sMenu.hidden = true;
+  el("session-more-btn")?.setAttribute("aria-expanded", "false");
+  const dMenu = el("desktop-mode-menu");
+  if (dMenu) dMenu.hidden = true;
+  el("desktop-mode-trigger")?.setAttribute("aria-expanded", "false");
+}
+el("session-more-btn")?.addEventListener("click", event => {
+  event.stopPropagation();
+  const menu = el("session-more-menu");
+  if (!menu) return;
+  const willOpen = menu.hidden;
+  closeToolbarMenus();
+  menu.hidden = !willOpen;
+  el("session-more-btn")?.setAttribute("aria-expanded", String(willOpen));
+});
+el("rename-session")?.addEventListener("click", () => { closeToolbarMenus(); el("rename-title").value = state.detail.title; el("rename-form").hidden = false; el("view-title").hidden = true; el("rename-title").focus(); el("rename-title").select(); });
 el("cancel-rename").addEventListener("click", () => { el("rename-form").hidden = true; el("view-title").hidden = false; });
 el("rename-form").addEventListener("submit", async event => {
   event.preventDefault(); if (state.busy) return; busy(true);
@@ -1886,14 +1920,15 @@ el("rename-form").addEventListener("submit", async event => {
     if (result.history_persisted === false) notice("名称已更新，但尚未写入本机历史记录。", "error");
   } catch (error) { notice(error.message, "error"); } finally { busy(false); }
 });
-el("delete-session").addEventListener("click", () => { el("delete-dialog").returnValue = "cancel"; el("delete-dialog").showModal(); });
+el("delete-session")?.addEventListener("click", () => { closeToolbarMenus(); el("delete-dialog").returnValue = "cancel"; el("delete-dialog").showModal(); });
 el("delete-dialog").addEventListener("close", async () => {
   if (el("delete-dialog").returnValue !== "delete" || !state.active || state.busy) return;
   busy(true);
   try { await request(`/sessions/${state.active}`, "DELETE"); busy(false); newConversation(); await loadSessions(); notice("对话已删除。", "success"); }
   catch (error) { notice(error.message, "error"); } finally { busy(false); }
 });
-el("export-session").addEventListener("click", () => {
+el("export-session")?.addEventListener("click", () => {
+  closeToolbarMenus();
   if (!state.detail) return;
   const text = `# ${state.detail.title}\n\n` + state.detail.messages.map(message => `## ${message.role === "user" ? "你" : "助理"}\n\n${message.content}\n`).join("\n");
   const url = URL.createObjectURL(new Blob([text], {type:"text/markdown;charset=utf-8"}));
@@ -1911,12 +1946,28 @@ function sourceList(sources) {
   if (!list.childElementCount) list.append(node("span", "metadata", "官方服务未提供可跳转的来源链接。"));
   return list;
 }
-el("use-knowledge").addEventListener("click", () => { state.useKnowledge = !state.useKnowledge; refreshControls(); if (state.useKnowledge) notice("本条问题会先发送至 M5Stack 官方资料服务检索，再交给模型回答。"); else notice(); });
-function setTheme(theme) { document.documentElement.dataset.theme = theme; remember("atoms3r.theme",theme); el("theme-toggle").setAttribute("aria-label", theme === "dark" ? "切换浅色模式" : "切换深色模式"); const lbl = el("theme-label"); if (lbl) lbl.textContent = theme === "dark" ? "浅色" : "深色"; }
-setTheme(recalled("atoms3r.theme") || (matchMedia("(prefers-color-scheme:dark)").matches ? "dark" : "light"));
-el("theme-toggle").addEventListener("click", () => setTheme(document.documentElement.dataset.theme === "dark" ? "light" : "dark"));
+el("use-knowledge")?.addEventListener("click", () => { state.useKnowledge = !state.useKnowledge; refreshControls(); if (state.useKnowledge) notice("本条问题会先发送至 M5Stack 官方资料服务检索，再交给模型回答。"); else notice(); });
+const VALID_APPEARANCES = new Set(["classic", "island", "swiss"]);
+function setAppearance(name) {
+  const mode = VALID_APPEARANCES.has(name) ? name : "classic";
+  document.documentElement.dataset.theme = "light";
+  document.documentElement.dataset.uiMode = "light";
+  document.documentElement.dataset.appearance = mode;
+  remember("atoms3r.appearance", mode);
+  document.querySelectorAll("[data-appearance-choice]").forEach(btn => {
+    btn.setAttribute("aria-pressed", String(btn.dataset.appearanceChoice === mode));
+  });
+}
+setAppearance(recalled("atoms3r.appearance") || "classic");
+document.querySelectorAll("[data-appearance-choice]").forEach(btn => {
+  btn.addEventListener("click", () => setAppearance(btn.dataset.appearanceChoice));
+});
+document.addEventListener("click", event => {
+  if (!event.target.closest("#session-more-wrap, #desktop-mode-control")) closeToolbarMenus();
+});
 document.addEventListener("keydown", event => {
   if (event.key === "Escape") {
+    closeToolbarMenus();
     if (document.querySelector("dialog[open]")) return;
     if (!el("api-workbench").hidden) { event.preventDefault(); closeApiWorkbench(); return; }
     if (!el("settings-page").hidden) { event.preventDefault(); closeSettings(); return; }
@@ -4231,18 +4282,93 @@ document.querySelectorAll("[data-device-tab-link]").forEach(button => button.add
   navigate("devices", true, tab);
   el("devices-tab-" + tab).focus();
 }));
-function renderRuntimeStatus(health) {
-  for (const [id, label, online] of [
-    ["runtime-hardware", "硬件", health?.device_connected === true],
-    ["runtime-desktop", "电脑", health?.desktop_online_nodes > 0],
-  ]) {
-    const button = el(id);
-    button.dataset.online = String(online);
-    const status = !health ? "状态未知" : online ? "在线" : "离线";
-    button.title = label + "：" + status;
-    button.setAttribute("aria-label", button.title);
-    const txt = button.querySelector(".runtime-status-text"); if (txt) txt.textContent = health ? (online ? "在线" : "离线") : "—";
+const DESKTOP_MODE_LABELS = { off: "关闭", confirm: "需确认", auto: "自由操控" };
+const DESKTOP_MODE_ICONS = { off: "#i-lock", confirm: "#i-shield", auto: "#i-shield-alert" };
+let desktopRuntimeOnline = false;
+let desktopRuntimeMode = "off";
+let desktopRuntimePaused = false;
+
+function renderDesktopModeControl(health) {
+  const wrap = el("desktop-mode-control");
+  if (!wrap) return;
+  desktopRuntimeOnline = Boolean(health && Number(health.desktop_online_nodes || 0) > 0);
+  desktopRuntimeMode = desktopRuntimeOnline ? (health.desktop_control_mode || "confirm") : "off";
+  desktopRuntimePaused = Boolean(health && health.desktop_paused);
+  const pauseBtn = el("pause-desktop");
+  if (pauseBtn) {
+    pauseBtn.hidden = !(state.busy && desktopRuntimeOnline);
+    pauseBtn.textContent = desktopRuntimePaused ? "继续操控" : "暂停接管";
   }
+  wrap.dataset.online = String(desktopRuntimeOnline);
+  wrap.dataset.mode = desktopRuntimeMode;
+  const label = el("desktop-mode-label");
+  if (label) {
+    label.textContent = !health
+      ? "未连接"
+      : desktopRuntimeOnline
+        ? (DESKTOP_MODE_LABELS[desktopRuntimeMode] || "需确认")
+        : "未连接";
+  }
+  const iconUse = el("desktop-mode-icon");
+  if (iconUse) {
+    iconUse.setAttribute("href", desktopRuntimeOnline ? (DESKTOP_MODE_ICONS[desktopRuntimeMode] || "#i-shield") : "#i-lock");
+  }
+  const menu = el("desktop-mode-menu");
+  if (menu) {
+    menu.querySelectorAll("[data-desktop-mode]").forEach(btn => {
+      const m = btn.dataset.desktopMode;
+      btn.setAttribute("aria-checked", String(desktopRuntimeOnline && desktopRuntimeMode === m));
+      btn.disabled = !desktopRuntimeOnline;
+    });
+  }
+}
+
+async function applyDesktopControlMode(mode) {
+  closeToolbarMenus();
+  if (!desktopRuntimeOnline) {
+    navigate("devices", true, "desktop");
+    return;
+  }
+  try {
+    const res = await request("/api/desktop/mode", "POST", { mode });
+    renderDesktopModeControl({ desktop_online_nodes: 1, desktop_control_mode: res.control_mode });
+    notice(`电脑操控已切换为「${DESKTOP_MODE_LABELS[res.control_mode] || res.control_mode}」。`, "success");
+  } catch (error) {
+    notice(error.message, "error");
+    loadRuntimeStatus();
+  }
+}
+
+el("desktop-mode-trigger")?.addEventListener("click", event => {
+  event.stopPropagation();
+  const menu = el("desktop-mode-menu");
+  if (!menu) return;
+  const willOpen = menu.hidden;
+  closeToolbarMenus();
+  menu.hidden = !willOpen;
+  el("desktop-mode-trigger")?.setAttribute("aria-expanded", String(willOpen));
+});
+el("desktop-mode-menu")?.querySelectorAll("[data-desktop-mode]").forEach(btn => {
+  btn.addEventListener("click", () => applyDesktopControlMode(btn.dataset.desktopMode));
+});
+el("desktop-mode-manage")?.addEventListener("click", () => {
+  closeToolbarMenus();
+  navigate("devices", true, "desktop");
+});
+el("pause-desktop")?.addEventListener("click", async () => {
+  try {
+    const next = !desktopRuntimePaused;
+    const res = await request("/api/desktop/pause", "POST", { paused: next });
+    desktopRuntimePaused = Boolean(res.paused);
+    refreshControls();
+    notice(desktopRuntimePaused ? "已暂停电脑操控，可人工接管；完成后点击「继续操控」。" : "已恢复电脑操控。", "success");
+  } catch (error) {
+    notice(error.message, "error");
+  }
+});
+
+function renderRuntimeStatus(health) {
+  renderDesktopModeControl(health);
 }
 let runtimeStatusLoading = false;
 async function loadRuntimeStatus() {
@@ -4323,4 +4449,235 @@ window.addEventListener("popstate", () => navigate(routeView(),false));
     inp.addEventListener("change", function () { syncPct(inp); });
     syncPct(inp);
   });
+})();
+
+/* ---- 2.5D 鼠标追眼视差 + 自然随机眨眼（空态主形象 & 语音动态形象共享） ---- */
+(function () {
+  const reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const targets = Array.from(document.querySelectorAll('[data-eye-track="true"]'));
+  if (!targets.length || reduced) return;
+
+  const states = targets.map(el => ({ el, gx: 0, gy: 0, tx: 0, ty: 0 }));
+  let pointerX = null;
+  let pointerY = null;
+  let rafId = 0;
+
+  function scheduleTick() {
+    if (!rafId) rafId = window.requestAnimationFrame(tick);
+  }
+
+  function tick() {
+    rafId = 0;
+    let moving = false;
+    for (const st of states) {
+      const rect = st.el.getBoundingClientRect();
+      if (rect.width === 0 || rect.height === 0) continue;
+      if (pointerX !== null && pointerY !== null) {
+        const cx = rect.left + rect.width / 2;
+        const cy = rect.top + rect.height / 2;
+        const dx = pointerX - cx;
+        const dy = pointerY - cy;
+        const radius = Math.max(220, Math.min(window.innerWidth, window.innerHeight) * 0.42);
+        st.tx = Math.max(-1, Math.min(1, dx / radius));
+        st.ty = Math.max(-1, Math.min(1, dy / radius));
+      } else {
+        st.tx = 0;
+        st.ty = 0;
+      }
+      st.gx += (st.tx - st.gx) * 0.16;
+      st.gy += (st.ty - st.gy) * 0.16;
+      if (Math.abs(st.tx - st.gx) > 0.004 || Math.abs(st.ty - st.gy) > 0.004) {
+        moving = true;
+      } else {
+        st.gx = st.tx;
+        st.gy = st.ty;
+      }
+      st.el.style.setProperty("--gx", st.gx.toFixed(4));
+      st.el.style.setProperty("--gy", st.gy.toFixed(4));
+    }
+    if (moving) scheduleTick();
+  }
+
+  window.addEventListener("pointermove", (e) => {
+    pointerX = e.clientX;
+    pointerY = e.clientY;
+    scheduleTick();
+  }, { passive: true });
+
+  const resetGaze = () => {
+    pointerX = null;
+    pointerY = null;
+    scheduleTick();
+  };
+  document.addEventListener("pointerleave", resetGaze);
+  window.addEventListener("blur", resetGaze);
+
+  // Natural randomized blink every 2.8s - 5.4s
+  function scheduleBlink() {
+    const delay = 2800 + Math.random() * 2600;
+    window.setTimeout(() => {
+      if (!document.hidden) {
+        for (const st of states) st.el.classList.add("is-blinking");
+        window.setTimeout(() => {
+          for (const st of states) st.el.classList.remove("is-blinking");
+        }, 145);
+      }
+      scheduleBlink();
+    }, delay);
+  }
+  scheduleBlink();
+
+  // Playful hop on click for interactive Xiaoyuan avatars
+  for (const el of document.querySelectorAll(".xy-live-avatar, .voice-orb-face")) {
+    el.addEventListener("click", () => {
+      el.classList.remove("is-hopping");
+      void el.offsetWidth;
+      el.classList.add("is-hopping");
+    });
+    el.addEventListener("animationend", (e) => {
+      if (e.animationName === "xy-hop") el.classList.remove("is-hopping");
+    });
+  }
+})();
+
+/* ---- @bot-avatar/core WebGL 2.5D 形象接入（自动检测 backend/app/assets/xiaoyuan-pack.json） ---- */
+(function () {
+  const packMeta = document.querySelector('meta[name="avatar-pack-url"]');
+  const packUrl = (packMeta && packMeta.getAttribute("content") || "").trim();
+  const BA = window.BotAvatar;
+  if (!BA || !window.customElements || !window.customElements.get("bot-avatar")) return;
+
+  // Register Xiaoyuan conversational expressions & motion clips
+  if (BA.expressions) {
+    BA.expressions.thinking = { lid: 0.72, bend: 0, cut: 0 };
+    BA.expressions.confused = { lid: 0.68, bend: 0, cut: 0.42 };
+  }
+  if (BA.clips) {
+    BA.clips.greet = {
+      tracks: {
+        bend: [[0, "from"], [0.08, 1, "out"], [0.52, 1, "linear"], [0.68, "base", "in"]],
+        lid: [[0, "from"], [0.08, 0.2, "out"], [0.52, 0.2, "linear"], [0.68, "base", "in"]],
+        y: [[0, 0], [0.16, 0.055, "outBack"], [0.38, 0, "inOut"], [0.68, 0]],
+        roll: [[0, 0], [0.18, 7, "out"], [0.46, -5, "inOut"], [0.68, 0, "inOut"]],
+      },
+    };
+    BA.clips.listen = {
+      tracks: {
+        pitch: [[0, 0], [0.22, -6, "out"], [0.72, -4, "inOut"], [1.0, 0, "inOut"]],
+        roll: [[0, 0], [0.28, 5.5, "inOut"], [0.75, 4, "inOut"], [1.0, 0, "inOut"]],
+      },
+    };
+    BA.clips.think = {
+      tracks: {
+        yaw: [[0, 0], [0.35, 13, "inOut"], [1.05, 11, "inOut"], [1.4, 0, "inOut"]],
+        pitch: [[0, 0], [0.35, -11, "inOut"], [1.05, -9, "inOut"], [1.4, 0, "inOut"]],
+        roll: [[0, 0], [0.4, -6, "inOut"], [1.0, 4, "inOut"], [1.4, 0, "inOut"]],
+      },
+    };
+    BA.clips.speak = {
+      tracks: {
+        pitch: [[0, 0], [0.16, 5, "out"], [0.36, -3, "inOut"], [0.56, 4, "inOut"], [0.76, 0, "inOut"]],
+        y: [[0, 0], [0.16, 0.028, "out"], [0.36, -0.008, "inOut"], [0.56, 0.022, "inOut"], [0.76, 0, "inOut"]],
+        sy: [[0, 0], [0.16, -0.03, "out"], [0.36, 0.015, "inOut"], [0.76, 0, "inOut"]],
+      },
+    };
+    BA.clips.confused = {
+      tracks: {
+        roll: [[0, 0], [0.18, -10, "outBack"], [0.55, 8, "inOut"], [0.85, 0, "inOut"]],
+        yaw: [[0, 0], [0.22, -8, "inOut"], [0.55, 8, "inOut"], [0.85, 0, "inOut"]],
+      },
+    };
+  }
+
+  if (!packUrl) return;
+
+  const fallbackUrl = appPath("/assets/workbench-avatar.svg");
+  const playCycle = ["greet", "nod", "happy", "shake"];
+  let cycleIdx = 0;
+
+  function createBotAvatar() {
+    const el = document.createElement("bot-avatar");
+    el.className = "xy-bot-avatar";
+    el.setAttribute("pack", packUrl);
+    el.setAttribute("track", "page");
+    el.setAttribute("fallback", fallbackUrl);
+    el.addEventListener("click", () => {
+      const act = playCycle[cycleIdx % playCycle.length];
+      cycleIdx += 1;
+      if (typeof el.play === "function") el.play(act).catch(() => {});
+    });
+    return el;
+  }
+
+  // 1. Mount WebGL <bot-avatar> on Welcome empty state
+  const welcomeHost = document.getElementById("welcome-avatar-host");
+  if (welcomeHost) {
+    welcomeHost.classList.add("has-bot-avatar");
+    welcomeHost.append(createBotAvatar());
+  }
+})();
+
+/* ---- 语音模式：与 AtomS3R 硬件完全一致的 128×128 精灵表实时播放器（12.5 FPS） ---- */
+(function () {
+  const voiceOrb = document.getElementById("voice-orb");
+  const canvas = document.getElementById("voice-hw-canvas");
+  if (!voiceOrb || !canvas) return;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+
+  const SPEC = {
+    boot: { file: "boot.png", frames: 12 },
+    wifi_connecting: { file: "wifi_connecting.png", frames: 12 },
+    connecting: { file: "wifi_connecting.png", frames: 12 },
+    idle: { file: "idle.png", frames: 16 },
+    wake: { file: "wake.png", frames: 12 },
+    listening: { file: "listening.png", frames: 12 },
+    thinking: { file: "thinking.png", frames: 12 },
+    speaking: { file: "speaking.png", frames: 12 },
+    happy: { file: "happy.png", frames: 12 },
+    confused: { file: "confused.png", frames: 12 },
+    muted: { file: "muted.png", frames: 12 },
+    offline: { file: "offline.png", frames: 12 },
+    error: { file: "error.png", frames: 12 },
+    charging: { file: "charging.png", frames: 12 },
+    low_battery: { file: "low_battery.png", frames: 12 },
+    sleep: { file: "sleep.png", frames: 16 },
+  };
+  const cache = {};
+  let activeKey = "idle";
+  let frameIdx = 0;
+
+  function loadSprite(key) {
+    const info = SPEC[key] || SPEC.idle;
+    if (!cache[info.file]) {
+      const img = new Image();
+      img.src = appPath("/assets/hw_sprites/" + info.file);
+      cache[info.file] = img;
+    }
+    return { img: cache[info.file], frames: info.frames };
+  }
+
+  Object.keys(SPEC).forEach(k => loadSprite(k));
+
+  function syncState() {
+    const next = voiceOrb.dataset.state || "idle";
+    if (next !== activeKey) {
+      activeKey = next;
+      frameIdx = 0;
+    }
+  }
+  new MutationObserver(syncState).observe(voiceOrb, { attributes: true, attributeFilter: ["data-state"] });
+  syncState();
+
+  window.setInterval(() => {
+    const panel = document.getElementById("voice-panel");
+    if (panel && panel.hidden) return;
+    const { img, frames } = loadSprite(activeKey);
+    if (!img || !img.complete || img.naturalWidth === 0) return;
+    const col = frameIdx % 4;
+    const row = Math.floor(frameIdx / 4);
+    ctx.clearRect(0, 0, 128, 128);
+    ctx.drawImage(img, col * 128, row * 128, 128, 128, 0, 0, 128, 128);
+    frameIdx = (frameIdx + 1) % frames;
+  }, 80);
 })();

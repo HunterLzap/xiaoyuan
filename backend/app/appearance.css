@@ -1,0 +1,553 @@
+/* ==========================================================================
+   Xiaoyuan Unified Light Appearance System (classic | island | swiss)
+   Loaded AFTER app.css — single source of truth for cross-page visual themes.
+   ========================================================================== */
+
+/* Appearance Picker Card inside Settings -> Assistant */
+.appearance-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+.appearance-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 12px;
+  border: 1.5px solid var(--line-soft);
+  background: var(--surface-alt);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color .15s ease, box-shadow .15s ease, transform .12s ease;
+}
+.appearance-card:hover {
+  border-color: var(--ink-border);
+}
+.appearance-card[aria-pressed="true"] {
+  border-color: var(--ink-border);
+  background: var(--surface);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--ink-border) 18%, transparent);
+}
+.appearance-swatch {
+  height: 54px;
+  border-radius: 8px;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  border: 1px solid rgba(0, 0, 0, .08);
+  overflow: hidden;
+}
+.appearance-swatch-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.appearance-swatch-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+}
+.appearance-swatch-line {
+  height: 6px;
+  flex: 1;
+  border-radius: 4px;
+  opacity: .22;
+  background: currentColor;
+}
+.appearance-swatch-cta {
+  height: 14px;
+  width: 46%;
+  align-self: flex-end;
+}
+.appearance-swatch.sw-classic { background: #F6F4EE; color: #1C1B18; }
+.appearance-swatch.sw-classic .appearance-swatch-dot { background: #FBEA5A; border: 1.5px solid #1C1B18; }
+.appearance-swatch.sw-classic .appearance-swatch-cta { background: #FBEA5A; border: 1.5px solid #1C1B18; border-radius: 6px; box-shadow: 1.5px 1.5px 0 #1C1B18; }
+
+.appearance-swatch.sw-island { background: #F4F4F6; color: #1D1D1F; }
+.appearance-swatch.sw-island .appearance-swatch-dot { background: #1D1D1F; }
+.appearance-swatch.sw-island .appearance-swatch-cta { background: #1D1D1F; border-radius: 999px; box-shadow: 0 4px 10px rgba(0, 0, 0, .14); }
+
+.appearance-swatch.sw-swiss { background: #F7F7F5; color: #111111; border-color: #111111; border-radius: 2px; }
+.appearance-swatch.sw-swiss .appearance-swatch-dot { background: #FF4D00; border-radius: 0; }
+.appearance-swatch.sw-swiss .appearance-swatch-cta { background: #FF4D00; border-radius: 2px; }
+
+.appearance-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+.appearance-name {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.appearance-check {
+  width: 15px;
+  height: 15px;
+  opacity: 0;
+  color: var(--ink);
+}
+.appearance-card[aria-pressed="true"] .appearance-check {
+  opacity: 1;
+}
+.appearance-desc {
+  font-size: 12px;
+  color: var(--muted);
+  line-height: 1.4;
+}
+
+/* Single Settings Button in Sidebar Footer */
+.sidebar-footer {
+  display: flex !important;
+  align-items: center;
+  padding: 10px 12px;
+}
+.sidebar-footer .footer-nav-btn {
+  width: 100%;
+  flex: 1;
+}
+
+/* ==========================================================================
+   APPEARANCE 2: FLOATING ISLAND (悬浮岛 · 纯浅色)
+   ========================================================================== */
+:root[data-appearance="island"] {
+  --paper: #F4F4F6;
+  --sidebar: transparent;
+  --surface: #FFFFFF;
+  --surface-alt: #F0F0F4;
+  --surface-elevated: #FFFFFF;
+  --btn-bg: #EFEFF3;
+  --btn-hover: #E5E5EC;
+  --ink: #1D1D1F;
+  --muted: #6E6E73;
+  --subtle: #98989D;
+  --line-soft: rgba(0, 0, 0, .07);
+  --ink-border: rgba(0, 0, 0, .16);
+  --input-border: rgba(0, 0, 0, .11);
+  --border: var(--line-soft);
+  --hover: rgba(0, 0, 0, .045);
+  --selected: #FFFFFF;
+  --primary: #1D1D1F;
+  --primary-text: #FFFFFF;
+  --accent: #1D1D1F;
+  --accent-soft: rgba(29, 29, 31, .08);
+  --shadow-2: 0 4px 14px -4px rgba(0, 0, 0, .08);
+  --shadow-3: 0 8px 22px -6px rgba(0, 0, 0, .10);
+  --shadow-4: 0 12px 30px -8px rgba(0, 0, 0, .12);
+  --shadow-sticker: 0 6px 18px -6px rgba(0, 0, 0, .12);
+  --shadow-focus: 0 8px 24px -6px rgba(0, 0, 0, .14);
+  --shadow-card: 0 10px 28px -10px rgba(0, 0, 0, .10), 0 1px 3px rgba(0, 0, 0, .04);
+  --shadow-popover: 0 20px 44px -10px rgba(0, 0, 0, .18), 0 0 0 1px rgba(0, 0, 0, .06);
+  --ui-bg: var(--paper);
+  --ui-surface: var(--surface);
+  --ui-surface-subtle: var(--surface-alt);
+  --ui-surface-hover: var(--hover);
+  --ui-fg: var(--ink);
+  --ui-fg-muted: var(--muted);
+  --ui-border: var(--line-soft);
+  --ui-border-strong: var(--input-border);
+  --ui-primary: var(--primary);
+  --ui-primary-fg: var(--primary-text);
+}
+
+:root[data-appearance="island"] .sidebar {
+  background: transparent !important;
+  border-right: 0 !important;
+  padding: 14px 12px !important;
+}
+:root[data-appearance="island"] .brand-band {
+  background: transparent !important;
+  border-bottom: 0 !important;
+  padding: 4px 8px 12px !important;
+}
+:root[data-appearance="island"] .sidebar-footer {
+  background: transparent !important;
+  border-top: 0 !important;
+  padding: 10px 4px 2px !important;
+}
+:root[data-appearance="island"] .toolbar {
+  background: transparent !important;
+  border-bottom: 0 !important;
+  padding: 10px 22px 0 !important;
+}
+:root[data-appearance="island"] .toolbar-left {
+  background: var(--surface);
+  padding: 4px 12px 4px 8px;
+  border-radius: 999px;
+  box-shadow: var(--shadow-card);
+  border: 1px solid var(--line-soft);
+}
+:root[data-appearance="island"] .welcome-card {
+  background: transparent !important;
+  border: 0 !important;
+  box-shadow: none !important;
+}
+:root[data-appearance="island"] .welcome-title {
+  font-family: var(--ui-font-sans, inherit) !important;
+  font-weight: 600 !important;
+  letter-spacing: -.015em;
+}
+
+/* Unified Island Cards */
+:root[data-appearance="island"] .card-soft,
+:root[data-appearance="island"] .card-assistant,
+:root[data-appearance="island"] .approval-card,
+:root[data-appearance="island"] .hw-card,
+:root[data-appearance="island"] .hw-mini-box,
+:root[data-appearance="island"] .ui-card,
+:root[data-appearance="island"] .api-panel,
+:root[data-appearance="island"] .api-workbench-modal,
+:root[data-appearance="island"] .insight-panel,
+:root[data-appearance="island"] .kb-upload-panel,
+:root[data-appearance="island"] .test-panel,
+:root[data-appearance="island"] .desktop-setup-box,
+:root[data-appearance="island"] .composer-perm-popover,
+:root[data-appearance="island"] .toolbar-dd-menu,
+:root[data-appearance="island"] dialog {
+  border-radius: 22px !important;
+  border: 1px solid var(--line-soft) !important;
+  background: var(--surface) !important;
+  box-shadow: var(--shadow-card) !important;
+}
+:root[data-appearance="island"] .card-soft-head,
+:root[data-appearance="island"] .card-assistant-head,
+:root[data-appearance="island"] .approval-card-head {
+  background: transparent !important;
+  border-bottom: 1px solid var(--line-soft) !important;
+}
+:root[data-appearance="island"] .doc-row,
+:root[data-appearance="island"] .appearance-card {
+  border-radius: 16px !important;
+  border: 1px solid var(--line-soft) !important;
+  background: var(--surface-alt) !important;
+}
+:root[data-appearance="island"] .appearance-card[aria-pressed="true"] {
+  background: var(--surface) !important;
+  box-shadow: var(--shadow-card), 0 0 0 2px #1D1D1F !important;
+}
+
+/* Unified Island Buttons & Pills */
+:root[data-appearance="island"] #new-session,
+:root[data-appearance="island"] .sidebar-footer .footer-nav-btn,
+:root[data-appearance="island"] .btn-soft,
+:root[data-appearance="island"] .secondary-button,
+:root[data-appearance="island"] .header-btn,
+:root[data-appearance="island"] .composer-perm-pill {
+  border-radius: 999px !important;
+  border: 1px solid var(--line-soft) !important;
+  background: var(--surface) !important;
+  color: var(--ink) !important;
+  box-shadow: var(--shadow-2) !important;
+}
+:root[data-appearance="island"] #new-session:hover,
+:root[data-appearance="island"] .sidebar-footer .footer-nav-btn:hover,
+:root[data-appearance="island"] .btn-soft:hover,
+:root[data-appearance="island"] .secondary-button:hover {
+  background: var(--surface-alt) !important;
+  border-color: var(--ink-border) !important;
+}
+:root[data-appearance="island"] .btn-sticker.yellow,
+:root[data-appearance="island"] .primary-button,
+:root[data-appearance="island"] .sidebar-footer .footer-nav-btn.active {
+  border-radius: 999px !important;
+  border: 0 !important;
+  background: #1D1D1F !important;
+  color: #FFFFFF !important;
+  box-shadow: var(--shadow-3) !important;
+}
+:root[data-appearance="island"] .btn-sticker.yellow svg,
+:root[data-appearance="island"] .sidebar-footer .footer-nav-btn.active svg {
+  color: #FFFFFF !important;
+}
+:root[data-appearance="island"] #new-session svg {
+  color: currentColor !important;
+}
+:root[data-appearance="island"] input[type="range"] {
+  accent-color: #1D1D1F;
+}
+:root[data-appearance="island"] .btn-sticker.red,
+:root[data-appearance="island"] .danger-button {
+  border-radius: 999px !important;
+  border: 0 !important;
+  box-shadow: var(--shadow-2) !important;
+}
+:root[data-appearance="island"] .btn-sticker.green {
+  border-radius: 999px !important;
+  border: 0 !important;
+  box-shadow: var(--shadow-2) !important;
+}
+
+/* Unified Island Inputs, Composer & Tabs */
+:root[data-appearance="island"] .composer-box {
+  border-radius: 999px !important;
+  border: 1px solid var(--line-soft) !important;
+  background: var(--surface) !important;
+  box-shadow: var(--shadow-card) !important;
+  padding: 8px 10px 8px 12px !important;
+}
+:root[data-appearance="island"] .composer-box .mic-btn {
+  border-radius: 50% !important;
+  border: 0 !important;
+  background: var(--surface-alt) !important;
+}
+:root[data-appearance="island"] .input-box,
+:root[data-appearance="island"] .textarea-box,
+:root[data-appearance="island"] .select-box,
+:root[data-appearance="island"] .settings-row select,
+:root[data-appearance="island"] .device-url-row input,
+:root[data-appearance="island"] .assistant-content input,
+:root[data-appearance="island"] .assistant-content select,
+:root[data-appearance="island"] .assistant-content textarea {
+  border-radius: 14px !important;
+  border: 1px solid var(--input-border) !important;
+  background: var(--surface-alt) !important;
+}
+:root[data-appearance="island"] .session-item {
+  border-radius: 999px !important;
+  padding: 8px 14px !important;
+  border: 0 !important;
+}
+:root[data-appearance="island"] .session-item.active {
+  background: var(--surface) !important;
+  border: 0 !important;
+  box-shadow: var(--shadow-2) !important;
+}
+:root[data-appearance="island"] .settings-sidebar {
+  background: transparent !important;
+  border-bottom: 0 !important;
+}
+:root[data-appearance="island"] .settings-nav button,
+:root[data-appearance="island"] .insight-tab,
+:root[data-appearance="island"] .device-tabbar button {
+  border-radius: 999px !important;
+}
+:root[data-appearance="island"] .settings-nav button.active,
+:root[data-appearance="island"] .insight-tab.active,
+:root[data-appearance="island"] .device-tabbar button.active {
+  background: var(--surface) !important;
+  color: var(--ink) !important;
+  box-shadow: var(--shadow-2) !important;
+  border: 0 !important;
+}
+
+/* ==========================================================================
+   APPEARANCE 3: SWISS GRID (瑞士网格 · 纯浅色)
+   ========================================================================== */
+:root[data-appearance="swiss"] {
+  --paper: #F7F7F5;
+  --sidebar: #EFEFEB;
+  --surface: #FFFFFF;
+  --surface-alt: #EAEAE4;
+  --surface-elevated: #FFFFFF;
+  --btn-bg: #FFFFFF;
+  --btn-hover: #EAEAE4;
+  --ink: #111111;
+  --muted: #555550;
+  --subtle: #888882;
+  --line-soft: #111111;
+  --ink-border: #111111;
+  --input-border: #111111;
+  --border: #111111;
+  --hover: #E7E7E2;
+  --selected: #FFFFFF;
+  --primary: #FF4D00;
+  --primary-text: #FFFFFF;
+  --accent: #FF4D00;
+  --accent-soft: rgba(255, 77, 0, .12);
+  --yellow: #FF4D00;
+  --yellow-tint: #FFF1EB;
+  --yellow-band: #FFF1EB;
+  --shadow-2: none;
+  --shadow-3: none;
+  --shadow-4: none;
+  --shadow-sticker: none;
+  --shadow-focus: none;
+  --shadow-card: none;
+  --shadow-popover: 4px 4px 0 #111111;
+  --ui-bg: var(--paper);
+  --ui-surface: var(--surface);
+  --ui-surface-subtle: var(--surface-alt);
+  --ui-surface-hover: var(--hover);
+  --ui-fg: var(--ink);
+  --ui-fg-muted: var(--muted);
+  --ui-border: #111111;
+  --ui-border-strong: #111111;
+  --ui-primary: #FF4D00;
+  --ui-primary-fg: #FFFFFF;
+}
+
+:root[data-appearance="swiss"] .sidebar {
+  background: var(--sidebar) !important;
+  border-right: 1px solid #111111 !important;
+}
+:root[data-appearance="swiss"] .brand-band {
+  background: transparent !important;
+  border-bottom: 1px solid #111111 !important;
+}
+:root[data-appearance="swiss"] .sidebar-footer {
+  background: var(--sidebar) !important;
+  border-top: 1px solid #111111 !important;
+}
+:root[data-appearance="swiss"] .toolbar {
+  background: var(--surface) !important;
+  border-bottom: 1px solid #111111 !important;
+}
+:root[data-appearance="swiss"] .welcome-card {
+  background: transparent !important;
+  border: 0 !important;
+  box-shadow: none !important;
+}
+:root[data-appearance="swiss"] .welcome-title {
+  font-family: var(--ui-font-sans, inherit) !important;
+  font-weight: 700 !important;
+  letter-spacing: -.02em;
+}
+
+/* Unified Swiss Cards */
+:root[data-appearance="swiss"] .card-soft,
+:root[data-appearance="swiss"] .card-assistant,
+:root[data-appearance="swiss"] .approval-card,
+:root[data-appearance="swiss"] .hw-card,
+:root[data-appearance="swiss"] .hw-mini-box,
+:root[data-appearance="swiss"] .ui-card,
+:root[data-appearance="swiss"] .api-panel,
+:root[data-appearance="swiss"] .api-workbench-modal,
+:root[data-appearance="swiss"] .insight-panel,
+:root[data-appearance="swiss"] .kb-upload-panel,
+:root[data-appearance="swiss"] .test-panel,
+:root[data-appearance="swiss"] .desktop-setup-box,
+:root[data-appearance="swiss"] .doc-row,
+:root[data-appearance="swiss"] .appearance-card,
+:root[data-appearance="swiss"] dialog {
+  border-radius: 2px !important;
+  border: 1px solid #111111 !important;
+  background: var(--surface) !important;
+  box-shadow: none !important;
+}
+:root[data-appearance="swiss"] .composer-perm-popover,
+:root[data-appearance="swiss"] .toolbar-dd-menu {
+  border-radius: 2px !important;
+  border: 1.5px solid #111111 !important;
+  background: var(--surface) !important;
+  box-shadow: 4px 4px 0 #111111 !important;
+}
+:root[data-appearance="swiss"] .card-soft-head,
+:root[data-appearance="swiss"] .card-assistant-head,
+:root[data-appearance="swiss"] .approval-card-head {
+  background: var(--surface-alt) !important;
+  border-bottom: 1px solid #111111 !important;
+}
+:root[data-appearance="swiss"] .appearance-card[aria-pressed="true"] {
+  border-color: #FF4D00 !important;
+  box-shadow: inset 3px 0 0 #FF4D00 !important;
+}
+
+/* Unified Swiss Buttons */
+:root[data-appearance="swiss"] #new-session,
+:root[data-appearance="swiss"] .sidebar-footer .footer-nav-btn,
+:root[data-appearance="swiss"] .btn-soft,
+:root[data-appearance="swiss"] .secondary-button,
+:root[data-appearance="swiss"] .header-btn,
+:root[data-appearance="swiss"] .composer-perm-pill,
+:root[data-appearance="swiss"] .composer-box .mic-btn {
+  border-radius: 2px !important;
+  border: 1px solid #111111 !important;
+  background: var(--surface) !important;
+  color: #111111 !important;
+  box-shadow: none !important;
+  font-weight: 600;
+}
+:root[data-appearance="swiss"] #new-session:hover,
+:root[data-appearance="swiss"] .sidebar-footer .footer-nav-btn:hover,
+:root[data-appearance="swiss"] .btn-soft:hover,
+:root[data-appearance="swiss"] .secondary-button:hover {
+  background: #111111 !important;
+  color: #FFFFFF !important;
+}
+:root[data-appearance="swiss"] .btn-sticker.yellow,
+:root[data-appearance="swiss"] .primary-button,
+:root[data-appearance="swiss"] .sidebar-footer .footer-nav-btn.active {
+  border-radius: 2px !important;
+  border: 1px solid #FF4D00 !important;
+  background: #FF4D00 !important;
+  color: #FFFFFF !important;
+  box-shadow: none !important;
+}
+:root[data-appearance="swiss"] .btn-sticker.yellow svg,
+:root[data-appearance="swiss"] .sidebar-footer .footer-nav-btn.active svg {
+  color: #FFFFFF !important;
+}
+:root[data-appearance="swiss"] #new-session svg {
+  color: currentColor !important;
+}
+:root[data-appearance="swiss"] .xy-avatar {
+  background: transparent !important;
+  border: 0 !important;
+  box-shadow: none !important;
+}
+:root[data-appearance="swiss"] .voice-orb.hw-orb {
+  border: 0 !important;
+  border-radius: 0 !important;
+  box-shadow: none !important;
+  background: transparent !important;
+}
+:root[data-appearance="swiss"] input[type="range"] {
+  accent-color: #FF4D00;
+}
+:root[data-appearance="swiss"] .btn-sticker.red,
+:root[data-appearance="swiss"] .btn-sticker.green,
+:root[data-appearance="swiss"] .danger-button {
+  border-radius: 2px !important;
+  box-shadow: none !important;
+}
+
+/* Unified Swiss Inputs, Switches, Tabs & List Items */
+:root[data-appearance="swiss"] .composer-box,
+:root[data-appearance="swiss"] .input-box,
+:root[data-appearance="swiss"] .textarea-box,
+:root[data-appearance="swiss"] .select-box,
+:root[data-appearance="swiss"] .settings-row select,
+:root[data-appearance="swiss"] .device-url-row input,
+:root[data-appearance="swiss"] .assistant-content input,
+:root[data-appearance="swiss"] .assistant-content select,
+:root[data-appearance="swiss"] .assistant-content textarea {
+  border-radius: 2px !important;
+  border: 1px solid #111111 !important;
+  background: var(--surface) !important;
+  box-shadow: none !important;
+}
+:root[data-appearance="swiss"] .session-item {
+  border-radius: 0 !important;
+  border: 0 !important;
+  border-left: 3px solid transparent !important;
+}
+:root[data-appearance="swiss"] .session-item.active {
+  background: var(--surface) !important;
+  border-left-color: #FF4D00 !important;
+  box-shadow: none !important;
+  font-weight: 700;
+}
+:root[data-appearance="swiss"] .settings-nav button,
+:root[data-appearance="swiss"] .insight-tab,
+:root[data-appearance="swiss"] .device-tabbar button,
+:root[data-appearance="swiss"] .switch-track,
+:root[data-appearance="swiss"] .switch-track::after,
+:root[data-appearance="swiss"] .badge,
+:root[data-appearance="swiss"] .soft-badge,
+:root[data-appearance="swiss"] .sticker-badge,
+:root[data-appearance="swiss"] .capsule {
+  border-radius: 2px !important;
+}
+:root[data-appearance="swiss"] .settings-nav button.active,
+:root[data-appearance="swiss"] .insight-tab.active,
+:root[data-appearance="swiss"] .device-tabbar button.active {
+  background: #111111 !important;
+  color: #FFFFFF !important;
+  border-color: #111111 !important;
+}
+:root[data-appearance="swiss"] .settings-nav button.active svg {
+  color: #FFFFFF !important;
+}

@@ -15,6 +15,7 @@ import re
 import secrets
 import socket
 import tempfile
+from time import monotonic
 from urllib.parse import urlsplit
 from uuid import uuid4
 
@@ -27,7 +28,30 @@ from .llm import ProviderError
 logger = logging.getLogger(__name__)
 DESKTOP_WS_MAX_BYTES = 6 * 1024 * 1024
 DESKTOP_RPC_TIMEOUT = 25.0
+DESKTOP_CONTROL_MODES = frozenset({"off", "confirm", "auto"})
+DESKTOP_CONFIRM_IDLE_SECONDS = 600.0
+DEFAULT_SENSITIVE_APPS = (
+    "wechat", "微信", "dingtalk", "钉钉", "feishu", "lark", "飞书",
+    "alipay", "支付宝", "1password", "keychain", "钥匙串",
+    "mail", "邮件", "outlook", "bank", "银行", "付款", "支付",
+    "system settings", "系统设置",
+)
 _ERROR_LOGGED = "_error_logged"
+
+
+def match_sensitive_app(app_name: str = "", window_title: str = "", target: str = "") -> str:
+    combined = f"{app_name} {window_title} {target}".lower()
+    if not combined.strip():
+        return ""
+    for kw in DEFAULT_SENSITIVE_APPS:
+        if kw in combined:
+            return kw
+    return ""
+
+
+def normalize_control_mode(raw: str | None, default: str = "confirm") -> str:
+    mode = (raw or "").strip().lower()
+    return mode if mode in DESKTOP_CONTROL_MODES else default
 SENSITIVE_PATH_PARTS = frozenset({".ssh", ".gnupg", ".aws", ".kube", "keychains"})
 SENSITIVE_FILENAMES = frozenset({
     ".env", "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa", "desktop_nodes.json",
@@ -78,12 +102,67 @@ class DesktopNodeConnection:
     screen: dict = field(default_factory=dict)
     connected_at: str = field(default_factory=_utc_now)
     last_seen_at: str = field(default_factory=_utc_now)
+    control_mode: str = "confirm"
+    idle_timeout_seconds: float = DESKTOP_CONFIRM_IDLE_SECONDS
+    confirm_active_since: float = field(default_factory=monotonic)
+    last_rpc_at: float = 0.0
+    paused: bool = False
+    pause_event: asyncio.Event = field(default_factory=asyncio.Event)
     pending: dict[str, asyncio.Future] = field(default_factory=dict)
     last_screenshot: dict | None = None
     last_som_screenshot: dict | None = None
     last_ui_elements: list[dict] = field(default_factory=list)
 
+    def __post_init__(self) -> None:
+        if not self.paused:
+            self.pause_event.set()
+
+    def set_paused(self, paused: bool) -> bool:
+        self.paused = bool(paused)
+        if self.paused:
+            self.pause_event.clear()
+        else:
+            self.pause_event.set()
+        return self.paused
+
+    async def wait_if_paused(self) -> None:
+        if self.paused:
+            await self.pause_event.wait()
+            if self.control_mode == "off":
+                raise ProviderError(409, "desktop_control_off", "电脑操控已关闭。")
+
+    def active_window_info(self) -> dict:
+        shot = self.last_screenshot
+        if isinstance(shot, dict) and isinstance(shot.get("active_window"), dict):
+            return shot["active_window"]
+        return {}
+
+    def check_idle_timeout(self, now: float | None = None) -> bool:
+        if self.control_mode != "confirm" or self.idle_timeout_seconds <= 0:
+            return False
+        current = monotonic() if now is None else float(now)
+        ref = max(self.last_rpc_at, self.confirm_active_since)
+        if ref > 0 and (current - ref) >= self.idle_timeout_seconds:
+            self.control_mode = "off"
+            return True
+        return False
+
+    def set_control_mode(self, mode: str) -> str:
+        normalized = normalize_control_mode(mode, default="")
+        if not normalized:
+            raise ProviderError(422, "invalid_control_mode", "操控模式仅支持 off、confirm 或 auto。")
+        self.control_mode = normalized
+        if normalized == "confirm":
+            self.confirm_active_since = monotonic()
+        elif normalized == "off":
+            for future in list(self.pending.values()):
+                if not future.done():
+                    future.set_exception(ProviderError(409, "desktop_control_off", "电脑操控已关闭。"))
+            self.pending.clear()
+        return self.control_mode
+
     def public(self) -> dict:
+        self.check_idle_timeout()
         shot = self.last_screenshot
         return {
             "node_id": self.node_id,
@@ -94,6 +173,8 @@ class DesktopNodeConnection:
             "capabilities": list(self.capabilities),
             "screen": dict(self.screen),
             "online": True,
+            "control_mode": self.control_mode,
+            "paused": self.paused,
             "connected_at": self.connected_at,
             "last_seen_at": self.last_seen_at,
             "has_screenshot": shot is not None,
@@ -101,6 +182,10 @@ class DesktopNodeConnection:
         }
 
     async def rpc(self, action: str, params: dict | None = None, timeout: float = DESKTOP_RPC_TIMEOUT) -> dict:
+        await self.wait_if_paused()
+        self.check_idle_timeout()
+        if self.control_mode == "off":
+            raise ProviderError(409, "desktop_control_off", "电脑操控未开启，请先点击操控权限开关。")
         req_id = uuid4().hex
         loop = asyncio.get_running_loop()
         future: asyncio.Future = loop.create_future()
@@ -132,6 +217,7 @@ class DesktopNodeConnection:
         finally:
             self.pending.pop(req_id, None)
         self.last_seen_at = _utc_now()
+        self.last_rpc_at = monotonic()
         return result if isinstance(result, dict) else {"value": result}
 
     def handle_message(self, message: dict) -> str | None:
@@ -140,6 +226,13 @@ class DesktopNodeConnection:
         if kind == "ping":
             return "pong"
         if kind == "pong":
+            return None
+        if kind == "mode_state":
+            reported = normalize_control_mode(message.get("control_mode"), default="")
+            if reported:
+                self.set_control_mode(reported)
+            if "paused" in message:
+                self.set_paused(bool(message.get("paused")))
             return None
         if kind == "hello":
             if isinstance(message.get("screen"), dict):
@@ -165,6 +258,7 @@ class DesktopNodeConnection:
         return None
 
     def close(self) -> None:
+        self.set_paused(False)
         for future in self.pending.values():
             if not future.done():
                 future.set_exception(ProviderError(409, "desktop_disconnected", "电脑节点已断开，操作未确认完成。"))
@@ -451,6 +545,7 @@ class DesktopHub:
                 "capabilities": list(meta.get("capabilities") or []),
                 "screen": dict(meta.get("screen") or {}),
                 "online": False,
+                "control_mode": "off",
                 "connected_at": meta.get("connected_at"),
                 "last_seen_at": meta.get("last_seen_at"),
                 "has_screenshot": False,
@@ -506,9 +601,71 @@ class DesktopHub:
             raise ProviderError(409, "desktop_node_ambiguous", f"当前同时在线多台电脑（{names}），请指明要操作哪一台或在终端节点中设为默认。")
         raise ProviderError(409, "desktop_offline", "目前没有在线的个人电脑节点；请先在 Windows 或 Mac 上启动 desktop_node 连接。")
 
+    def get_control_mode(self, node_id: str | None = None) -> str | None:
+        if not self.active:
+            return None
+        try:
+            conn = self.resolve_node(node_id)
+        except ProviderError:
+            conn = next(iter(self.active.values()))
+        check = getattr(conn, "check_idle_timeout", None)
+        if callable(check):
+            check()
+        return normalize_control_mode(getattr(conn, "control_mode", "confirm"), default="confirm")
+
+    async def set_control_mode(self, mode: str, node_id: str | None = None) -> dict:
+        normalized = normalize_control_mode(mode, default="")
+        if not normalized:
+            raise ProviderError(422, "invalid_control_mode", "操控模式仅支持 off、confirm 或 auto。")
+        conn = self.resolve_node(node_id)
+        conn.set_control_mode(normalized)
+        with suppress(Exception):
+            await conn.ws.send_json({"type": "set_mode", "mode": normalized})
+            if normalized == "off":
+                await conn.ws.send_json({"type": "abort"})
+        return {
+            "ok": True,
+            "node_id": conn.node_id,
+            "control_mode": conn.control_mode,
+            "desktop_control_mode": self.get_control_mode(),
+        }
+
+    def is_paused(self, node_id: str | None = None) -> bool:
+        if not self.active:
+            return False
+        try:
+            conn = self.resolve_node(node_id)
+        except ProviderError:
+            conn = next(iter(self.active.values()))
+        return bool(getattr(conn, "paused", False))
+
+    async def set_paused(self, paused: bool, node_id: str | None = None) -> dict:
+        conn = self.resolve_node(node_id)
+        state = conn.set_paused(paused)
+        with suppress(Exception):
+            await conn.ws.send_json({"type": "pause_state", "paused": state})
+        return {"ok": True, "node_id": conn.node_id, "paused": state}
+
+    def check_sensitive_guardrail(self, *, target: str = "", node_id: str | None = None) -> str:
+        app_name = ""
+        title = ""
+        if self.active:
+            try:
+                conn = self.resolve_node(node_id)
+            except ProviderError:
+                conn = next(iter(self.active.values()))
+            win_getter = getattr(conn, "active_window_info", None)
+            win = win_getter() if callable(win_getter) else {}
+            if isinstance(win, dict):
+                app_name = str(win.get("app") or win.get("process") or "")
+                title = str(win.get("title") or "")
+        return match_sensitive_app(app_name=app_name, window_title=title, target=target)
+
     async def abort_all(self) -> int:
         aborted = 0
         for conn in list(self.active.values()):
+            if hasattr(conn, "set_paused"):
+                conn.set_paused(False)
             for future in list(conn.pending.values()):
                 if not future.done():
                     future.set_exception(ProviderError(409, "desktop_aborted", "用户已中止当前电脑操作。"))
@@ -724,10 +881,17 @@ class DesktopHub:
                 caps = [str(item)[:40] for item in (hello.get("capabilities") or []) if isinstance(item, str)][:24]
                 raw_screen = hello.get("screen")
                 screen: dict = raw_screen if isinstance(raw_screen, dict) else {}
+                control_mode = normalize_control_mode(hello.get("control_mode"), default="confirm")
+                try:
+                    raw_idle = float(hello.get("idle_timeout_seconds") or DESKTOP_CONFIRM_IDLE_SECONDS)
+                    idle_timeout = max(30.0, min(raw_idle, 3600.0))
+                except (TypeError, ValueError):
+                    idle_timeout = DESKTOP_CONFIRM_IDLE_SECONDS
                 conn = DesktopNodeConnection(
                     ws=ws, hub=self, node_id=node_id, name=name,
                     os_name=os_name, hostname=hostname, arch=arch,
                     capabilities=caps, screen=screen,
+                    control_mode=control_mode, idle_timeout_seconds=idle_timeout,
                 )
                 old_conn: DesktopNodeConnection | None = None
                 async with self.lock:

@@ -12,7 +12,7 @@ from typing import Annotated, Callable
 from uuid import UUID
 import urllib.parse
 
-from fastapi import FastAPI, Query, Request, Response, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
 from .realtime import RealtimeTurn
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
@@ -157,6 +157,10 @@ def create_app(settings: Settings | None = None, provider: ChatProvider | None =
         app.state.devices.error_logger = log_system_error
         app.state.desktop.error_logger = log_system_error
         app.state.service.desktop = app.state.desktop
+        if hasattr(app.state.service, "tool_gateway") and hasattr(app.state.desktop, "get_control_mode"):
+            app.state.service.tool_gateway.desktop_mode_getter = app.state.desktop.get_control_mode
+        if hasattr(app.state.service, "tool_gateway") and hasattr(app.state.desktop, "check_sensitive_guardrail"):
+            app.state.service.tool_gateway.sensitive_guardrail_checker = app.state.desktop.check_sensitive_guardrail
         refresh_tools()
         # Pay the TTS client's CA-load cost at startup instead of on the first turn.
         shared_client(config.tts_timeout_seconds)
@@ -190,16 +194,28 @@ def create_app(settings: Settings | None = None, provider: ChatProvider | None =
         base = Path(__file__).parent
         stamps = [
             int((base / name).stat().st_mtime)
-            for name in ("app.html", "app.css", "paths.js", "app.js", "voice.js")
+            for name in ("app.html", "app.css", "appearance.css", "paths.js", "app.js", "voice.js")
             if (base / name).exists()
         ]
+        ui_dir = base / "ui"
+        if ui_dir.is_dir():
+            for child in ui_dir.rglob("*"):
+                if child.is_file() and child.suffix in {".css", ".js"}:
+                    stamps.append(int(child.stat().st_mtime))
         return str(max(stamps) if stamps else 1)
 
     def app_page():
         content = Path(__file__).with_name("app.html").read_text(encoding="utf-8")
+        pack_file = Path(__file__).parent / "assets" / "xiaoyuan-pack.json"
+        pack_url = (
+            f"{startup_config.public_base_path}/assets/xiaoyuan-pack.json?v={int(pack_file.stat().st_mtime)}"
+            if pack_file.is_file()
+            else ""
+        )
         html = (
             content.replace("__APP_BASE_PATH__", startup_config.public_base_path)
             .replace("__ASSET_VERSION__", _asset_version())
+            .replace("__AVATAR_PACK_URL__", pack_url)
         )
         return HTMLResponse(html, headers={"Cache-Control": "no-cache"})
     allowed_hosts = ["localhost", "127.0.0.1", "[::1]"]
@@ -242,7 +258,8 @@ def create_app(settings: Settings | None = None, provider: ChatProvider | None =
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"
         response.headers["Permissions-Policy"] = "microphone=(self), camera=()"
-        if request.url.path in {"/", "/settings", "/devices", "/settings.js", "/paths.js", "/app.js", "/voice.js", "/app.css"}:
+        if (request.url.path in {"/", "/settings", "/devices", "/settings.js", "/paths.js", "/app.js", "/voice.js", "/app.css", "/appearance.css"}
+                or request.url.path.startswith("/ui/")):
             response.headers["Content-Security-Policy"] = (
                 "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
                 "connect-src 'self'; img-src 'self' data:; media-src 'self' blob: https://g-adoc.alcasset.com https://help-static-aliyun-doc.aliyuncs.com; frame-ancestors 'none'; form-action 'self'"
@@ -308,6 +325,7 @@ def create_app(settings: Settings | None = None, provider: ChatProvider | None =
                 "name": item.get("name"),
                 "os": item.get("os"),
                 "online": bool(item.get("online")),
+                "control_mode": item.get("control_mode") or "off",
                 "is_default": bool(item.get("is_default")),
                 "screen": item.get("screen") or {},
                 "connected_at": item.get("connected_at"),
@@ -315,6 +333,11 @@ def create_app(settings: Settings | None = None, provider: ChatProvider | None =
             }
             for item in (desktop.list_nodes() if desktop is not None and hasattr(desktop, "list_nodes") else ())
         ]
+        desktop_control_mode = (
+            (desktop.get_control_mode() or "off")
+            if desktop is not None and hasattr(desktop, "get_control_mode")
+            else "off"
+        )
         return {
             "status": "ok", "configured": not service.settings.missing_config,
             "missing_config": service.settings.missing_config,
@@ -327,12 +350,35 @@ def create_app(settings: Settings | None = None, provider: ChatProvider | None =
             "desktop_enabled": service.settings.desktop_enabled,
             "device_connected": bool(connection and connection.ready),
             "desktop_online_nodes": len(desktop.active) if desktop else 0,
+            "desktop_control_mode": desktop_control_mode,
+            "desktop_paused": bool(desktop.is_paused()) if desktop is not None and hasattr(desktop, "is_paused") else False,
             "desktop_nodes": desktop_nodes,
         }
 
     @app.post("/api/approvals/{approval_id}")
     async def decide_approval(approval_id: str, body: ApprovalDecisionRequest):
         return app.state.service.resolve_approval(approval_id, body.decision, session_id=body.session_id)
+
+    @app.post("/api/desktop/mode")
+    async def set_desktop_control_mode(body: dict):
+        if not isinstance(body, dict):
+            raise HTTPException(status_code=422, detail={"code": "invalid_body", "message": "请求体必须是 JSON 对象。"})
+        mode = str(body.get("mode") or "").strip().lower()
+        node_id = str(body.get("node_id") or "").strip() or None
+        result = await app.state.desktop.set_control_mode(mode, node_id=node_id)
+        if result.get("control_mode") == "off":
+            confirmations = getattr(getattr(app.state.service, "tool_gateway", None), "confirmations", None)
+            if confirmations is not None and hasattr(confirmations, "revoke_all_desktop_leases"):
+                confirmations.revoke_all_desktop_leases()
+        return result
+
+    @app.post("/api/desktop/pause")
+    async def set_desktop_paused(body: dict):
+        if not isinstance(body, dict):
+            raise HTTPException(status_code=422, detail={"code": "invalid_body", "message": "请求体必须是 JSON 对象。"})
+        paused = bool(body.get("paused", True))
+        node_id = str(body.get("node_id") or "").strip() or None
+        return await app.state.desktop.set_paused(paused, node_id=node_id)
 
     mount_desktop_admin_routes(app, lambda: app.state.desktop, public=bool(startup_config.public_origin))
 
@@ -636,9 +682,28 @@ def create_app(settings: Settings | None = None, provider: ChatProvider | None =
                                  headers={"Cache-Control": "no-store",
                                           "X-Accel-Buffering": "no"})
 
-    @app.get("/favicon.ico", include_in_schema=False, status_code=204)
+    @app.get("/favicon.ico", include_in_schema=False)
     async def favicon():
+        icon_path = Path(__file__).parent / "assets" / "favicon.ico"
+        if icon_path.is_file():
+            return FileResponse(icon_path, media_type="image/x-icon", headers={"Cache-Control": "public, max-age=86400"})
         return Response(status_code=204)
+
+    @app.get("/assets/{asset_path:path}", include_in_schema=False)
+    async def brand_asset(asset_path: str):
+        assets_root = (Path(__file__).parent / "assets").resolve()
+        candidate = (assets_root / asset_path).resolve()
+        mime_map = {
+            ".svg": "image/svg+xml",
+            ".png": "image/png",
+            ".webp": "image/webp",
+            ".ico": "image/x-icon",
+            ".json": "application/json",
+        }
+        media = mime_map.get(candidate.suffix.lower())
+        if not media or not candidate.is_relative_to(assets_root) or not candidate.is_file():
+            raise HTTPException(status_code=404, detail={"code": "asset_not_found", "message": "资源不存在。"})
+        return FileResponse(candidate, media_type=media, headers={"Cache-Control": "public, max-age=86400"})
 
     @app.get("/settings", include_in_schema=False)
     async def settings_page():
@@ -660,6 +725,19 @@ def create_app(settings: Settings | None = None, provider: ChatProvider | None =
     @app.get("/app.css", include_in_schema=False)
     async def app_styles():
         return FileResponse(Path(__file__).with_name("app.css"), media_type="text/css", headers={"Cache-Control": "no-cache"})
+
+    @app.get("/appearance.css", include_in_schema=False)
+    async def appearance_styles():
+        return FileResponse(Path(__file__).with_name("appearance.css"), media_type="text/css", headers={"Cache-Control": "no-cache"})
+
+    @app.get("/ui/{asset_path:path}", include_in_schema=False)
+    async def ui_asset(asset_path: str):
+        ui_root = (Path(__file__).parent / "ui").resolve()
+        candidate = (ui_root / asset_path).resolve()
+        if not candidate.is_relative_to(ui_root) or not candidate.is_file() or candidate.suffix not in {".css", ".js"}:
+            raise HTTPException(status_code=404, detail={"code": "asset_not_found", "message": "资源不存在。"})
+        media = "text/css" if candidate.suffix == ".css" else "text/javascript"
+        return FileResponse(candidate, media_type=media, headers={"Cache-Control": "no-cache"})
 
     def settings_payload(config: Settings) -> dict:
         return {**public_settings(config), "voice_profiles": app.state.voice_profiles.all_profiles()}

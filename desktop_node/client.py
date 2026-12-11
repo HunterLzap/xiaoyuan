@@ -235,6 +235,161 @@ async def _heartbeat_loop(ws) -> None:
         await ws.send(json.dumps({"type": "ping"}))
 
 
+class DesktopNodeController:
+    """Thread-safe lifecycle and mode controller for embedding run_node inside desktop_app."""
+
+    def __init__(self, initial_mode: str = "confirm", on_state_change=None):
+        self.mode: str = initial_mode if initial_mode in {"off", "confirm", "auto"} else "confirm"
+        self.connected: bool = False
+        self.paused: bool = False
+        self.last_error: str = ""
+        self.on_state_change = on_state_change
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._stop_event: asyncio.Event | None = None
+        self._cmd_queue: asyncio.Queue[dict] | None = None
+
+    def bind(self, loop: asyncio.AbstractEventLoop) -> None:
+        self._loop = loop
+        self._stop_event = asyncio.Event()
+        self._cmd_queue = asyncio.Queue()
+
+    def snapshot(self) -> dict:
+        return {
+            "connected": self.connected,
+            "mode": self.mode,
+            "paused": self.paused,
+            "last_error": self.last_error,
+        }
+
+    def notify(
+        self,
+        *,
+        connected: bool | None = None,
+        mode: str | None = None,
+        paused: bool | None = None,
+        last_error: str | None = None,
+    ) -> None:
+        if connected is not None:
+            self.connected = connected
+        if mode is not None and mode in {"off", "confirm", "auto"}:
+            self.mode = mode
+        if paused is not None:
+            self.paused = bool(paused)
+        if last_error is not None:
+            self.last_error = last_error
+        if callable(self.on_state_change):
+            try:
+                self.on_state_change(self.snapshot())
+            except Exception:
+                pass
+
+    def request_pause(self, paused: bool) -> None:
+        self.paused = bool(paused)
+        if self._loop is not None and self._cmd_queue is not None and not self._loop.is_closed():
+            self._loop.call_soon_threadsafe(self._cmd_queue.put_nowait, {"type": "set_pause", "paused": self.paused})
+        else:
+            self.notify(paused=self.paused)
+
+    def request_mode(self, mode: str) -> None:
+        if mode not in {"off", "confirm", "auto"}:
+            return
+        self.mode = mode
+        if self._loop is not None and self._cmd_queue is not None and not self._loop.is_closed():
+            self._loop.call_soon_threadsafe(self._cmd_queue.put_nowait, {"type": "set_mode", "mode": mode})
+        else:
+            self.notify(mode=mode)
+
+    def request_abort(self) -> None:
+        self.request_mode("off")
+
+    def stop(self) -> None:
+        if self._loop is not None and self._stop_event is not None and not self._loop.is_closed():
+            self._loop.call_soon_threadsafe(self._stop_event.set)
+        if self._loop is not None and self._cmd_queue is not None and not self._loop.is_closed():
+            self._loop.call_soon_threadsafe(self._cmd_queue.put_nowait, {"type": "stop"})
+
+
+async def _idle_watchdog(
+    ws,
+    state: dict,
+    hud: ScreenOverlayHUD | None,
+    idle_timeout: float,
+    controller: DesktopNodeController | None = None,
+) -> None:
+    if idle_timeout <= 0:
+        return
+    while True:
+        await asyncio.sleep(15.0)
+        if state.get("mode") != "confirm":
+            continue
+        ref = max(float(state.get("last_rpc_at") or 0.0), float(state.get("confirm_since") or 0.0))
+        if ref > 0 and (time.monotonic() - ref) >= idle_timeout:
+            state["mode"] = "off"
+            if hud is not None:
+                hud.hide()
+            if controller is not None:
+                controller.notify(mode="off")
+            logger.info("Confirm mode idle for %.0fs; auto-switched to off", idle_timeout)
+            try:
+                await ws.send(json.dumps({
+                    "type": "mode_state",
+                    "control_mode": "off",
+                    "reason": "idle_timeout",
+                }))
+            except Exception:
+                return
+
+
+async def _controller_loop(
+    ws,
+    state: dict,
+    hud: ScreenOverlayHUD | None,
+    controller: DesktopNodeController,
+) -> None:
+    if controller._cmd_queue is None:
+        return
+    while True:
+        cmd = await controller._cmd_queue.get()
+        kind = cmd.get("type")
+        if kind == "stop":
+            await ws.close()
+            return
+        if kind == "set_pause":
+            is_paused = bool(cmd.get("paused"))
+            state["paused"] = is_paused
+            if hud is not None:
+                if is_paused:
+                    hud.show("已暂停操控", "可人工接管，完成后点击继续")
+                else:
+                    hud.hide()
+            controller.notify(paused=is_paused)
+            try:
+                await ws.send(json.dumps({
+                    "type": "mode_state",
+                    "control_mode": state.get("mode") or "confirm",
+                    "paused": is_paused,
+                }))
+            except Exception:
+                return
+        if kind == "set_mode":
+            new_mode = str(cmd.get("mode") or "").strip().lower()
+            if new_mode in {"off", "confirm", "auto"}:
+                state["mode"] = new_mode
+                if new_mode == "confirm":
+                    state["confirm_since"] = time.monotonic()
+                elif new_mode == "off" and hud is not None:
+                    hud.hide()
+                controller.notify(mode=new_mode)
+                try:
+                    await ws.send(json.dumps({
+                        "type": "mode_state",
+                        "control_mode": new_mode,
+                        "reason": "local_switch",
+                    }))
+                except Exception:
+                    return
+
+
 async def run_node(
     *,
     server: str,
@@ -245,6 +400,9 @@ async def run_node(
     allow_gui: bool = True,
     use_system_proxy: bool = False,
     show_hud: bool = True,
+    control_mode: str = "confirm",
+    idle_timeout_seconds: float = 600.0,
+    controller: DesktopNodeController | None = None,
 ) -> None:
     try:
         import websockets
@@ -272,9 +430,21 @@ async def run_node(
     resolved_name = (name or f"{hostname} ({'Mac' if adapter.os_name == 'macos' else 'Windows'})").strip()
     headers = {"Authorization": f"Bearer {token}"}
     backoff = 2.0
+    if controller is not None:
+        controller.bind(asyncio.get_running_loop())
+    initial_mode = controller.mode if controller is not None else control_mode
+    mode_state = {
+        "mode": initial_mode if initial_mode in {"off", "confirm", "auto"} else "confirm",
+        "confirm_since": time.monotonic(),
+        "last_rpc_at": 0.0,
+    }
     try:
         while True:
+            if controller is not None and controller._stop_event is not None and controller._stop_event.is_set():
+                return
             hb_task: asyncio.Task | None = None
+            idle_task: asyncio.Task | None = None
+            ctrl_task: asyncio.Task | None = None
             try:
                 logger.info("Connecting desktop node [%s / %s] -> %s", resolved_id, adapter.os_name, server)
                 async with websockets.connect(
@@ -295,9 +465,14 @@ async def run_node(
                         "hostname": hostname,
                         "arch": platform.machine(),
                         "screen": screen,
+                        "control_mode": mode_state["mode"],
+                        "idle_timeout_seconds": idle_timeout_seconds,
                         "capabilities": adapter.capabilities(allow_shell=allow_shell, allow_gui=allow_gui),
                     }, ensure_ascii=False))
                     hb_task = asyncio.create_task(_heartbeat_loop(ws))
+                    idle_task = asyncio.create_task(_idle_watchdog(ws, mode_state, hud, idle_timeout_seconds, controller))
+                    if controller is not None:
+                        ctrl_task = asyncio.create_task(_controller_loop(ws, mode_state, hud, controller))
                     while True:
                         raw = await ws.recv()
                         msg = json.loads(raw)
@@ -305,29 +480,70 @@ async def run_node(
                             continue
                         kind = msg.get("type")
                         if kind == "welcome":
-                            logger.info("Connected! Node ready: %s (%s)", resolved_name, screen)
+                            logger.info("Connected! Node ready: %s (%s, mode=%s)", resolved_name, screen, mode_state["mode"])
+                            if controller is not None:
+                                controller.notify(connected=True, mode=mode_state["mode"], last_error="")
+                        elif kind == "set_mode":
+                            new_mode = str(msg.get("mode") or "").strip().lower()
+                            if new_mode in {"off", "confirm", "auto"}:
+                                mode_state["mode"] = new_mode
+                                if new_mode == "confirm":
+                                    mode_state["confirm_since"] = time.monotonic()
+                                elif new_mode == "off":
+                                    hud.hide()
+                                if controller is not None:
+                                    controller.notify(mode=new_mode)
+                                logger.info("Control mode switched to %s", new_mode)
+                        elif kind == "pause_state":
+                            is_paused = bool(msg.get("paused"))
+                            mode_state["paused"] = is_paused
+                            if is_paused:
+                                hud.show("已暂停操控", "可人工接管，完成后点击继续")
+                            else:
+                                hud.hide()
+                            if controller is not None:
+                                controller.notify(paused=is_paused)
                         elif kind == "abort":
                             logger.info("Received abort signal from server; hiding HUD")
+                            mode_state["paused"] = False
+                            if controller is not None:
+                                controller.notify(paused=False)
                             hud.hide()
                         elif kind == "rpc_request":
+                            if mode_state["mode"] == "off":
+                                await ws.send(json.dumps({
+                                    "type": "rpc_response",
+                                    "request_id": msg.get("request_id"),
+                                    "ok": False,
+                                    "error": {"code": "desktop_control_off", "message": "电脑操控未开启，请先打开操控开关。"},
+                                }, ensure_ascii=False))
+                                continue
+                            mode_state["last_rpc_at"] = time.monotonic()
                             asyncio.create_task(_handle_request(
                                 ws, adapter, msg, allow_shell=allow_shell, allow_gui=allow_gui, hud=hud,
                             ))
             except asyncio.CancelledError:
                 raise
             except Exception as error:
+                if controller is not None:
+                    controller.notify(connected=False, last_error=f"{type(error).__name__}: {error}")
+                    if controller._stop_event is not None and controller._stop_event.is_set():
+                        return
                 logger.warning("Desktop connection ended (%s: %s), reconnecting in %.0fs...",
                                type(error).__name__, error, backoff)
                 await asyncio.sleep(backoff)
                 backoff = min(backoff * 1.5, 30.0)
             finally:
                 hud.hide()
-                if hb_task is not None:
-                    hb_task.cancel()
-                    try:
-                        await hb_task
-                    except (asyncio.CancelledError, Exception):
-                        pass
+                if controller is not None:
+                    controller.notify(connected=False)
+                for bg_task in (hb_task, idle_task, ctrl_task):
+                    if bg_task is not None:
+                        bg_task.cancel()
+                        try:
+                            await bg_task
+                        except (asyncio.CancelledError, Exception):
+                            pass
     finally:
         hud.close()
 
@@ -342,6 +558,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-shell", action="store_true", help="Disable run_command RPC on this machine")
     parser.add_argument("--no-gui", action="store_true", help="Disable mouse/keyboard gui_action RPC on this machine")
     parser.add_argument("--no-hud", action="store_true", help="Disable screen border and top status pill overlay during operations")
+    parser.add_argument("--mode", choices=["off", "confirm", "auto"], default=os.environ.get("DESKTOP_CONTROL_MODE", "confirm"), help="Initial desktop control mode (default: confirm)")
+    parser.add_argument("--idle-timeout", type=float, default=float(os.environ.get("DESKTOP_IDLE_TIMEOUT", "600")), help="Idle timeout seconds in confirm mode before auto-switching to off (default: 600)")
     parser.add_argument("--use-system-proxy", action="store_true", help="Follow OS/env SOCKS/HTTP proxy instead of direct connection")
     args = parser.parse_args(argv)
     if not args.server or not args.token:
@@ -356,6 +574,8 @@ def main(argv: list[str] | None = None) -> int:
             allow_gui=not args.no_gui,
             use_system_proxy=args.use_system_proxy,
             show_hud=not args.no_hud,
+            control_mode=args.mode,
+            idle_timeout_seconds=args.idle_timeout,
         ))
     except KeyboardInterrupt:
         return 0

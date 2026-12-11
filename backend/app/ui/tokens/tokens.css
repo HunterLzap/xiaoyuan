@@ -1,0 +1,313 @@
+/* ==========================================================================
+   UIHub Universal Design Tokens (Zero-Dependency CSS Variables)
+   Usage:
+     <html data-ui-theme="minimal" data-ui-mode="light">
+   Themes: minimal | soft | compact | editorial
+   Modes:  light | dark
+   ========================================================================== */
+
+:root {
+  /* Typography */
+  --ui-font-sans: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto,
+    "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --ui-font-mono: "JetBrains Mono", "SF Mono", "Fira Code", ui-monospace,
+    SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --ui-font-serif: "Newsreader", Georgia, "Songti SC", serif;
+
+  --ui-text-xs: 0.75rem;
+  --ui-text-sm: 0.8125rem;
+  --ui-text-base: 0.875rem;
+  --ui-text-md: 1rem;
+  --ui-text-lg: 1.125rem;
+  --ui-text-xl: 1.25rem;
+  --ui-text-2xl: 1.5rem;
+  --ui-text-3xl: 1.875rem;
+
+  /* Spacing */
+  --ui-space-1: 4px;
+  --ui-space-2: 8px;
+  --ui-space-3: 12px;
+  --ui-space-4: 16px;
+  --ui-space-5: 20px;
+  --ui-space-6: 24px;
+  --ui-space-8: 32px;
+  --ui-space-10: 40px;
+  --ui-space-12: 48px;
+
+  /* Motion */
+  --ui-duration-fast: 120ms;
+  --ui-duration: 200ms;
+  --ui-duration-slow: 320ms;
+  --ui-ease: cubic-bezier(0.2, 0, 0, 1);
+  --ui-ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --ui-ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+
+  /* Z-Index */
+  --ui-z-dropdown: 40;
+  --ui-z-sticky: 50;
+  --ui-z-overlay: 80;
+  --ui-z-modal: 100;
+  --ui-z-popover: 110;
+  --ui-z-toast: 120;
+
+  /* Default Theme: Minimal (Light) */
+  --ui-radius-sm: 4px;
+  --ui-radius-md: 6px;
+  --ui-radius-lg: 10px;
+  --ui-radius-xl: 14px;
+  --ui-radius-full: 9999px;
+
+  --ui-control-h-sm: 30px;
+  --ui-control-h-md: 36px;
+  --ui-control-h-lg: 42px;
+
+  --ui-bg: #ffffff;
+  --ui-surface: #ffffff;
+  --ui-surface-subtle: #fafafa;
+  --ui-surface-hover: #f4f4f5;
+  --ui-fg: #09090b;
+  --ui-fg-muted: #71717a;
+  --ui-fg-subtle: #a1a1aa;
+  --ui-border: #e4e4e7;
+  --ui-border-strong: #d4d4d8;
+
+  --ui-primary: #18181b;
+  --ui-primary-hover: #27272a;
+  --ui-primary-fg: #fafafa;
+
+  --ui-accent: #2563eb;
+  --ui-accent-soft: rgba(37, 99, 235, 0.1);
+  --ui-success: #16a34a;
+  --ui-success-soft: rgba(22, 163, 74, 0.1);
+  --ui-warning: #d97706;
+  --ui-warning-soft: rgba(217, 119, 6, 0.12);
+  --ui-danger: #dc2626;
+  --ui-danger-soft: rgba(220, 38, 38, 0.1);
+  --ui-ring: rgba(24, 24, 27, 0.2);
+
+  --ui-shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.04);
+  --ui-shadow-sm: 0 1px 3px rgba(0, 0, 0, 0.06), 0 1px 2px rgba(0, 0, 0, 0.04);
+  --ui-shadow-md: 0 6px 18px -4px rgba(0, 0, 0, 0.08), 0 2px 6px -2px rgba(0, 0, 0, 0.04);
+  --ui-shadow-lg: 0 20px 40px -12px rgba(0, 0, 0, 0.16), 0 4px 12px -4px rgba(0, 0, 0, 0.06);
+}
+
+/* Minimal Dark */
+[data-ui-mode="dark"] {
+  --ui-bg: #09090b;
+  --ui-surface: #111114;
+  --ui-surface-subtle: #18181b;
+  --ui-surface-hover: #27272a;
+  --ui-fg: #fafafa;
+  --ui-fg-muted: #a1a1aa;
+  --ui-fg-subtle: #71717a;
+  --ui-border: #27272a;
+  --ui-border-strong: #3f3f46;
+
+  --ui-primary: #fafafa;
+  --ui-primary-hover: #e4e4e7;
+  --ui-primary-fg: #09090b;
+
+  --ui-accent: #60a5fa;
+  --ui-accent-soft: rgba(96, 165, 250, 0.14);
+  --ui-success: #4ade80;
+  --ui-success-soft: rgba(74, 222, 128, 0.14);
+  --ui-warning: #fbbf24;
+  --ui-warning-soft: rgba(251, 191, 36, 0.14);
+  --ui-danger: #f87171;
+  --ui-danger-soft: rgba(248, 113, 113, 0.14);
+  --ui-ring: rgba(250, 250, 250, 0.25);
+
+  --ui-shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.35);
+  --ui-shadow-sm: 0 2px 6px rgba(0, 0, 0, 0.4);
+  --ui-shadow-md: 0 10px 24px -6px rgba(0, 0, 0, 0.55);
+  --ui-shadow-lg: 0 24px 48px -12px rgba(0, 0, 0, 0.7);
+}
+
+/* ==========================================================================
+   Theme Preset: Soft (Apple / Arc)
+   ========================================================================== */
+[data-ui-theme="soft"] {
+  --ui-radius-sm: 8px;
+  --ui-radius-md: 12px;
+  --ui-radius-lg: 16px;
+  --ui-radius-xl: 22px;
+  --ui-control-h-sm: 32px;
+  --ui-control-h-md: 38px;
+  --ui-control-h-lg: 44px;
+
+  --ui-bg: #f5f7fb;
+  --ui-surface: #ffffff;
+  --ui-surface-subtle: #eef2f9;
+  --ui-surface-hover: #e4ebf7;
+  --ui-fg: #111827;
+  --ui-fg-muted: #64748b;
+  --ui-fg-subtle: #94a3b8;
+  --ui-border: #e2e8f0;
+  --ui-border-strong: #cbd5e1;
+
+  --ui-primary: #2563eb;
+  --ui-primary-hover: #1d4ed8;
+  --ui-primary-fg: #ffffff;
+  --ui-accent: #6366f1;
+  --ui-accent-soft: rgba(99, 102, 241, 0.12);
+  --ui-ring: rgba(37, 99, 235, 0.28);
+
+  --ui-shadow-sm: 0 2px 8px rgba(15, 23, 42, 0.06);
+  --ui-shadow-md: 0 10px 28px -6px rgba(15, 23, 42, 0.1);
+}
+
+[data-ui-theme="soft"][data-ui-mode="dark"] {
+  --ui-bg: #0b1120;
+  --ui-surface: #111827;
+  --ui-surface-subtle: #1e293b;
+  --ui-surface-hover: #273549;
+  --ui-fg: #f8fafc;
+  --ui-fg-muted: #94a3b8;
+  --ui-fg-subtle: #64748b;
+  --ui-border: #1f2937;
+  --ui-border-strong: #334155;
+
+  --ui-primary: #3b82f6;
+  --ui-primary-hover: #60a5fa;
+  --ui-primary-fg: #ffffff;
+  --ui-accent: #818cf8;
+  --ui-accent-soft: rgba(129, 140, 248, 0.16);
+  --ui-ring: rgba(59, 130, 246, 0.35);
+}
+
+/* ==========================================================================
+   Theme Preset: Compact (Linear / Raycast)
+   ========================================================================== */
+[data-ui-theme="compact"] {
+  --ui-radius-sm: 3px;
+  --ui-radius-md: 5px;
+  --ui-radius-lg: 8px;
+  --ui-radius-xl: 10px;
+  --ui-control-h-sm: 26px;
+  --ui-control-h-md: 32px;
+  --ui-control-h-lg: 38px;
+
+  --ui-bg: #f8f9fa;
+  --ui-surface: #ffffff;
+  --ui-surface-subtle: #f1f3f5;
+  --ui-surface-hover: #e9ecef;
+  --ui-fg: #121417;
+  --ui-fg-muted: #5c6670;
+  --ui-fg-subtle: #868e96;
+  --ui-border: #dee2e6;
+  --ui-border-strong: #ced4da;
+
+  --ui-primary: #4f46e5;
+  --ui-primary-hover: #4338ca;
+  --ui-primary-fg: #ffffff;
+  --ui-accent: #0ea5e9;
+  --ui-accent-soft: rgba(14, 165, 233, 0.12);
+  --ui-ring: rgba(79, 70, 229, 0.28);
+}
+
+[data-ui-theme="compact"][data-ui-mode="dark"] {
+  --ui-bg: #0d0f12;
+  --ui-surface: #14171c;
+  --ui-surface-subtle: #1b1f26;
+  --ui-surface-hover: #242a33;
+  --ui-fg: #eef1f6;
+  --ui-fg-muted: #8b949e;
+  --ui-fg-subtle: #636c76;
+  --ui-border: #252b34;
+  --ui-border-strong: #363f4c;
+
+  --ui-primary: #6366f1;
+  --ui-primary-hover: #818cf8;
+  --ui-primary-fg: #ffffff;
+  --ui-accent: #38bdf8;
+  --ui-accent-soft: rgba(56, 189, 248, 0.15);
+  --ui-ring: rgba(99, 102, 241, 0.35);
+}
+
+/* ==========================================================================
+   Theme Preset: Editorial (Notion / Claude Warm Paper)
+   ========================================================================== */
+[data-ui-theme="editorial"] {
+  --ui-radius-sm: 4px;
+  --ui-radius-md: 8px;
+  --ui-radius-lg: 12px;
+  --ui-radius-xl: 16px;
+  --ui-control-h-sm: 30px;
+  --ui-control-h-md: 36px;
+  --ui-control-h-lg: 42px;
+
+  --ui-bg: #faf8f5;
+  --ui-surface: #ffffff;
+  --ui-surface-subtle: #f3efe8;
+  --ui-surface-hover: #eae4da;
+  --ui-fg: #1c1917;
+  --ui-fg-muted: #78716c;
+  --ui-fg-subtle: #a8a29e;
+  --ui-border: #e7e2d9;
+  --ui-border-strong: #d6cfc4;
+
+  --ui-primary: #c25938;
+  --ui-primary-hover: #a84a2d;
+  --ui-primary-fg: #fffaf7;
+  --ui-accent: #b45309;
+  --ui-accent-soft: rgba(194, 89, 56, 0.12);
+  --ui-success: #2f7d4d;
+  --ui-success-soft: rgba(47, 125, 77, 0.12);
+  --ui-danger: #be3a34;
+  --ui-danger-soft: rgba(190, 58, 52, 0.12);
+  --ui-ring: rgba(194, 89, 56, 0.28);
+}
+
+[data-ui-theme="editorial"][data-ui-mode="dark"] {
+  --ui-bg: #141210;
+  --ui-surface: #1c1916;
+  --ui-surface-subtle: #26221e;
+  --ui-surface-hover: #312c26;
+  --ui-fg: #f5f2ec;
+  --ui-fg-muted: #a8a096;
+  --ui-fg-subtle: #787066;
+  --ui-border: #2e2924;
+  --ui-border-strong: #423b34;
+
+  --ui-primary: #e07a58;
+  --ui-primary-hover: #eb9071;
+  --ui-primary-fg: #141210;
+  --ui-accent: #f59e0b;
+  --ui-accent-soft: rgba(224, 122, 88, 0.16);
+  --ui-ring: rgba(224, 122, 88, 0.35);
+}
+
+/* ==========================================================================
+   Minimal Scoped Base Utilities
+   ========================================================================== */
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  font-family: var(--ui-font-sans);
+  font-size: var(--ui-text-base);
+  line-height: 1.5;
+  color: var(--ui-fg);
+  background-color: var(--ui-bg);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+:focus-visible {
+  outline: 2px solid var(--ui-ring);
+  outline-offset: 2px;
+}
+
+.ui-sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border: 0;
+}

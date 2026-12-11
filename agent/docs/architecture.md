@@ -1,6 +1,6 @@
 # 单助手语音与桌面 Agent 架构
 
-更新：2026-11-25。本文说明当前生效架构及明确标注的未实现项；线上版本与实测边界见 [START](../START.md)，历史测试证据见 [progress](progress.md)。
+更新：2026-12-10。本文说明当前生效架构及明确标注的未实现项；线上版本与实测边界见 [START](../START.md)，历史测试证据见 [progress](progress.md)。
 
 ## 1. 整体结构
 
@@ -9,7 +9,7 @@
                  ↓
 会话与轮次：SettingsStore、agent_profile、活跃上下文 (≤6轮/6000字符)、确认卡片与即时中断控制
                  ↓
-共用网关：ToolGateway + SideEffectConfirmationStore (300s TTL + 3分钟桌面租约) + 意图校验
+共用网关：ToolGateway + SideEffectConfirmationStore (3档操控模式 + 10分钟闲置回关) + 意图校验
                  ↕
 百炼实时主线 (qwen-audio-3.1-realtime-flash) / 桌面多模态视觉 (qwen3.8-max-0902 等) / 分模型备用
                  ↓
@@ -37,9 +37,9 @@ SQLite 持久化：聊天历史与消息轨迹 / 多库知识 / desktop_nodes.js
 
 ## 3. 跨平台桌面操控与跨通道即时打断
 
-- **桌面节点与 SoM / 控件树（`desktop_node/` + `desktop.py`）**：
+- **桌面节点与 3 档操控模式（`desktop_node/` + `desktop.py` + `tool_gateway.py`）**：
   - macOS 使用原生 Swift `AXUIElement` 控件树、`CoreGraphics` SoM 标号图及 `NSPanel` 点击穿透悬浮框；Windows 使用 `.NET UIAutomationClient`、`System.Drawing`/Pillow SoM 及 `tkinter` 穿透状态条。
-  - 首次进入写操作弹出交互式确认卡片（`POST /api/approvals/{id}`，300s TTL），支持签发 3 分钟桌面免问租约（`approve_desktop_lease` 覆盖 `desktop_open` / `desktop_gui_action` / `desktop_set_clipboard`；`desktop_run_command` 与外部 HTTP 写工具仍每次必问）。
+  - 节点握手（`hello`）、动态切换（`set_mode` / `POST /api/desktop/mode`）与节点上报（`mode_state`）统一维护 `control_mode`（`off` / `confirm` / `auto`）：`off` 立即拒收桌面 RPC；`confirm` 首次写操作弹确认卡片，确认后进入 10 分钟滑动闲置窗口且双端看门狗超时自动回关为 `off`；`auto` 放行 `desktop_open` / `desktop_gui_action` / `desktop_set_clipboard` 免弹窗执行，**`desktop_run_command` 与外部写 HTTP 工具始终强制确认**。
   - 敏感凭据（`.env`、`.ssh`、私钥、Keychains）在网关工具与本地 `desktop_node` 双重硬拦截；`ToolConversation` 支持参数归一化（剥离 `null`、对齐别名）与连续 3 轮工具全错自动熔断。
 - **跨通道即时打断（语音 / 网页喊停）**：
   - `tool_gateway.py` 提供 `revoke_all_desktop_leases()`，`desktop.py` 提供 `DesktopHub.abort_all()`（立即置失败所有在途 RPC Future 为 `desktop_aborted` 并向在线节点下发 `{"type": "abort"}`，`desktop_node/client.py` 收到后立即 `hud.hide()`）。
@@ -54,8 +54,12 @@ SQLite 持久化：聊天历史与消息轨迹 / 多库知识 / desktop_nodes.js
   - `GET /api/insights/sessions`、`GET /api/insights/sessions/{session_id}`、`DELETE /api/insights/sessions/{session_id}` 按会话归并聊天轮次、工具调用树与每步耗时/Token/等待耗时（`first_response_ms`），支撑网页「记录 → 对话历史」左树右详「Agent 执行轨迹」视图；「记录 → 知识库」按 `kb_only=true` 过滤仅展示纯检索记录；系统错误统一脱敏存入 `system_errors`（上限 300 条）。
   - `GET /health` 暴露只读无密钥 `desktop_nodes` 列表（`node_id / display_name / platform / online / screen`），支撑公网「设备 → 电脑」只读节点状态展示；真实配对令牌管理与截屏预览仅允许本机回环访问，配置公网代理时返回 403。
 
-## 5. 保留但未默认启用的机制
+## 5. 规划中（尚未实现）与保留机制
 
+- **Phase 2 桌面伴侣客户端（方案 A · 规划中，尚未实现）**：
+  - **薄壳桌面 App（Mac / Windows）**：内置 `desktop_node` 与系统托盘 3 档开关，窗口直连云端工作台（改云端自动同步），首次粘贴一次令牌永久保存并开机自启，内置系统权限自检面板（辅助功能/屏幕录制/麦克风一键跳转）。
+  - **全局快捷键悬浮条（Quick Bar）**：`⌥+Space` / `Alt+Space` 随时呼出极窄输入/语音条并一键展开至主窗口。
+  - **操控中 Pause & Steer 与应用级护栏**：升级 HUD 为可交互「暂停/接管/继续/停止」悬浮胶囊；增加高敏应用名单（微信/支付/邮件等）在 `auto` 模式下自动降级确认。
 - **转写后选工具模式**：`AI_RT_DEFER_RESPONSE_UNTIL_TRANSCRIPT=true`（非手动实时语音等待完整转写并校验 `session.updated` 后再发 `response.create`）保留为可选项，默认维持原 `server_vad` 自动响应以保证首声速度；实机复杂音频环境验证仍待后续完成。
 - **固件动画与设备声音链**：新表情/动画实验代码留在 Git 工作树固件目录，不并入稳定服务发布；稳定链保留 60ms Opus、播放参考/AEC、`stream_epoch` 迟到隔离。
 

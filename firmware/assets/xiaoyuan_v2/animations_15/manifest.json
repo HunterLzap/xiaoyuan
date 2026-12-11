@@ -1,0 +1,151 @@
+{
+  "fps": 12.5,
+  "frame_ms": 80,
+  "frame_width": 128,
+  "frame_height": 128,
+  "columns": 4,
+  "background": "#000000",
+  "safe_zone": {
+    "y_min": 20,
+    "y_max": 104,
+    "top_clock": "0..18",
+    "bottom_status": "106..128"
+  },
+  "states": [
+    {
+      "name": "boot",
+      "file": "sprites/boot.png",
+      "frames": 12,
+      "width": 512,
+      "height": 384,
+      "size_bytes": 4078,
+      "size_kb": 3.98
+    },
+    {
+      "name": "wifi_connecting",
+      "file": "sprites/wifi_connecting.png",
+      "frames": 12,
+      "width": 512,
+      "height": 384,
+      "size_bytes": 2976,
+      "size_kb": 2.91
+    },
+    {
+      "name": "idle",
+      "file": "sprites/idle.png",
+      "frames": 16,
+      "width": 512,
+      "height": 512,
+      "size_bytes": 3319,
+      "size_kb": 3.24
+    },
+    {
+      "name": "wake",
+      "file": "sprites/wake.png",
+      "frames": 12,
+      "width": 512,
+      "height": 384,
+      "size_bytes": 3427,
+      "size_kb": 3.35
+    },
+    {
+      "name": "listening",
+      "file": "sprites/listening.png",
+      "frames": 12,
+      "width": 512,
+      "height": 384,
+      "size_bytes": 3015,
+      "size_kb": 2.94
+    },
+    {
+      "name": "thinking",
+      "file": "sprites/thinking.png",
+      "frames": 12,
+      "width": 512,
+      "height": 384,
+      "size_bytes": 3274,
+      "size_kb": 3.2
+    },
+    {
+      "name": "speaking",
+      "file": "sprites/speaking.png",
+      "frames": 12,
+      "width": 512,
+      "height": 384,
+      "size_bytes": 3339,
+      "size_kb": 3.26
+    },
+    {
+      "name": "happy",
+      "file": "sprites/happy.png",
+      "frames": 12,
+      "width": 512,
+      "height": 384,
+      "size_bytes": 3403,
+      "size_kb": 3.32
+    },
+    {
+      "name": "confused",
+      "file": "sprites/confused.png",
+      "frames": 12,
+      "width": 512,
+      "height": 384,
+      "size_bytes": 4738,
+      "size_kb": 4.63
+    },
+    {
+      "name": "muted",
+      "file": "sprites/muted.png",
+      "frames": 12,
+      "width": 512,
+      "height": 384,
+      "size_bytes": 2945,
+      "size_kb": 2.88
+    },
+    {
+      "name": "offline",
+      "file": "sprites/offline.png",
+      "frames": 12,
+      "width": 512,
+      "height": 384,
+      "size_bytes": 2874,
+      "size_kb": 2.81
+    },
+    {
+      "name": "error",
+      "file": "sprites/error.png",
+      "frames": 12,
+      "width": 512,
+      "height": 384,
+      "size_bytes": 4202,
+      "size_kb": 4.1
+    },
+    {
+      "name": "charging",
+      "file": "sprites/charging.png",
+      "frames": 12,
+      "width": 512,
+      "height": 384,
+      "size_bytes": 2892,
+      "size_kb": 2.82
+    },
+    {
+      "name": "low_battery",
+      "file": "sprites/low_battery.png",
+      "frames": 12,
+      "width": 512,
+      "height": 384,
+      "size_bytes": 2764,
+      "size_kb": 2.7
+    },
+    {
+      "name": "sleep",
+      "file": "sprites/sleep.png",
+      "frames": 16,
+      "width": 512,
+      "height": 512,
+      "size_bytes": 4137,
+      "size_kb": 4.04
+    }
+  ]
+}

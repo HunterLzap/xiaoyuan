@@ -1,0 +1,154 @@
+{
+  "count": 21,
+  "background": "#000000",
+  "format": "fixed-16-color-indexed-png-rgb565-safe",
+  "items": [
+    {
+      "name": "neutral",
+      "file_32": "32x32/neutral.png",
+      "size_32_bytes": 988,
+      "file_64": "64x64/neutral.png",
+      "size_64_bytes": 1143
+    },
+    {
+      "name": "happy",
+      "file_32": "32x32/happy.png",
+      "size_32_bytes": 991,
+      "file_64": "64x64/happy.png",
+      "size_64_bytes": 1148
+    },
+    {
+      "name": "laughing",
+      "file_32": "32x32/laughing.png",
+      "size_32_bytes": 995,
+      "file_64": "64x64/laughing.png",
+      "size_64_bytes": 1161
+    },
+    {
+      "name": "funny",
+      "file_32": "32x32/funny.png",
+      "size_32_bytes": 989,
+      "file_64": "64x64/funny.png",
+      "size_64_bytes": 1156
+    },
+    {
+      "name": "sad",
+      "file_32": "32x32/sad.png",
+      "size_32_bytes": 984,
+      "file_64": "64x64/sad.png",
+      "size_64_bytes": 1144
+    },
+    {
+      "name": "angry",
+      "file_32": "32x32/angry.png",
+      "size_32_bytes": 988,
+      "file_64": "64x64/angry.png",
+      "size_64_bytes": 1142
+    },
+    {
+      "name": "crying",
+      "file_32": "32x32/crying.png",
+      "size_32_bytes": 988,
+      "file_64": "64x64/crying.png",
+      "size_64_bytes": 1157
+    },
+    {
+      "name": "loving",
+      "file_32": "32x32/loving.png",
+      "size_32_bytes": 988,
+      "file_64": "64x64/loving.png",
+      "size_64_bytes": 1144
+    },
+    {
+      "name": "embarrassed",
+      "file_32": "32x32/embarrassed.png",
+      "size_32_bytes": 990,
+      "file_64": "64x64/embarrassed.png",
+      "size_64_bytes": 1150
+    },
+    {
+      "name": "surprised",
+      "file_32": "32x32/surprised.png",
+      "size_32_bytes": 989,
+      "file_64": "64x64/surprised.png",
+      "size_64_bytes": 1158
+    },
+    {
+      "name": "shocked",
+      "file_32": "32x32/shocked.png",
+      "size_32_bytes": 998,
+      "file_64": "64x64/shocked.png",
+      "size_64_bytes": 1157
+    },
+    {
+      "name": "thinking",
+      "file_32": "32x32/thinking.png",
+      "size_32_bytes": 986,
+      "file_64": "64x64/thinking.png",
+      "size_64_bytes": 1141
+    },
+    {
+      "name": "winking",
+      "file_32": "32x32/winking.png",
+      "size_32_bytes": 991,
+      "file_64": "64x64/winking.png",
+      "size_64_bytes": 1147
+    },
+    {
+      "name": "cool",
+      "file_32": "32x32/cool.png",
+      "size_32_bytes": 980,
+      "file_64": "64x64/cool.png",
+      "size_64_bytes": 1130
+    },
+    {
+      "name": "relaxed",
+      "file_32": "32x32/relaxed.png",
+      "size_32_bytes": 986,
+      "file_64": "64x64/relaxed.png",
+      "size_64_bytes": 1145
+    },
+    {
+      "name": "delicious",
+      "file_32": "32x32/delicious.png",
+      "size_32_bytes": 999,
+      "file_64": "64x64/delicious.png",
+      "size_64_bytes": 1167
+    },
+    {
+      "name": "kissy",
+      "file_32": "32x32/kissy.png",
+      "size_32_bytes": 989,
+      "file_64": "64x64/kissy.png",
+      "size_64_bytes": 1154
+    },
+    {
+      "name": "confident",
+      "file_32": "32x32/confident.png",
+      "size_32_bytes": 985,
+      "file_64": "64x64/confident.png",
+      "size_64_bytes": 1137
+    },
+    {
+      "name": "sleepy",
+      "file_32": "32x32/sleepy.png",
+      "size_32_bytes": 982,
+      "file_64": "64x64/sleepy.png",
+      "size_64_bytes": 1129
+    },
+    {
+      "name": "silly",
+      "file_32": "32x32/silly.png",
+      "size_32_bytes": 999,
+      "file_64": "64x64/silly.png",
+      "size_64_bytes": 1170
+    },
+    {
+      "name": "confused",
+      "file_32": "32x32/confused.png",
+      "size_32_bytes": 991,
+      "file_64": "64x64/confused.png",
+      "size_64_bytes": 1141
+    }
+  ]
+}

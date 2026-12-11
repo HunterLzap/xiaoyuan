@@ -114,6 +114,7 @@ class _SessionConfirmationState:
 
 
 DESKTOP_LEASE_TOOLS = frozenset({"desktop_open", "desktop_gui_action", "desktop_set_clipboard"})
+DESKTOP_CONFIRM_WINDOW_SECONDS = 600.0
 
 
 class SideEffectConfirmationStore:
@@ -165,10 +166,10 @@ class SideEffectConfirmationStore:
             state.confirmed_digest = pending.args_digest
             state.confirmed_summary = pending.summary
             state.confirmed_arguments = dict(pending.raw_arguments)
-            # Voice/text confirmation of an interactive desktop tool also grants the 3-minute
-            # desktop lease so multi-step GUI follow-ups don't prompt on every single click.
+            # Voice/text confirmation of an interactive desktop tool also grants the 10-minute
+            # sliding idle window so multi-step GUI follow-ups don't prompt on every single click.
             if was_pending and pending.tool_name in DESKTOP_LEASE_TOOLS:
-                state.desktop_lease_until = monotonic() + 180.0
+                state.desktop_lease_until = monotonic() + DESKTOP_CONFIRM_WINDOW_SECONDS
             state.pending = None
             return
         # New unrelated question clears stale pending confirmation safely.
@@ -195,6 +196,7 @@ class SideEffectConfirmationStore:
         if state.denied_for_turn == turn_id and state.denied_tool == tool_name:
             return "denied"
         if tool_name in DESKTOP_LEASE_TOOLS and monotonic() < state.desktop_lease_until:
+            state.desktop_lease_until = monotonic() + DESKTOP_CONFIRM_WINDOW_SECONDS
             return "execute"
         if state.pending is not None and state.pending.status == "pending":
             state.pending.status = "superseded"
@@ -280,7 +282,7 @@ class SideEffectConfirmationStore:
                 raise ProviderError(422, "lease_not_allowed", "该操作风险较高，只允许逐次确认，不支持连续托管。")
             action.status = "approved"
             state.pending = action
-            state.desktop_lease_until = monotonic() + 180.0
+            state.desktop_lease_until = monotonic() + DESKTOP_CONFIRM_WINDOW_SECONDS
         else:
             raise ProviderError(422, "invalid_decision", "仅支持 approve、approve_desktop_lease 或 deny。")
         return action.to_public()
@@ -300,8 +302,15 @@ class SideEffectConfirmationStore:
 class ToolGateway:
     """Single validation, confirmation, execution, and redaction boundary for all tools."""
 
-    def __init__(self, confirmation_store: SideEffectConfirmationStore | None = None):
+    def __init__(
+        self,
+        confirmation_store: SideEffectConfirmationStore | None = None,
+        desktop_mode_getter=None,
+        sensitive_guardrail_checker=None,
+    ):
         self.confirmations = confirmation_store or SideEffectConfirmationStore()
+        self.desktop_mode_getter = desktop_mode_getter
+        self.sensitive_guardrail_checker = sensitive_guardrail_checker
 
     @staticmethod
     def definitions(registry, *, nested: bool = False, include_side_effects: bool = False) -> list[dict]:
@@ -378,23 +387,36 @@ class ToolGateway:
         if tool is None:
             raise ProviderError(403, "tool_not_allowed", "工具已被取消选用或停用，未执行。")
         confirmed = True
+        desktop_mode = self.desktop_mode_getter() if callable(self.desktop_mode_getter) else None
+        if name in DESKTOP_LEASE_TOOLS or name == "desktop_run_command":
+            if desktop_mode == "off":
+                raise ProviderError(409, "desktop_control_off", "电脑操控未开启，请先点击顶栏操控开关。")
         if tool.spec.permission in ("write", "paid"):
-            decision = self.confirmations.authorize(
-                session_id, turn_id, name, arguments,
-                permission=tool.spec.permission, secrets=secrets,
-            )
-            if decision == "denied":
-                raise SideEffectConfirmationDenied(name)
-            if decision == "ask":
-                pending = self.confirmations.latest_for_turn(session_id, turn_id)
-                summary = pending["summary"] if pending else json.dumps(arguments, ensure_ascii=False)[:200]
-                raise SideEffectConfirmationRequired(
-                    name, summary,
-                    approval_id=pending["approval_id"] if pending else "",
-                    permission=tool.spec.permission,
-                    arguments_preview=pending.get("arguments") if pending else None,
+            guardrail_hit = ""
+            if name in DESKTOP_LEASE_TOOLS and callable(self.sensitive_guardrail_checker):
+                target_arg = str(arguments.get("target") or "") if isinstance(arguments, dict) else ""
+                guardrail_hit = str(self.sensitive_guardrail_checker(target=target_arg) or "")
+            if name in DESKTOP_LEASE_TOOLS and desktop_mode == "auto" and not guardrail_hit:
+                confirmed = True
+            else:
+                decision = self.confirmations.authorize(
+                    session_id, turn_id, name, arguments,
+                    permission=tool.spec.permission, secrets=secrets,
                 )
-            confirmed = True
+                if decision == "denied":
+                    raise SideEffectConfirmationDenied(name)
+                if decision == "ask":
+                    pending = self.confirmations.latest_for_turn(session_id, turn_id)
+                    summary = pending["summary"] if pending else json.dumps(arguments, ensure_ascii=False)[:200]
+                    if guardrail_hit:
+                        summary = f"[高敏应用护栏: {guardrail_hit}] {summary}"
+                    raise SideEffectConfirmationRequired(
+                        name, summary,
+                        approval_id=pending["approval_id"] if pending else "",
+                        permission=tool.spec.permission,
+                        arguments_preview=pending.get("arguments") if pending else None,
+                    )
+                confirmed = True
         result = await registry.call(name, arguments, confirmed=confirmed, trace=trace)
         return redact_value(result, secrets)
 

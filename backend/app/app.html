@@ -1,13 +1,22 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-appearance="classic">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="light dark">
+  <meta name="color-scheme" content="light">
   <title>小圆</title>
+  <link rel="icon" type="image/svg+xml" href="__APP_BASE_PATH__/assets/avatar-small.svg?v=__ASSET_VERSION__">
+  <link rel="icon" href="__APP_BASE_PATH__/favicon.ico?v=__ASSET_VERSION__" sizes="any">
+  <link rel="apple-touch-icon" href="__APP_BASE_PATH__/assets/workbench-avatar@2x.png?v=__ASSET_VERSION__">
   <meta name="app-base-path" content="__APP_BASE_PATH__">
+  <meta name="avatar-pack-url" content="__AVATAR_PACK_URL__">
+  <link rel="stylesheet" href="__APP_BASE_PATH__/ui/tokens/tokens.css?v=__ASSET_VERSION__">
+  <link rel="stylesheet" href="__APP_BASE_PATH__/ui/components/split-button/style.css?v=__ASSET_VERSION__">
+  <link rel="stylesheet" href="__APP_BASE_PATH__/ui/components/dropdown/style.css?v=__ASSET_VERSION__">
   <link rel="stylesheet" href="__APP_BASE_PATH__/app.css?v=__ASSET_VERSION__">
+  <link rel="stylesheet" href="__APP_BASE_PATH__/appearance.css?v=__ASSET_VERSION__">
   <script src="__APP_BASE_PATH__/paths.js?v=__ASSET_VERSION__" defer></script>
+  <script src="__APP_BASE_PATH__/ui/bot-avatar/bot-avatar.js?v=__ASSET_VERSION__" defer></script>
   <script src="__APP_BASE_PATH__/app.js?v=__ASSET_VERSION__" defer></script>
   <script src="__APP_BASE_PATH__/voice.js?v=__ASSET_VERSION__" defer></script>
 </head>
@@ -39,11 +48,16 @@
     <symbol id="i-laptop" viewBox="0 0 24 24"><path d="M20 16V7a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v9m16 0H4m16 0 1.28 2.55a1 1 0 0 1-.9 1.45H3.62a1 1 0 0 1-.9-1.45L4 16"/></symbol>
     <symbol id="i-list" viewBox="0 0 24 24"><path d="M3 12h.01"/><path d="M3 18h.01"/><path d="M3 6h.01"/><path d="M8 12h13"/><path d="M8 18h13"/><path d="M8 6h13"/></symbol>
     <symbol id="i-cloud-sun" viewBox="0 0 24 24"><path d="M12 2v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="M20 12h2"/><path d="m19.07 4.93-1.41 1.41"/><path d="M15.947 12.65a4 4 0 0 0-5.925-4.128"/><path d="M13 22H7a5 5 0 1 1 4.9-6H13a3 3 0 0 1 0 6Z"/></symbol>
+    <symbol id="i-more" viewBox="0 0 24 24"><circle cx="12" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.5" fill="currentColor" stroke="none"/><circle cx="5" cy="12" r="1.5" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-lock" viewBox="0 0 24 24"><rect width="14" height="10" x="5" y="11" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/></symbol>
+    <symbol id="i-shield-alert" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z"/><path d="M12 8v4"/><path d="M12 16h.01"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
   </svg>
   <div id="app-shell" class="app-shell">
     <aside id="sidebar" class="sidebar" aria-label="导航和会话">
       <div class="brand-band">
-        <a class="brand" href="__APP_BASE_PATH__/" data-view="chat"><span class="xy-avatar sm" aria-hidden="true"><span class="xy-avatar-eyes"><span></span><span></span></span><span class="xy-avatar-online"></span></span><strong>小圆</strong></a>
+        <a class="brand" href="__APP_BASE_PATH__/" data-view="chat"><span class="xy-avatar sm" aria-hidden="true"><img src="__APP_BASE_PATH__/assets/brand-silhouette.svg?v=__ASSET_VERSION__" alt="" width="30" height="30" decoding="async"></span><strong>小圆</strong></a>
         <button class="icon-button" id="collapse-sidebar" aria-label="收起侧栏"><svg><use href="#i-panel"/></svg></button>
       </div>
       <div class="sidebar-top-action">
@@ -55,19 +69,28 @@
       <div class="search" hidden><svg aria-hidden="true"><use href="#i-search"/></svg><input id="session-search" maxlength="200" type="search" placeholder="搜索对话" aria-label="搜索对话" autocomplete="off"></div>
       <div class="sidebar-footer">
         <button id="settings-button" class="footer-nav-btn" type="button" data-view="settings"><svg><use href="#i-settings"/></svg><span>设置</span></button>
-        <button id="theme-toggle" class="footer-nav-btn" type="button" aria-label="切换主题"><span id="theme-icon-wrap"><svg><use href="#i-theme"/></svg></span><span id="theme-label">主题</span></button>
       </div>
     </aside>
     <button id="sidebar-overlay" class="sidebar-overlay" aria-label="关闭导航" hidden></button>
     <main class="main-shell">
       <header class="toolbar">
-        <div class="toolbar-left"><button id="open-sidebar" class="icon-button" aria-label="展开侧栏"><svg><use href="#i-panel"/></svg></button><div class="breadcrumb"><span class="breadcrumb-root">小圆</span><span class="breadcrumb-sep">/</span><span id="view-title">新对话</span></div><form id="rename-form" hidden><label class="sr-only" for="rename-title">会话名称</label><input id="rename-title" maxlength="80" required><button type="submit" class="text-button">保存</button><button id="cancel-rename" type="button" class="text-button">取消</button></form></div>
-        <div class="toolbar-right"><button id="rename-session" class="icon-button thread-action" aria-label="重命名对话" title="重命名对话" disabled><svg><use href="#i-edit"/></svg></button><button id="export-session" class="icon-button thread-action" aria-label="导出对话" title="导出 Markdown" disabled><svg><use href="#i-download"/></svg></button><button id="delete-session" class="icon-button thread-action" aria-label="删除对话" title="删除对话" disabled><svg><use href="#i-trash"/></svg></button>
-          <div id="runtime-status-pills" role="group" aria-label="终端连接状态">
-            <button id="runtime-hardware" class="runtime-status-pill" type="button" data-device-tab-link="hardware" aria-label="硬件：状态待确认"><svg aria-hidden="true"><use href="#i-cpu"/></svg><span>硬件</span><span class="runtime-status-text">—</span></button>
-            <button id="runtime-desktop" class="runtime-status-pill" type="button" data-device-tab-link="desktop" aria-label="电脑：状态待确认"><svg aria-hidden="true"><use href="#i-laptop"/></svg><span>电脑</span><span class="runtime-status-text">—</span></button>
+        <div class="toolbar-left">
+          <button id="open-sidebar" class="icon-button" aria-label="展开侧栏"><svg><use href="#i-panel"/></svg></button>
+          <span id="view-title" class="toolbar-title">小圆</span>
+          <div id="session-more-wrap" class="ui-dd1 toolbar-dropdown" hidden>
+            <button id="session-more-btn" class="icon-button" type="button" aria-label="对话操作" aria-expanded="false" aria-haspopup="menu"><svg><use href="#i-more"/></svg></button>
+            <div id="session-more-menu" class="ui-dd1-menu toolbar-dd-menu" role="menu" hidden>
+              <button id="rename-session" type="button" role="menuitem"><span>重命名</span></button>
+              <button id="export-session" type="button" role="menuitem"><span>导出 Markdown</span></button>
+              <div class="ui-dd1-sep"></div>
+              <button id="delete-session" type="button" class="is-danger" role="menuitem"><span>删除对话</span></button>
+            </div>
           </div>
-          <button id="stop-turn" class="btn-sticker red ic-sm stop-all" type="button" aria-label="停止执行" title="停止"><svg><use href="#i-stop"/></svg><span>停止</span></button>
+          <form id="rename-form" hidden><label class="sr-only" for="rename-title">会话名称</label><input id="rename-title" maxlength="80" required><button type="submit" class="text-button">保存</button><button id="cancel-rename" type="button" class="text-button">取消</button></form>
+        </div>
+        <div class="toolbar-right">
+          <button id="pause-desktop" class="secondary-button" type="button" aria-label="暂停或继续电脑操控" hidden>暂停接管</button>
+          <button id="stop-turn" class="btn-sticker red ic-sm stop-all" type="button" aria-label="停止执行" title="停止" hidden><svg><use href="#i-stop"/></svg><span>停止</span></button>
           <button id="model-button" class="model-button" title="配置模型" hidden><span id="model-label">未选择模型</span><svg><use href="#i-chevron"/></svg></button>
         </div>
       </header>
@@ -75,23 +98,82 @@
 
       <section id="chat-view" class="chat-view" aria-label="对话">
         <div id="chat-scroll" class="chat-scroll"><div id="empty-state" class="empty-state"><div class="welcome-card">
-          <div class="xy-avatar" style="width:52px;height:52px"><span class="xy-avatar-eyes" style="gap:8px"><span style="width:5px;height:7px"></span><span style="width:5px;height:7px"></span></span><span class="xy-avatar-online" style="width:13px;height:13px"></span></div>
-          <div class="welcome-title">你好，我是小圆</div>
-          <div class="suggestions" aria-label="示例提问">
-            <button type="button" class="btn-soft" data-prompt="查一下今天金价"><svg aria-hidden="true"><use href="#i-search"/></svg>查一下今天金价</button>
-            <button type="button" class="btn-soft" data-prompt="今天北京天气怎么样"><svg aria-hidden="true"><use href="#i-cloud-sun"/></svg>今天北京天气怎么样</button>
-            <button type="button" class="btn-soft" data-prompt="看看我的电脑屏幕"><svg aria-hidden="true"><use href="#i-laptop"/></svg>看看我的电脑屏幕</button>
-            <button type="button" class="btn-soft" data-prompt="帮我查一下个人知识库"><svg aria-hidden="true"><use href="#i-book"/></svg>帮我查一下个人知识库</button>
+          <div id="welcome-avatar-host" class="xy-avatar live" aria-hidden="true">
+            <svg class="xy-live-avatar" data-eye-track="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 112 112">
+              <g class="xy-layer-back">
+                <path d="M54 20 C51 12 56 6 65 7 C60 11 58 15 59 20 Z" fill="#FF8AA8"/>
+                <path d="M56 17 C83 17 98 35 98 60 C98 83 82 99 56 99 C30 99 14 83 14 60 C14 35 29 17 56 17 Z" fill="#FF8AA8"/>
+                <path d="M23 64 C23 82 36 96 56 96 C76 96 89 82 89 64 C89 46 75 35 56 35 C37 35 23 46 23 64 Z" fill="#E06B8B"/>
+              </g>
+              <g class="xy-layer-face">
+                <ellipse cx="56" cy="65.5" rx="32.5" ry="29.5" fill="#FFE4D1"/>
+              </g>
+              <g class="xy-layer-blush">
+                <ellipse cx="35" cy="75.5" rx="5.8" ry="3.3" fill="#FFA6B8"/>
+                <ellipse cx="77" cy="75.5" rx="5.8" ry="3.3" fill="#FFA6B8"/>
+              </g>
+              <g class="xy-layer-eyes">
+                <g class="xy-blink-wrap">
+                  <ellipse cx="42" cy="65.5" rx="5.6" ry="7.4" fill="#5B2340"/>
+                  <ellipse cx="70" cy="65.5" rx="5.6" ry="7.4" fill="#5B2340"/>
+                </g>
+              </g>
+              <g class="xy-layer-front">
+                <path d="M56 17 C81 17 95 34 95 58 C95 75 87 88 75 94 C82 85 86 73 85 59 C84 50 81 44 77 40 C75 46 73 51 69 55 C65 50 61 44 57 38 C56 45 56 51 58 56 C51 54 46 50 43 44 C43 49 44 53 46 56 C40 52 36 46 34 40 C31 46 28 52 27 59 C26 73 30 85 37 94 C25 88 17 75 17 58 C17 34 31 17 56 17 Z" fill="#FF8AA8"/>
+                <path d="M29.8 30.2 C30.3 26.8 31.2 24.2 32.8 22.2 L34.7 23.4 C33.4 25.2 32.7 27.5 32.2 30.6 Z" fill="#7A4E33"/>
+                <path d="M32.6 27.5 C35.6 24.0 40.6 23.6 43.6 26.2 C41.0 30.0 36.2 30.6 32.6 28.5 Z" fill="#48B868"/>
+                <path d="M31.0 29.6 C34.0 30.0 35.4 32.8 35.0 36.0 C34.7 38.0 36.0 40.2 35.6 43.4 C35.0 47.4 31.2 50.2 26.8 49.8 C22.4 49.4 19.6 45.8 20.4 41.8 C21.0 38.8 23.4 37.4 24.8 35.2 C26.2 33.0 27.8 29.2 31.0 29.6 Z" fill="#F4E059"/>
+              </g>
+            </svg>
           </div>
+          <div class="welcome-title">你好，我是小圆</div>
         </div></div><div id="messages" class="messages" aria-live="polite" aria-relevant="additions"></div></div>
         <div class="composer-wrap">
           <form id="chat-form" class="composer-box">
             <label class="sr-only" for="message">你的消息</label>
             <button id="voice-toggle" type="button" class="icon-btn mic-btn" aria-label="开始语音输入" aria-pressed="false" title="语音输入"><svg aria-hidden="true"><use href="#i-mic"/></svg></button>
-            <textarea id="message" maxlength="4000" rows="1" placeholder="输入消息…" required></textarea>
-            <button id="use-knowledge" type="button" class="knowledge-toggle" aria-pressed="false" title="检索 M5Stack 官方资料后回答"><svg aria-hidden="true"><use href="#i-search"/></svg><span>M5 资料</span></button>
+            <textarea id="message" maxlength="4000" rows="1" placeholder="说点什么，或输入指令…" required></textarea>
             <span id="composer-state" class="sr-only" role="status"></span>
             <span id="character-count" class="character-count"></span>
+            <div id="desktop-mode-control" class="composer-perm-wrap" data-online="false" data-mode="off">
+              <button type="button" class="composer-perm-pill" id="desktop-mode-trigger" aria-label="电脑操控权限" aria-expanded="false" aria-haspopup="menu">
+                <svg class="perm-pill-icon" aria-hidden="true"><use id="desktop-mode-icon" href="#i-lock"/></svg>
+                <span id="desktop-mode-label">未连接</span>
+                <svg class="perm-pill-chevron" aria-hidden="true"><use href="#i-chevron"/></svg>
+              </button>
+              <div class="composer-perm-popover" id="desktop-mode-menu" role="menu" hidden>
+                <div class="perm-pop-head">电脑操控权限</div>
+                <button type="button" class="perm-option" role="menuitemradio" data-desktop-mode="off" aria-checked="false">
+                  <svg class="perm-opt-icon" aria-hidden="true"><use href="#i-lock"/></svg>
+                  <span class="perm-opt-body">
+                    <span class="perm-opt-title">关闭</span>
+                    <span class="perm-opt-desc">禁止操作电脑，仅对话与问答</span>
+                  </span>
+                  <svg class="perm-opt-check" aria-hidden="true"><use href="#i-check"/></svg>
+                </button>
+                <button type="button" class="perm-option" role="menuitemradio" data-desktop-mode="confirm" aria-checked="false">
+                  <svg class="perm-opt-icon" aria-hidden="true"><use href="#i-shield"/></svg>
+                  <span class="perm-opt-body">
+                    <span class="perm-opt-title">需确认</span>
+                    <span class="perm-opt-desc">首次操控前确认，10 分钟闲置自动回关</span>
+                  </span>
+                  <svg class="perm-opt-check" aria-hidden="true"><use href="#i-check"/></svg>
+                </button>
+                <button type="button" class="perm-option" role="menuitemradio" data-desktop-mode="auto" aria-checked="false">
+                  <svg class="perm-opt-icon" aria-hidden="true"><use href="#i-shield-alert"/></svg>
+                  <span class="perm-opt-body">
+                    <span class="perm-opt-title">自由操控</span>
+                    <span class="perm-opt-desc">键鼠与应用免问直行，终端命令仍确认</span>
+                  </span>
+                  <svg class="perm-opt-check" aria-hidden="true"><use href="#i-check"/></svg>
+                </button>
+                <div class="perm-pop-sep"></div>
+                <button type="button" class="perm-manage-btn" role="menuitem" id="desktop-mode-manage">
+                  <svg class="perm-opt-icon" aria-hidden="true"><use href="#i-laptop"/></svg>
+                  <span>管理电脑节点…</span>
+                </button>
+              </div>
+            </div>
             <button id="send" class="btn-sticker yellow send-btn" type="submit" aria-label="发送消息" title="发送消息" disabled><svg><use href="#i-arrow"/></svg><span>发送</span></button>
           </form>
           <div class="composer-footnote"><button id="configure-link" class="text-button" hidden>连接你的 AI 服务</button><span id="context-note" class="sr-only" hidden>仅最近 6 轮参与上下文</span></div>
@@ -123,6 +205,28 @@
       <div id="settings-notice" class="notice" role="status" aria-live="polite" hidden></div>
       <div class="settings-dialog-body">
       <section id="settings-view" class="page-view" aria-label="助手" hidden><div class="page-content assistant-content">
+        <section id="appearance-pane" class="assistant-section card-soft" aria-label="界面外观">
+          <div class="card-soft-head"><h2 class="card-soft-title">界面外观</h2></div>
+          <div class="card-soft-body">
+            <div class="appearance-grid" role="group" aria-label="选择界面外观">
+              <button type="button" class="appearance-card" data-appearance-choice="classic" aria-pressed="true">
+                <div class="appearance-swatch sw-classic"><div class="appearance-swatch-bar"><span class="appearance-swatch-dot"></span><span class="appearance-swatch-line"></span></div><div class="appearance-swatch-cta"></div></div>
+                <div class="appearance-meta"><span class="appearance-name">经典</span><svg class="appearance-check" aria-hidden="true"><use href="#i-check"/></svg></div>
+                <span class="appearance-desc">暖黄贴纸与墨线边框</span>
+              </button>
+              <button type="button" class="appearance-card" data-appearance-choice="island" aria-pressed="false">
+                <div class="appearance-swatch sw-island"><div class="appearance-swatch-bar"><span class="appearance-swatch-dot"></span><span class="appearance-swatch-line"></span></div><div class="appearance-swatch-cta"></div></div>
+                <div class="appearance-meta"><span class="appearance-name">悬浮岛</span><svg class="appearance-check" aria-hidden="true"><use href="#i-check"/></svg></div>
+                <span class="appearance-desc">无分割线与圆润悬浮胶囊</span>
+              </button>
+              <button type="button" class="appearance-card" data-appearance-choice="swiss" aria-pressed="false">
+                <div class="appearance-swatch sw-swiss"><div class="appearance-swatch-bar"><span class="appearance-swatch-dot"></span><span class="appearance-swatch-line"></span></div><div class="appearance-swatch-cta"></div></div>
+                <div class="appearance-meta"><span class="appearance-name">瑞士网格</span><svg class="appearance-check" aria-hidden="true"><use href="#i-check"/></svg></div>
+                <span class="appearance-desc">锐利网格线与安全橙点缀</span>
+              </button>
+            </div>
+          </div>
+        </section>
         <form id="assistant-form"><fieldset id="role-fields" disabled>
           <section id="role-pane" class="assistant-section card-soft">
             <div class="card-soft-head"><h2 class="card-soft-title"><span class="ic-badge blue"><svg><use href="#i-user"/></svg></span>基本设定</h2></div>
@@ -497,18 +601,15 @@
   </div>
   <section id="voice-panel" class="voice-workspace" aria-label="语音对话" hidden>
     <header class="voice-header">
-      <div class="voice-wordmark"><span class="voice-dot" aria-hidden="true"></span><span>小圆语音</span></div>
+      <div class="voice-wordmark"><span class="xy-avatar xs" aria-hidden="true"><img src="__APP_BASE_PATH__/assets/brand-silhouette.svg?v=__ASSET_VERSION__" alt="" width="24" height="24" decoding="async"></span><span>小圆语音</span></div>
       <span id="voice-session-title" class="voice-session-title">当前对话</span>
     </header>
     <div class="voice-center">
       <div class="orb-stage">
         <span class="orb-ring" aria-hidden="true"></span>
         <span class="orb-ring ring-2" aria-hidden="true"></span>
-        <div id="voice-orb" class="voice-orb" data-state="idle" aria-hidden="true">
-          <span class="orb-blob orb-blob-1"></span>
-          <span class="orb-blob orb-blob-2"></span>
-          <span class="orb-blob orb-blob-3"></span>
-          <span class="voice-wave"><i></i><i></i><i></i><i></i><i></i></span>
+        <div id="voice-orb" class="voice-orb hw-orb" data-state="idle" aria-hidden="true">
+          <canvas id="voice-hw-canvas" width="128" height="128"></canvas>
         </div>
       </div>
       <p id="voice-stage" class="voice-stage" role="status" aria-live="polite">正在开启麦克风…</p>

@@ -1,6 +1,22 @@
 # 当前进度与证据
 
-更新时间：2026-11-25。**本文件是实跑/测试结果的唯一索引，不是当前执行清单**；当前版本、任务与暂停事项只看 [START](../START.md)。下方按时间保留过程，不删除早期失败，也不把旧“当前/下一步/未部署”当现行要求。
+更新时间：2026-12-11。**本文件是实跑/测试结果的唯一索引，不是当前执行清单**；当前版本、任务与暂停事项只看 [START](../START.md)。下方按时间保留过程，不删除早期失败，也不把旧“当前/下一步/未部署”当现行要求。
+
+## Phase 1/2A/2B 与全端视觉形象统一替换（2026-12-11）
+
+- **Mac 开发环境（Darwin `.venv` Python 3.12.13）实际运行与目视验收**：
+  - **全端视觉形象与图标替换**：
+    - 本地集成零依赖 `@bot-avatar/core@0.1.1`（MIT，`backend/app/ui/bot-avatar/bot-avatar.js`）并生成大圆脸 4 层透明 WebP 形象包 `backend/app/assets/xiaoyuan-pack.json`（37.7 KB），接入新建对话居中主形象（112px WebGL 2.5D 转头追眼 + 点击轮播互动）。
+    - 网页语音模式 `#voice-orb` 接入与 AtomS3R 硬件 100% 同源的 15 态纯透明无框精灵表实时播放器（`backend/app/assets/hw_sprites/*.png`，12.5 FPS）；重制硬件 `speaking.png`（全程笑眼 + 小嘴平滑开合，3.26 KB）与 `error.png`（柔和眨眼 + 闪烁 `!`，4.10 KB），修复 `voice.js` 对已精简 DOM 元素的空引用。
+    - 全端静态图标（浏览器 Favicon、侧栏/语音顶栏、对话消息头像、桌面配对页、悬浮条、macOS 菜单栏模板图标、Windows 托盘、Mac `.icns` / Win `.ico`）全部统一为极简圆润猫猫头胶囊眼单色剪影（纯透明无外框底板）。
+    - 硬件素材归档至 `firmware/assets/xiaoyuan_v2/`（21 态情绪 + 15 态 4 列精灵表），逐帧校验全部 15 张精灵表均为索引色（`2.70–4.63 KB`，全部 ≤ 5 KB）且非黑像素严格位于 `y=[20..102]` 安全区（不侵入 `y=0..18` 顶部时间与 `y=106..128` 底部状态文字），未编译未刷机。
+  - **本地校验与回归**：
+    - `.venv/bin/python scripts/lint_incremental.py` 通过（`ruff=8, pyright=118, baseline=146, new=0`）；
+    - `node --check backend/app/app.js`、`backend/app/voice.js`、`backend/app/ui/bot-avatar/bot-avatar.js` 全部通过；
+    - `.venv/bin/pytest tests/test_desktop_app.py tests/test_desktop_bridge.py -q` 实跑 **35 passed**；
+    - `TestClient` 核验 `/`、`/favicon.ico`、`/assets/*`、全部 15 张 `/assets/hw_sprites/*.png`、`/assets/xiaoyuan-pack.json`、`/ui/bot-avatar/bot-avatar.js` 均返回 `200`，路径穿越拦截返回 `404`；
+    - 本地浏览器 `http://127.0.0.1:8019/` 与交互概览页经用户实时目视验收确认通过（0 控制台报错）。
+  - **尚未实测项**：云端部署上线后的公网复验、Windows 真机 `pystray` 托盘与 `.ico` 渲染、AtomS3R 硬件真机后续接入。
 
 ## 实时主线切换、桌面操控云端实测与语音打断（2026-11-25）
 

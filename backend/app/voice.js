@@ -130,12 +130,14 @@
     el("message").hidden = enabled;
     el("message").required = !enabled;
     el("send").hidden = enabled;
-    el("use-knowledge").hidden = enabled;
+    const useKnowledge = el("use-knowledge");
+    if (useKnowledge) useKnowledge.hidden = enabled;
     el("voice-toggle").setAttribute("aria-pressed", String(enabled));
     el("voice-toggle").setAttribute("aria-label", enabled ? "切换到文字输入" : "开始语音输入");
     el("voice-toggle").title = enabled ? "文字输入" : "语音输入";
     el("voice-toggle").querySelector("use").setAttribute("href", enabled ? "#i-keyboard" : "#i-mic");
-    el("input-hint").hidden = enabled;
+    const inputHint = el("input-hint");
+    if (inputHint) inputHint.hidden = enabled;
     if (enabled) {
       clearTranscript();
       setVoiceTitle();

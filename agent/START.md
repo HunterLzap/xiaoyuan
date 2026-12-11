@@ -1,38 +1,44 @@
 # 当前工作入口
 
-更新：2026-11-25。本文只维护当前状态快照与操作边界；历史演进与原始实跑记录见 [progress](docs/progress.md)。
+更新：2026-12-11。本文只维护当前状态快照与操作边界；历史演进与原始实跑记录见 [progress](docs/progress.md)。
 
 ## 1. 版本与环境位置
 
 | 对象 | 当前状态 | 说明 |
 | --- | --- | --- |
-| 代码基线（`main`） | `a87a8a8`（Mac 开发，双推 Gitee + GitHub） | 2026-11-25 完成主线模型切换、原生联网合并、UI 极简重构、电脑操控闭环、轨迹详情与语音/网页打断电脑操控 |
+| 代码基线（`main`） | Mac 开发（双推 Gitee + GitHub，含 Phase 1 + Phase 2A/2B + 全端视觉形象统一替换） | 已完成 3 档电脑操控模式、纯浅色 3 套外观系统（`appearance.css`）、轻量桌面壳 `desktop_app/`、悬浮条/暂停接管/高敏应用护栏、全端新形象统一替换与文档同步（待云端部署上线） |
 | 云端生产 | `47.112.16.195`（`https://ryan406.online/xiaoyuan/`） | `/opt/xiaodan/current` 挂载 `/opt/xiaodan/shared/{.env,data,logs}`，通过 `deploy/release_from_git.sh` 从只读镜像仓原子更新 |
 | Windows 端 | `E:\xiaodan`（`main` 跟踪 GitHub `origin/main`） | 保留本机 `.env`、`data/` 与虚拟环境，负责本地语音/Windows 节点与真机联调 |
 | 硬件设备 | AtomS3R + Echo Base（已配对并接云） | 沿用现有固件（2.2.6 / `5ccb283` 基线），本阶段未修改或重刷固件 |
 
-## 2. 已实测与已上线能力（2026-11-25）
+## 2. 已实现与已上线能力（2026-12-10）
 
 1. **实时主线切换至百炼 `qwen-audio-3.1-realtime-flash`**：
    - 支持百炼 `voice-enrollment` 音色复刻并已成功复刻塔菲音色；顶层 `voice`、`pcm`、`fun-asr` 转写与 `output_text` 多轮对话修复已在网页端实测通过。
    - 启用百炼内置联网搜索（`enable_search` + `search_options.enable_source`），天气查询已合并进原生联网搜索（无独立默认城市配置，缺城市时由模型追问），云端实测金价与天气问答可用。
    - 候选工具 ≤ 5 时跳过额外加载，过滤内置 `web_search`/`get_weather` 防冲突，并针对短“这就去查”空口承诺自动追加一次续问。
-2. **跨平台个人电脑操控已打通（Mac 云端端到端实测通过）**：
-   - `desktop_node` 已通过 `wss://ryan406.online/xiaoyuan/desktop/v1/` 从 `ryandeMacBook-Air.local`（1470×956）直连云端上线。
-   - 支持 Set-of-Mark（SoM）高亮编号截图 + 系统控件树（macOS `AXUIElement` / Windows UIA）+ 百炼原生视觉多模态直连（`qwen3.8-max-0902` / `qwen3.5-plus` 等，`enable_thinking: False`）+ 首步交互确认卡片与 3 分钟同任务免问租约 + 本地点击穿透悬浮边框/顶部 HUD。
-   - 云端实测 `qwen3.8-max-0902` 操控 Mac 打开 Antigravity 并在当前会话输入并发送消息成功。
-3. **网页工作台、设备页与记录轨迹升级**：
-   - 「模型」页精简为「日常对话与语音」「电脑操控模型（含 `测试` 按钮）」两张卡片，折叠「高级设置」仅保留 3 项可调参数（`人声灵敏度阈值`、`按需发工具`、`工具等待播报首响`）；「联网搜索」卡片精简为开关 + `测试` 按钮。
-   - 消息「详情」展示 **等待耗时（`first_response_ms`）**、模型/来源与 Token 明细，去除估算费用与冗长提示。
-   - 公网「设备 → 电脑」页面优先展示在线/离线电脑卡片（基于 `/health` 零密钥只读 `desktop_nodes`），2 步带复制按钮的接入命令默认折叠且令牌不含尖括号。
-   - 「记录」分为 4 页签：**对话历史**（按会话聚合并对齐侧栏标题，详情为左树右详「Agent 执行轨迹」视图）、**知识库**（`kb_only=true` 仅检索）、**工具调用**、**异常**。
+2. **跨平台个人电脑操控与 3 档操控模式（Phase 1 已本地实现并通过 78 项回归）**：
+   - `desktop_node` 支持 `wss://ryan406.online/xiaoyuan/desktop/v1/` 直连云端，支持 SoM 高亮编号截图 + 系统控件树（macOS `AXUIElement` / Windows UIA）+ 百炼原生视觉模型（`qwen3.8-max-0902` / `qwen3.5-plus` 等）+ 本地点击穿透悬浮 HUD。
+   - 升级为 **3 档操控模式**（`off` 关闭 / `confirm` 需确认 + 10 分钟闲置自动回关 / `auto` 自由操控，终端命令 `desktop_run_command` 与敏感凭证拦截在所有模式下仍强制生效），支持通过 `POST /api/desktop/mode` 与 WebSocket `set_mode`/`mode_state` 实时联动。
+3. **极简伴侣主界面与纯浅色 3 套外观系统**：
+   - 新建 `backend/app/appearance.css` 作为跨页面组件外观唯一事实来源，移除深色模式并清理 `app.css` 56 行死样式；在「设置 → 助手」顶部提供 **经典 / 悬浮岛 / 瑞士网格** 三套纯浅色外观切换并持久化；复用 `/Users/ryan/Documents/tools/UIHub` 零依赖组件到 `backend/app/ui/`。
+   - 顶栏精简为「侧栏开关 + 标题与 `···` 会话菜单（运行中右侧显示暂停接管与停止）」；左下角仅保留唯一一个「设置」按钮；空态移除示例提问按钮；底部输入栏仅留语音、输入框、向上弹出的 Agent「电脑操控权限」胶囊与发送按钮。
+   - 「模型」「联网搜索」「设备」「记录（4 页签：对话历史左树右详轨迹 / 知识库 / 工具调用 / 异常）」保持极简结构。
+4. **Mac/Windows 轻量桌面壳与标配体验（Phase 2A 已 Mac 实跑通过，Phase 2B 已通过 53 项回归）**：
+   - 单进程薄壳 `desktop_app/`（`pywebview` 原生窗口直连云端工作台 + macOS 原生菜单栏 / Windows `pystray` 托盘 3 档开关与急停 + 内嵌 `DesktopNodeController` + 首次粘贴令牌 0600 持久化 + 系统权限自检一键跳设置 + 开机自启）；启动命令 `.venv/bin/python -m desktop_app`。
+   - 落地全局快捷键悬浮条（`⌥+Space` / `Alt+Space` 呼出 Quick Bar）、操控中「暂停接管 / 继续操控」（`POST /api/desktop/pause` + 菜单栏/网页双入口）与高敏应用护栏（微信/飞书/钉钉/支付/邮件/钥匙串等在 `auto` 模式下自动降级强制确认）。
+5. **全端视觉形象与图标统一替换（2026-12-11 本地浏览器与回归实测通过）**：
+   - **工作台居中主形象**：本地集成零依赖 `@bot-avatar/core@0.1.1`（MIT，`backend/app/ui/bot-avatar/bot-avatar.js`）+ 512×512 无损 WebP 4 层大圆脸形象包 `backend/app/assets/xiaoyuan-pack.json`（37.7 KB），实现 WebGL 2.5D 立体转头、全页追眼、自然眨眼与点击轮播互动。
+   - **网页语音模式动态形象**：接入与 AtomS3R 硬件 100% 同源的 15 态纯透明无框精灵表播放器（`backend/app/assets/hw_sprites/*.png`，12.5 FPS），说话保持稳定笑眼 + 小嘴平滑开合，异常改为柔和眨眼 + 闪烁 `!`，底部 `#voice-stage` 实时展示各状态文字。
+   - **全端静态图标统一**：浏览器 Favicon、侧栏/语音左上角、对话消息头像、桌面壳配对页/悬浮条/macOS 菜单栏模板图标/Windows 托盘/Mac `.icns` & Win `.ico` 统一为极简圆润猫猫头胶囊眼单色剪影（纯透明无外框底板）。
+   - **硬件素材规范留底**：AtomS3R 21 态情绪与 15 态 4 列精灵表归档至 `firmware/assets/xiaoyuan_v2/`（全部 ≤ 4.63 KB、全帧严格位于 `y=20..102` 安全区，仅留底不编译不刷机）。
 
-## 3. 待实机 / 待验证与暂缓事项
+## 3. 待实机 / 待落地与暂缓事项
 
-- **待用户在云端/实机测试**：
-  - `a87a8a8` 新增的**语音与网页跨通道即时打断电脑操控**（在电脑执行任务时说“停止/别动了/住手/stop/关闭”或网页点击停止，立即取消 `tool_task` 与跨会话 `active_task`、撤回所有桌面租约、向桌端发送 `abort` 隐藏 HUD 并拒绝在途 RPC）：已完成本机增量 Lint（`new=0`）与 73 项自动化回归验证，待更新云端后配合真机或网页实时语音实测。
-  - AtomS3R 硬件真机在 `qwen-audio-3.1-realtime-flash` 下的连续语音对话、首声延时、`ack_cache` 首响播报及结束/唤醒循环，待用户实际开机讲话确认。
-- **待办（见 [roadmap](docs/roadmap.md)）**：云端每日自动备份异地目标与恢复演练；可选的本机 `desktop_node` 自启/快捷启动脚手架。
+- **下一步近期事项（见 [roadmap](docs/roadmap.md)）**：
+  - **云端发布与联调验收**：将最新 `main`（含 Phase 1 + Phase 2A/2B + 全端新形象）通过 `deploy/release_from_git.sh` 发布至云端，桌面壳直连云端验收新版界面、悬浮条与暂停接管。
+  - **桌面客户端打包（可选）**：将 `desktop_app/` 打包为双击运行的 Mac `.app` / Windows `.exe`（已备齐 `desktop_app/assets/app.icns` 与 `app.ico`）。
+- **待云端部署与真机实测**：语音与网页跨通道即时打断电脑操控、AtomS3R 硬件真机在新实时模型下的连续对话与打断听感、云端每日独立自动备份与恢复校验。
 - **用户明确暂缓**：云端语音回复整段随机卡顿暂不排查；固件新表情/动画实验暂不接入与重刷。
 
 ## 4. 接手操作边界

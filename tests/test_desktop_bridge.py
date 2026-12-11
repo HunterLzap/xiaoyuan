@@ -120,7 +120,7 @@ def test_desktop_admin_blocks_public_proxy(tmp_path):
         assert token not in health_res.text
         assert health_res.json()["desktop_nodes"] == [{
             "node_id": "offline-node", "name": "My Mac", "os": "macos",
-            "online": False, "is_default": False,
+            "online": False, "control_mode": "off", "is_default": False,
             "screen": {"width": 1470, "height": 956},
             "connected_at": None, "last_seen_at": None,
         }]
@@ -2128,3 +2128,89 @@ def test_confirmation_shortcircuit_drops_pretool_promise_text():
     conv = ToolConversation(_PromiseProvider(), ctx)
     res = asyncio.run(conv.complete([{"role": "system", "content": "sys"}, {"role": "user", "content": "打开计算器"}]))
     assert res.reply == "需要你确认一下：要我帮你打开 Calculator 吗？"
+
+
+def test_desktop_control_modes_and_idle_timeout(tmp_path):
+    from backend.app.desktop import DesktopHub, DesktopNodeConnection
+    from backend.app.tool_gateway import SideEffectConfirmationRequired, ToolGateway
+    from backend.app.tools import ToolRegistry, ToolSpec
+
+    sent: list[dict] = []
+
+    class _FakeWS:
+        async def send_json(self, payload):
+            sent.append(payload)
+
+    hub = DesktopHub(path=tmp_path / "desktop_nodes.json")
+    conn = DesktopNodeConnection(
+        ws=_FakeWS(), hub=hub, node_id="mac-test", name="Mac", os_name="macos",
+        control_mode="confirm", idle_timeout_seconds=600.0,
+    )
+    hub.active["mac-test"] = conn
+    hub.default_node_id = "mac-test"
+
+    assert hub.get_control_mode() == "confirm"
+    # Simulate 10-minute idle timeout in confirm mode -> auto switches to off.
+    assert conn.check_idle_timeout(now=conn.confirm_active_since + 601.0) is True
+    assert hub.get_control_mode() == "off"
+
+    # Switching modes pushes set_mode to node and off blocks RPC.
+    res_auto = asyncio.run(hub.set_control_mode("auto"))
+    assert res_auto["control_mode"] == "auto"
+    assert sent[-1] == {"type": "set_mode", "mode": "auto"}
+
+    res_off = asyncio.run(hub.set_control_mode("off"))
+    assert res_off["control_mode"] == "off"
+    assert {"type": "set_mode", "mode": "off"} in sent
+    assert sent[-1] == {"type": "abort"}
+    with pytest.raises(ProviderError) as off_err:
+        asyncio.run(conn.rpc("screenshot"))
+    assert off_err.value.code == "desktop_control_off"
+
+    # ToolGateway enforces 3-tier mode semantics: auto skips prompt for GUI/open but ALWAYS prompts for run_command.
+    class _StubTool:
+        def __init__(self, name):
+            self.spec = ToolSpec(name, name, {"type": "object", "properties": {}}, permission="write")
+            self.calls = 0
+
+        async def run(self, arguments, *, trace=None):
+            self.calls += 1
+            return {"ok": True}
+
+    open_tool = _StubTool("desktop_open")
+    cmd_tool = _StubTool("desktop_run_command")
+    reg = ToolRegistry([open_tool, cmd_tool])
+    gw = ToolGateway(desktop_mode_getter=hub.get_control_mode)
+    sid, tid = uuid4(), uuid4()
+
+    # off mode rejects desktop write tools immediately
+    with pytest.raises(ProviderError) as gw_off:
+        asyncio.run(gw.execute_conversational(reg, name="desktop_open", arguments={}, session_id=sid, turn_id=tid))
+    assert gw_off.value.code == "desktop_control_off"
+
+    # auto mode runs desktop_open without confirmation, but desktop_run_command still requires confirmation
+    asyncio.run(hub.set_control_mode("auto"))
+    out = asyncio.run(gw.execute_conversational(reg, name="desktop_open", arguments={}, session_id=sid, turn_id=tid))
+    assert out == {"ok": True}
+    assert open_tool.calls == 1
+    with pytest.raises(SideEffectConfirmationRequired) as cmd_req:
+        asyncio.run(gw.execute_conversational(reg, name="desktop_run_command", arguments={"command": "ls"}, session_id=sid, turn_id=tid))
+    assert cmd_req.value.tool_name == "desktop_run_command"
+
+    # API route /api/desktop/mode + /health + /ui/ static asset serving
+    settings = Settings(_env_file=None, api_key="", model="")
+    app = create_app(settings=settings, desktop_hub=hub)
+    with TestClient(app, base_url="http://localhost", client=("127.0.0.1", 50000)) as client:
+        h = client.get("/health").json()
+        assert h["desktop_control_mode"] == "auto"
+        assert h["desktop_nodes"][0]["control_mode"] == "auto"
+
+        sw = client.post("/api/desktop/mode", json={"mode": "confirm"}, headers={"x-local-settings": "1", "Origin": "http://localhost"})
+        assert sw.status_code == 200
+        assert sw.json()["control_mode"] == "confirm"
+
+        css_ok = client.get("/ui/tokens/tokens.css")
+        assert css_ok.status_code == 200
+        assert "--ui-bg" in css_ok.text
+        bad = client.get("/ui/../main.py")
+        assert bad.status_code == 404
