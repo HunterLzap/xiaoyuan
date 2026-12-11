@@ -315,7 +315,8 @@ def create_app(settings: Settings | None = None, provider: ChatProvider | None =
             if path not in open_paths and not path.startswith("/device"):
                 cookie_ok = gate.verify_cookie(request.cookies.get(PASSCODE_COOKIE_NAME))
                 client_ok = (path == "/api/releases/latest" or path.startswith("/downloads/")) and _has_valid_client_token(request)
-                if not cookie_ok and not client_ok:
+                ticket_ok = path.startswith("/downloads/") and gate.verify_download_ticket(path, request.query_params.get("ticket"))
+                if not cookie_ok and not client_ok and not ticket_ok:
                     accepts_html = "text/html" in (request.headers.get("accept") or "").lower()
                     is_browser_download = (
                         path.startswith("/downloads/")
@@ -805,6 +806,19 @@ def create_app(settings: Settings | None = None, provider: ChatProvider | None =
 
     class _PasscodeLoginBody(BaseModel):
         passcode: str = Field(default="", max_length=200)
+        next: str = Field(default="", max_length=500)
+
+    def _attach_download_ticket(url: str) -> str:
+        gate: PasscodeGate = app.state.passcode_gate
+        if not gate.enabled or not url:
+            return url
+        clean = url.split("?", 1)[0]
+        bp = startup_config.public_base_path.rstrip("/")
+        internal = clean[len(bp):] if bp and clean.startswith(bp + "/") else clean
+        if not internal.startswith("/downloads/"):
+            return url
+        ticket = gate.issue_download_ticket(internal)
+        return f"{clean}?ticket={urllib.parse.quote(ticket, safe='')}"
 
     @app.post("/api/auth/login", include_in_schema=False)
     async def auth_login(body: _PasscodeLoginBody, request: Request):
@@ -819,7 +833,11 @@ def create_app(settings: Settings | None = None, provider: ChatProvider | None =
             raise HTTPException(status_code=401, detail={"code": "invalid_passcode", "message": "口令不正确。"})
         gate.login_limiter.clear(ip)
         is_https = request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https" or startup_config.public_origin.startswith("https://")
-        resp = JSONResponse({"ok": True})
+        payload: dict[str, object] = {"ok": True}
+        nxt = (body.next or "").strip()
+        if nxt.startswith("/") and not nxt.startswith("//"):
+            payload["redirect_url"] = _attach_download_ticket(nxt)
+        resp = JSONResponse(payload)
         resp.set_cookie(
             key=PASSCODE_COOKIE_NAME,
             value=gate.issue_cookie_value(),
@@ -839,13 +857,23 @@ def create_app(settings: Settings | None = None, provider: ChatProvider | None =
 
     @app.get("/api/releases")
     async def list_releases():
-        return app.state.release_store.list_all(base_path=startup_config.public_base_path)
+        data = app.state.release_store.list_all(base_path=startup_config.public_base_path)
+        for p in (data.get("platforms") or {}).values():
+            latest = p.get("latest")
+            if isinstance(latest, dict) and latest.get("download_url"):
+                latest["download_url"] = _attach_download_ticket(latest["download_url"])
+            for item in p.get("history") or []:
+                if isinstance(item, dict) and item.get("download_url"):
+                    item["download_url"] = _attach_download_ticket(item["download_url"])
+        return data
 
     @app.get("/api/releases/latest")
     async def latest_release(platform: str = Query(..., description="macos-arm64 | windows-x64 | android")):
         if platform not in SUPPORTED_PLATFORMS:
             raise HTTPException(status_code=400, detail={"code": "invalid_platform", "message": "不支持的目标平台。"})
         item = app.state.release_store.get_latest(platform, base_path=startup_config.public_base_path)
+        if isinstance(item, dict) and item.get("download_url"):
+            item["download_url"] = _attach_download_ticket(item["download_url"])
         return {"platform": platform, "latest": item}
 
     @app.get("/api/releases/qr", include_in_schema=False)

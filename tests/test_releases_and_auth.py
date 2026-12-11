@@ -129,14 +129,26 @@ def test_passcode_gate_cookie_login_and_client_token_access(tmp_path: Path):
         r_wrong = client.post("/api/auth/login", json={"passcode": "nope"}, headers={"x-local-settings": "1"})
         assert r_wrong.status_code == 401
 
-        # Correct passcode sets 30-day HttpOnly cookie and unlocks / and /download
-        r_ok = client.post("/api/auth/login", json={"passcode": "my-secret-pass"}, headers={"x-local-settings": "1"})
+        # Correct passcode sets 30-day HttpOnly cookie and returns ticketed redirect_url for /downloads/...
+        r_ok = client.post(
+            "/api/auth/login",
+            json={"passcode": "my-secret-pass", "next": dl_url},
+            headers={"x-local-settings": "1"},
+        )
         assert r_ok.status_code == 200
         assert "xy_access" in client.cookies
+        ticketed_url = r_ok.json().get("redirect_url", "")
+        assert "?ticket=" in ticketed_url
         assert client.get("/").status_code == 200
         assert client.get("/download").status_code == 200
         assert client.get("/api/releases").status_code == 200
         assert client.get("/api/releases/qr?platform=android").status_code == 200
+
+        # Cookie-less mobile DownloadManager can download APK with the short-lived signed ticket
+        with TestClient(app, base_url="http://localhost", client=("127.0.0.1", 50001)) as dm_client:
+            r_dm = dm_client.get(ticketed_url)
+            assert r_dm.status_code == 200 and r_dm.content == payload
+            assert dm_client.get(f"{dl_url}?ticket=123.invalid").status_code == 401
 
 
 def test_updater_semver_comparison():

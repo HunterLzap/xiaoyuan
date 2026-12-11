@@ -130,6 +130,28 @@ class PasscodeGate:
         expected = hmac.new(self._signing_key, payload.encode("ascii"), hashlib.sha256).hexdigest()
         return secrets.compare_digest(sig.encode("ascii"), expected.encode("ascii"))
 
+    def issue_download_ticket(self, download_path: str, *, ttl_seconds: int = 300, now: int | None = None) -> str:
+        """Issue a short-lived HMAC ticket scoped to a single /downloads/... path (for mobile DownloadManager)."""
+        exp = (int(time.time()) if now is None else now) + max(30, ttl_seconds)
+        payload = f"dl:{exp}:{download_path}"
+        sig = hmac.new(self._signing_key, payload.encode("utf-8"), hashlib.sha256).hexdigest()[:32]
+        return f"{exp}.{sig}"
+
+    def verify_download_ticket(self, download_path: str, ticket: str | None, *, now: int | None = None) -> bool:
+        if not self._passcode:
+            return True
+        if not ticket or ticket.count(".") != 1:
+            return False
+        exp_str, sig = ticket.split(".", 1)
+        if not exp_str.isdigit() or len(sig) != 32:
+            return False
+        cur = int(time.time()) if now is None else now
+        if int(exp_str) < cur:
+            return False
+        payload = f"dl:{exp_str}:{download_path}"
+        expected = hmac.new(self._signing_key, payload.encode("utf-8"), hashlib.sha256).hexdigest()[:32]
+        return secrets.compare_digest(sig.encode("ascii"), expected.encode("ascii"))
+
 
 class ReleaseStore:
     """File-backed release registry storing up to MAX_KEPT_PER_PLATFORM artifacts per platform."""

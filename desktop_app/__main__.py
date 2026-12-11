@@ -6,8 +6,8 @@ import logging
 from pathlib import Path
 import sys
 
-from .app import XiaoyuanDesktopApp
-from .config import DEFAULT_CONFIG_PATH
+from desktop_app.app import XiaoyuanDesktopApp
+from desktop_app.config import DEFAULT_CONFIG_PATH
 
 
 def main(argv: list[str] | None = None) -> int:

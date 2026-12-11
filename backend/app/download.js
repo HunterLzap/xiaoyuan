@@ -23,28 +23,31 @@
       err.textContent = "";
       const code = (input.value || "").trim();
       if (!code) return;
-      btn.disabled = true;
-      try {
-        const res = await fetch(`${base}/api/auth/login`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json", "x-local-settings": "1" },
-          body: JSON.stringify({ passcode: code }),
-        });
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok) {
-          err.textContent = data?.detail?.message || "口令错误，请重试。";
-          input.select();
-          return;
-        }
         const params = new URLSearchParams(window.location.search);
         const next = params.get("next") || `${base}/`;
         const safeNext = next.startsWith("/") && !next.startsWith("//") ? next : `${base}/`;
-        window.location.replace(safeNext);
-      } catch {
-        err.textContent = "网络异常，请稍后重试。";
-      } finally {
-        btn.disabled = false;
-      }
+        btn.disabled = true;
+        try {
+          const res = await fetch(`${base}/api/auth/login`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json", "x-local-settings": "1" },
+            body: JSON.stringify({ passcode: code, next: safeNext }),
+          });
+          const data = await res.json().catch(() => ({}));
+          if (!res.ok) {
+            err.textContent = data?.detail?.message || "口令错误，请重试。";
+            input.select();
+            return;
+          }
+          const target = typeof data?.redirect_url === "string" && data.redirect_url.startsWith("/") && !data.redirect_url.startsWith("//")
+            ? data.redirect_url
+            : safeNext;
+          window.location.replace(target);
+        } catch {
+          err.textContent = "网络异常，请稍后重试。";
+        } finally {
+          btn.disabled = false;
+        }
     });
     return;
   }
