@@ -103,9 +103,18 @@ def test_passcode_gate_cookie_login_and_client_token_access(tmp_path: Path):
         r_dl_page = client.get("/download", follow_redirects=False)
         assert r_dl_page.status_code == 302 and "/login" in r_dl_page.headers["location"]
 
-        # Unauthenticated API & download blocked with 401
+        # Unauthenticated API & non-browser download blocked with 401
         assert client.get("/api/releases").status_code == 401
         assert client.get(dl_url).status_code == 401
+        # Mobile browser scanning QR hits /downloads/... with Accept: text/html -> 302 to /login?next=...
+        r_qr_browser = client.get(
+            dl_url,
+            headers={"Accept": "text/html,application/xhtml+xml,*/*;q=0.8"},
+            follow_redirects=False,
+        )
+        assert r_qr_browser.status_code == 302
+        assert "/login?next=" in r_qr_browser.headers["location"]
+        assert "xiaoyuan.apk" in r_qr_browser.headers["location"]
 
         # Paired desktop_node Bearer token CAN check latest & download behind passcode!
         r_chk = client.get(

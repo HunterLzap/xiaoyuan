@@ -15,8 +15,25 @@ android {
         applicationId = "com.ryan406.xiaoyuan"
         minSdk = 26
         targetSdk = 35
-        versionCode = 1
-        versionName = "1.0"
+        val resolvedVersionName = (project.findProperty("appVersionName") as? String)
+            ?.trim()
+            ?.removePrefix("v")
+            ?.takeIf { it.isNotEmpty() }
+            ?: run {
+                val versionFile = rootProject.file("../desktop_app/version.py")
+                val match = if (versionFile.exists()) {
+                    Regex("""APP_VERSION\s*=\s*["']([^"']+)["']""").find(versionFile.readText())
+                } else {
+                    null
+                }
+                match?.groupValues?.getOrNull(1)?.trim()?.removePrefix("v") ?: "0.1.2"
+            }
+        val semverParts = resolvedVersionName.substringBefore("-").split(".").mapNotNull { it.toIntOrNull() }
+        val major = semverParts.getOrElse(0) { 0 }
+        val minor = semverParts.getOrElse(1) { 1 }
+        val patch = semverParts.getOrElse(2) { 0 }
+        versionCode = maxOf(1, major * 10000 + minor * 100 + patch)
+        versionName = resolvedVersionName
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

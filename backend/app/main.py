@@ -316,7 +316,13 @@ def create_app(settings: Settings | None = None, provider: ChatProvider | None =
                 cookie_ok = gate.verify_cookie(request.cookies.get(PASSCODE_COOKIE_NAME))
                 client_ok = (path == "/api/releases/latest" or path.startswith("/downloads/")) and _has_valid_client_token(request)
                 if not cookie_ok and not client_ok:
-                    if path in {"/", "/settings", "/devices", "/download"}:
+                    accepts_html = "text/html" in (request.headers.get("accept") or "").lower()
+                    is_browser_download = (
+                        path.startswith("/downloads/")
+                        and accepts_html
+                        and not request.headers.get("authorization")
+                    )
+                    if path in {"/", "/settings", "/devices", "/download"} or is_browser_download:
                         bp = startup_config.public_base_path.rstrip("/")
                         nxt = urllib.parse.quote(f"{bp}{path}", safe="/")
                         return RedirectResponse(url=f"{bp}/login?next={nxt}", status_code=302)

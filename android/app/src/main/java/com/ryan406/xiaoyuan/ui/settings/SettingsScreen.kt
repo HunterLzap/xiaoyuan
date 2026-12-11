@@ -1,7 +1,9 @@
 package com.ryan406.xiaoyuan.ui.settings
 
 import android.content.Context
+import android.content.Intent
 import android.media.MediaPlayer
+import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -26,6 +28,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -63,6 +66,12 @@ fun SettingsScreen(viewModel: SettingsViewModel, onBack: () -> Unit) {
     val state by viewModel.state.collectAsState()
     val context = LocalContext.current
     val settings = state.settings
+    val appVersion = remember(context) {
+        runCatching {
+            @Suppress("DEPRECATION")
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName
+        }.getOrNull()?.takeIf { it.isNotBlank() } ?: "0.1.2"
+    }
 
     LaunchedEffect(state.message) {
         if (state.message != null) {
@@ -190,6 +199,48 @@ fun SettingsScreen(viewModel: SettingsViewModel, onBack: () -> Unit) {
                     }
                     Spacer(Modifier.width(8.dp))
                     XyPrimaryButton("测试连接", viewModel::saveAndTestConnection)
+                }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("应用版本", color = colors.textPrimary, fontSize = 13.sp)
+                        Text("v$appVersion", color = colors.textMuted, fontSize = 11.5.sp)
+                    }
+                    XySecondaryButton(
+                        text = if (state.checkingUpdate) "检查中…" else "检查更新",
+                        onClick = { viewModel.checkForUpdate(appVersion) },
+                    )
+                }
+                val latest = state.latestRelease
+                val downloadUrl = state.updateDownloadUrl
+                if (latest != null && !downloadUrl.isNullOrBlank()) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "发现新版本 v${latest.version}",
+                                color = colors.textPrimary,
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            )
+                            if (latest.notes.isNotBlank()) {
+                                Text(
+                                    text = latest.notes,
+                                    color = colors.textMuted,
+                                    fontSize = 11.5.sp,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        XyPrimaryButton(
+                            text = "下载更新",
+                            onClick = {
+                                runCatching {
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(downloadUrl)))
+                                }
+                            },
+                        )
+                    }
                 }
             }
         }

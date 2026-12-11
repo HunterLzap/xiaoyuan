@@ -15,9 +15,18 @@ import com.ryan406.xiaoyuan.data.model.ToolEnabledUpdateRequest
 import com.ryan406.xiaoyuan.data.model.ToolsResponse
 import com.ryan406.xiaoyuan.data.model.TtsSettingsResponse
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 
-/** 设置仓库：读取/保存分组设置、TTS、测试、声音预览、工具开关。 */
+/** 云端最新 Android 客户端发布信息。 */
+data class AndroidReleaseInfo(
+    val version: String,
+    val downloadUrl: String,
+    val notes: String = "",
+)
+
+/** 设置仓库：读取/保存分组设置、TTS、测试、声音预览、工具开关与版本检查。 */
 class SettingsRepository(private val http: HttpSupport) {
 
     private val json = http.json
@@ -84,5 +93,16 @@ class SettingsRepository(private val http: HttpSupport) {
             ToolsResponse.serializer(),
             http.sendJson("PUT", "/api/tools/$name/enabled", body),
         )
+    }
+
+    /** 查询云端最新 Android 客户端版本（`GET /api/releases/latest?platform=android`）。 */
+    suspend fun getLatestAndroidRelease(): AndroidReleaseInfo? {
+        val root = http.getJson("/api/releases/latest", listOf("platform" to "android")).jsonObject
+        val latest = root["latest"] as? JsonObject ?: return null
+        val version = latest["version"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        val downloadUrl = latest["download_url"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        if (version.isEmpty() || downloadUrl.isEmpty()) return null
+        val notes = latest["notes"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+        return AndroidReleaseInfo(version = version, downloadUrl = downloadUrl, notes = notes)
     }
 }

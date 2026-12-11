@@ -32,7 +32,7 @@
    - **网页语音模式动态形象**：接入与 AtomS3R 硬件 100% 同源的 15 态纯透明无框精灵表播放器（`backend/app/assets/hw_sprites/*.png`，12.5 FPS），说话保持稳定笑眼 + 小嘴平滑开合，异常改为柔和眨眼 + 闪烁 `!`，底部 `#voice-stage` 实时展示各状态文字。
    - **全端静态图标统一**：浏览器 Favicon、侧栏/语音左上角、对话消息头像、桌面壳配对页/悬浮条/macOS 菜单栏模板图标/Windows 托盘/Mac `.icns` & Win `.ico` 统一为极简圆润猫猫头胶囊眼单色剪影（纯透明无外框底板）。
    - **硬件素材规范留底**：AtomS3R 21 态情绪与 15 态 4 列精灵表归档至 `firmware/assets/xiaoyuan_v2/`（全部 ≤ 4.63 KB、全帧严格位于 `y=20..102` 安全区，仅留底不编译不刷机）。
-6. **30 天访问口令、云端版本管理器与三端自动发版（已上线，最新客户端标签 `v0.1.2`）**：
+6. **30 天访问口令、云端版本管理器与三端自动发版（已上线，最新客户端标签 `v0.1.3`）**：
    - 云端已启用 `AI_WEB_ACCESS_PASSCODE`（30 天 `HttpOnly` Cookie 保护整个工作台与下载）及 `AI_RELEASE_UPLOAD_TOKEN`（保护版本上传与回滚），右上角「获取应用」进入 `/download` 下载页（Mac / Windows / Android APK 扫码）。
    - **后续更新与发版规则（详见 [operations.md](docs/operations.md) 第 8 节）**：仅改网页/后端只需推 `main` + 云端跑 `release_from_git.sh`；改了 `desktop_app/`、`desktop_node/` 或 `android/` 时，同步更新 `desktop_app/version.py`、推 `main` 并打 `v*` 标签推送即可自动触发 GitHub Actions 三端编译上传云端与各端自更新。
 

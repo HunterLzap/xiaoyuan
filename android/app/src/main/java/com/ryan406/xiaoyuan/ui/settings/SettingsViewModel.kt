@@ -12,6 +12,8 @@ import com.ryan406.xiaoyuan.data.model.DesktopModelTestRequest
 import com.ryan406.xiaoyuan.data.model.QwenVoicePreviewRequest
 import com.ryan406.xiaoyuan.data.model.SettingsResponse
 import com.ryan406.xiaoyuan.data.model.SettingsUpdateRequest
+import com.ryan406.xiaoyuan.data.repository.AndroidReleaseInfo
+import com.ryan406.xiaoyuan.ui.util.AppVersionUtil
 import com.ryan406.xiaoyuan.ui.util.pickString
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -31,6 +33,9 @@ data class SettingsUiState(
     val advancedOpen: Boolean = false,
     val onDemandTools: Boolean = true,
     val announceFirstResponse: Boolean = true,
+    val checkingUpdate: Boolean = false,
+    val latestRelease: AndroidReleaseInfo? = null,
+    val updateDownloadUrl: String? = null,
     val message: String? = null,
     val error: String? = null,
 )
@@ -84,6 +89,46 @@ class SettingsViewModel(container: XiaoyuanAppContainer) : ViewModel() {
     fun setAppearance(appearance: AppAppearance) {
         _state.update { it.copy(appearance = appearance) }
         viewModelScope.launch { prefs.setAppearance(appearance) }
+    }
+
+    /** 检查云端是否有新版 Android APK。 */
+    fun checkForUpdate(currentVersion: String) {
+        if (_state.value.checkingUpdate) return
+        viewModelScope.launch {
+            _state.update { it.copy(checkingUpdate = true, error = null) }
+            runCatching { repo.getLatestAndroidRelease() }
+                .onSuccess { latest ->
+                    if (latest != null && AppVersionUtil.isNewerVersion(latest.version, currentVersion)) {
+                        val serverUrl = _state.value.serverUrl.ifBlank { prefs.serverUrl.first() }
+                        val fullUrl = AppVersionUtil.resolveDownloadUrl(serverUrl, latest.downloadUrl)
+                        _state.update {
+                            it.copy(
+                                checkingUpdate = false,
+                                latestRelease = latest,
+                                updateDownloadUrl = fullUrl,
+                                message = "发现新版本 v${latest.version}",
+                            )
+                        }
+                    } else {
+                        _state.update {
+                            it.copy(
+                                checkingUpdate = false,
+                                latestRelease = null,
+                                updateDownloadUrl = null,
+                                message = "当前已是最新版本 (v$currentVersion)",
+                            )
+                        }
+                    }
+                }
+                .onFailure { e ->
+                    _state.update {
+                        it.copy(
+                            checkingUpdate = false,
+                            error = e.message ?: "检查更新失败",
+                        )
+                    }
+                }
+        }
     }
 
     /** 保存服务器地址并测试连接。 */
