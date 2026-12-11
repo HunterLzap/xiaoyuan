@@ -15,7 +15,7 @@ import urllib.parse
 from fastapi import FastAPI, HTTPException, Query, Request, Response, WebSocket, WebSocketDisconnect
 from .realtime import RealtimeTurn
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, StreamingResponse
 from pydantic import BaseModel, Field, StringConstraints
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
@@ -51,6 +51,14 @@ from .tts import (CLONE_MODEL, PRESET_VOICES, TTSProvider, build_tts_provider,
 from .voice_profiles import BUSINESS_STATE_FIELDS, VoiceProfileStore
 from .web_search import close_web_search_client
 from .desktop import DesktopHub, mount_desktop_admin_routes
+from .releases import (
+    MAX_RELEASE_BYTES,
+    PASSCODE_COOKIE_NAME,
+    PASSCODE_MAX_AGE_SECONDS,
+    PasscodeGate,
+    ReleaseStore,
+    SUPPORTED_PLATFORMS,
+)
 from .devices import DeviceHub, DeviceSetup, DevicePreferences
 from .voice_transport import DeviceVoice, VoiceStreamingResponse, sse
 from .speech_bridge import SpeechRecognizer, SPEECH_PYTHON
@@ -189,6 +197,8 @@ def create_app(settings: Settings | None = None, provider: ChatProvider | None =
 
     app = FastAPI(title="AtomS3R AI Assistant", version="0.2.0", lifespan=lifespan,
                   root_path=startup_config.public_base_path)
+    app.state.release_store = ReleaseStore(startup_config.releases_dir)
+    app.state.passcode_gate = PasscodeGate(startup_config.web_access_passcode.get_secret_value())
 
     def _asset_version() -> str:
         base = Path(__file__).parent
@@ -203,6 +213,44 @@ def create_app(settings: Settings | None = None, provider: ChatProvider | None =
                 if child.is_file() and child.suffix in {".css", ".js"}:
                     stamps.append(int(child.stat().st_mtime))
         return str(max(stamps) if stamps else 1)
+
+    def _render_html_page(filename: str) -> HTMLResponse:
+        content = Path(__file__).with_name(filename).read_text(encoding="utf-8")
+        html = (
+            content.replace("__APP_BASE_PATH__", startup_config.public_base_path)
+            .replace("__ASSET_VERSION__", _asset_version())
+        )
+        return HTMLResponse(html, headers={"Cache-Control": "no-cache", "X-Robots-Tag": "noindex, nofollow"})
+
+    def _client_ip(request: Request) -> str:
+        fwd = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
+        if fwd:
+            return fwd
+        return request.client.host if request.client else "unknown"
+
+    def _bearer_token(request: Request) -> str:
+        auth = request.headers.get("authorization") or ""
+        if auth.lower().startswith("bearer "):
+            return auth[7:].strip()
+        return ""
+
+    def _has_valid_upload_token(request: Request) -> bool:
+        expected = startup_config.release_upload_token.get_secret_value().strip()
+        supplied = _bearer_token(request)
+        if not expected or not supplied:
+            return False
+        return secrets.compare_digest(supplied.encode("utf-8"), expected.encode("utf-8"))
+
+    def _has_valid_client_token(request: Request) -> bool:
+        if _has_valid_upload_token(request):
+            return True
+        supplied = _bearer_token(request)
+        if not supplied:
+            return False
+        hub = getattr(app.state, "desktop", None)
+        if hub is None or not hasattr(hub, "authorized"):
+            return False
+        return bool(hub.authorized(supplied))
 
     def app_page():
         content = Path(__file__).with_name("app.html").read_text(encoding="utf-8")
@@ -230,7 +278,8 @@ def create_app(settings: Settings | None = None, provider: ChatProvider | None =
         except ValueError:
             local = False
         public = startup_config.public_origin
-        if public:
+        is_release_write = request.url.path in {"/api/releases/upload", "/api/releases/activate"}
+        if public and not is_release_write:
             supplied = request.headers.get("x-assistant-admin", "")
             expected = startup_config.admin_proxy_token.get_secret_value()
             if not local or not secrets.compare_digest(supplied.encode("utf-8"), expected.encode("ascii")):
@@ -244,8 +293,8 @@ def create_app(settings: Settings | None = None, provider: ChatProvider | None =
                 return JSONResponse(status_code=403, content={"detail": {
                     "code": "invalid_origin", "message": "请求必须来自已登录的同源管理页面。",
                 }})
-        elif (request.url.path in {"/settings", "/knowledge", "/devices"}
-              or request.url.path.startswith(("/api/settings", "/api/assistant", "/api/knowledge", "/api/tools", "/api/insights", "/api/devices", "/api/voice", "/api/approvals", "/api/desktop"))):
+        elif (not public and (request.url.path in {"/settings", "/knowledge", "/devices"}
+              or request.url.path.startswith(("/api/settings", "/api/assistant", "/api/knowledge", "/api/tools", "/api/insights", "/api/devices", "/api/voice", "/api/approvals", "/api/desktop")))):
             origin = request.headers.get("origin")
             invalid_origin = origin is not None and origin != str(request.base_url).rstrip("/")
             missing_header = request.method not in {"GET", "HEAD", "OPTIONS"} and request.headers.get("x-local-settings") != "1"
@@ -253,12 +302,36 @@ def create_app(settings: Settings | None = None, provider: ChatProvider | None =
                 return JSONResponse(status_code=403, content={"detail": {
                     "code": "local_only", "message": "配置和连接测试仅允许本机同源访问。",
                 }})
+
+        gate: PasscodeGate = app.state.passcode_gate
+        if gate.enabled:
+            path = request.url.path
+            open_paths = {
+                "/health", "/favicon.ico", "/login", "/download.js",
+                "/api/auth/login", "/api/auth/logout",
+                "/api/releases/upload", "/api/releases/activate",
+                "/assets/brand-silhouette.svg", "/assets/avatar-small.svg",
+            }
+            if path not in open_paths and not path.startswith("/device"):
+                cookie_ok = gate.verify_cookie(request.cookies.get(PASSCODE_COOKIE_NAME))
+                client_ok = (path == "/api/releases/latest" or path.startswith("/downloads/")) and _has_valid_client_token(request)
+                if not cookie_ok and not client_ok:
+                    if path in {"/", "/settings", "/devices", "/download"}:
+                        bp = startup_config.public_base_path.rstrip("/")
+                        nxt = urllib.parse.quote(f"{bp}{path}", safe="/")
+                        return RedirectResponse(url=f"{bp}/login?next={nxt}", status_code=302)
+                    return JSONResponse(status_code=401, content={"detail": {
+                        "code": "passcode_required", "message": "请先输入访问口令。",
+                    }})
+
         response = await call_next(request)
         response.headers["Cache-Control"] = "no-store"
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"
         response.headers["Permissions-Policy"] = "microphone=(self), camera=()"
-        if (request.url.path in {"/", "/settings", "/devices", "/settings.js", "/paths.js", "/app.js", "/voice.js", "/app.css", "/appearance.css"}
+        if gate.enabled or request.url.path in {"/download", "/login"} or request.url.path.startswith(("/downloads/", "/api/releases")):
+            response.headers["X-Robots-Tag"] = "noindex, nofollow"
+        if (request.url.path in {"/", "/settings", "/devices", "/download", "/login", "/settings.js", "/paths.js", "/app.js", "/voice.js", "/download.js", "/app.css", "/appearance.css"}
                 or request.url.path.startswith("/ui/")):
             response.headers["Content-Security-Policy"] = (
                 "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
@@ -708,6 +781,161 @@ def create_app(settings: Settings | None = None, provider: ChatProvider | None =
     @app.get("/settings", include_in_schema=False)
     async def settings_page():
         return app_page()
+
+    @app.get("/login", include_in_schema=False)
+    async def login_page():
+        if not app.state.passcode_gate.enabled:
+            bp = startup_config.public_base_path.rstrip("/")
+            return RedirectResponse(url=f"{bp}/", status_code=302)
+        return _render_html_page("login.html")
+
+    @app.get("/download", include_in_schema=False)
+    async def download_page():
+        return _render_html_page("download.html")
+
+    @app.get("/download.js", include_in_schema=False)
+    async def download_script():
+        return FileResponse(Path(__file__).with_name("download.js"), media_type="text/javascript", headers={"Cache-Control": "no-cache"})
+
+    class _PasscodeLoginBody(BaseModel):
+        passcode: str = Field(default="", max_length=200)
+
+    @app.post("/api/auth/login", include_in_schema=False)
+    async def auth_login(body: _PasscodeLoginBody, request: Request):
+        gate: PasscodeGate = app.state.passcode_gate
+        if not gate.enabled:
+            return {"ok": True}
+        ip = _client_ip(request)
+        if not gate.login_limiter.allow(ip, record=False):
+            raise HTTPException(status_code=429, detail={"code": "rate_limited", "message": "尝试次数过多，请 15 分钟后再试。"})
+        if not gate.verify_passcode(body.passcode):
+            gate.login_limiter.record(ip)
+            raise HTTPException(status_code=401, detail={"code": "invalid_passcode", "message": "口令不正确。"})
+        gate.login_limiter.clear(ip)
+        is_https = request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https" or startup_config.public_origin.startswith("https://")
+        resp = JSONResponse({"ok": True})
+        resp.set_cookie(
+            key=PASSCODE_COOKIE_NAME,
+            value=gate.issue_cookie_value(),
+            max_age=PASSCODE_MAX_AGE_SECONDS,
+            httponly=True,
+            samesite="lax",
+            secure=is_https,
+            path=startup_config.public_base_path or "/",
+        )
+        return resp
+
+    @app.post("/api/auth/logout", include_in_schema=False)
+    async def auth_logout():
+        resp = JSONResponse({"ok": True})
+        resp.delete_cookie(key=PASSCODE_COOKIE_NAME, path=startup_config.public_base_path or "/")
+        return resp
+
+    @app.get("/api/releases")
+    async def list_releases():
+        return app.state.release_store.list_all(base_path=startup_config.public_base_path)
+
+    @app.get("/api/releases/latest")
+    async def latest_release(platform: str = Query(..., description="macos-arm64 | windows-x64 | android")):
+        if platform not in SUPPORTED_PLATFORMS:
+            raise HTTPException(status_code=400, detail={"code": "invalid_platform", "message": "不支持的目标平台。"})
+        item = app.state.release_store.get_latest(platform, base_path=startup_config.public_base_path)
+        return {"platform": platform, "latest": item}
+
+    @app.get("/api/releases/qr", include_in_schema=False)
+    async def release_qr(request: Request, platform: str = Query(default="android")):
+        if platform not in SUPPORTED_PLATFORMS:
+            raise HTTPException(status_code=400, detail={"code": "invalid_platform", "message": "不支持的目标平台。"})
+        item = app.state.release_store.get_latest(platform, base_path=startup_config.public_base_path)
+        if not item:
+            raise HTTPException(status_code=404, detail={"code": "release_not_found", "message": "暂无可用安装包。"})
+        origin = startup_config.public_origin or str(request.base_url).rstrip("/")
+        full_url = f"{origin}{item['download_url']}"
+        try:
+            import io as _io
+            import segno  # type: ignore[import-not-found]
+            buf = _io.BytesIO()
+            segno.make(full_url, error="m").save(buf, kind="svg", xmldecl=False, scale=4, border=1, dark="#18181B")
+            return Response(content=buf.getvalue(), media_type="image/svg+xml")
+        except Exception:
+            fallback_svg = (
+                '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">'
+                '<rect width="128" height="128" rx="12" fill="#F4F4F6"/>'
+                '<text x="64" y="68" text-anchor="middle" font-size="12" fill="#6E6E73" font-family="sans-serif">请点左侧按钮下载</text>'
+                '</svg>'
+            )
+            return Response(content=fallback_svg, media_type="image/svg+xml")
+
+    @app.get("/downloads/{platform}/{version}/{filename}", include_in_schema=False)
+    async def download_release_file(platform: str, version: str, filename: str, request: Request):
+        store: ReleaseStore = app.state.release_store
+        if not store.download_limiter.allow(_client_ip(request)):
+            raise HTTPException(status_code=429, detail={"code": "rate_limited", "message": "下载过于频繁，请稍后再试。"})
+        target = store.resolve_download_file(platform, version, filename)
+        if target is None:
+            raise HTTPException(status_code=404, detail={"code": "release_not_found", "message": "安装包不存在。"})
+        media = "application/vnd.android.package-archive" if target.suffix.lower() == ".apk" else "application/octet-stream"
+        return FileResponse(
+            target,
+            media_type=media,
+            filename=target.name,
+            headers={"X-Robots-Tag": "noindex, nofollow"},
+        )
+
+    @app.post("/api/releases/upload", include_in_schema=False)
+    async def upload_release(
+        request: Request,
+        platform: str = Query(...),
+        version: str = Query(...),
+        filename: str = Query(...),
+        notes: str = Query(default=""),
+        sha256: str = Query(default=""),
+    ):
+        if not startup_config.release_upload_token.get_secret_value().strip():
+            raise HTTPException(status_code=503, detail={"code": "release_upload_disabled", "message": "未配置 AI_RELEASE_UPLOAD_TOKEN，上传接口已关闭。"})
+        if not _has_valid_upload_token(request):
+            raise HTTPException(status_code=401, detail={"code": "unauthorized", "message": "上传令牌无效。"})
+        content_len = request.headers.get("content-length")
+        if content_len and content_len.isdigit() and int(content_len) > MAX_RELEASE_BYTES:
+            raise HTTPException(status_code=413, detail={"code": "payload_too_large", "message": "安装包超过 180 MB 上限。"})
+        body = await request.body()
+        note_text = notes or urllib.parse.unquote(request.headers.get("x-release-notes", ""))
+        expected_sha = sha256 or request.headers.get("x-release-sha256", "")
+        try:
+            saved = app.state.release_store.save_release(
+                platform=platform,
+                version=version,
+                filename=filename,
+                content=body,
+                notes=note_text,
+                expected_sha256=expected_sha,
+                base_path=startup_config.public_base_path,
+            )
+        except ValueError as err:
+            raise HTTPException(status_code=400, detail={"code": "invalid_release", "message": str(err)}) from err
+        return {"ok": True, "release": saved}
+
+    class _ActivateReleaseBody(BaseModel):
+        platform: str
+        version: str
+
+    @app.post("/api/releases/activate", include_in_schema=False)
+    async def activate_release(body: _ActivateReleaseBody, request: Request):
+        if not startup_config.release_upload_token.get_secret_value().strip():
+            raise HTTPException(status_code=503, detail={"code": "release_upload_disabled", "message": "未配置 AI_RELEASE_UPLOAD_TOKEN。"})
+        if not _has_valid_upload_token(request):
+            raise HTTPException(status_code=401, detail={"code": "unauthorized", "message": "上传令牌无效。"})
+        try:
+            activated = app.state.release_store.activate_version(
+                platform=body.platform,
+                version=body.version,
+                base_path=startup_config.public_base_path,
+            )
+        except ValueError as err:
+            raise HTTPException(status_code=400, detail={"code": "invalid_release", "message": str(err)}) from err
+        except FileNotFoundError as err:
+            raise HTTPException(status_code=404, detail={"code": "release_not_found", "message": str(err)}) from err
+        return {"ok": True, "release": activated}
 
     @app.get("/settings.js", include_in_schema=False)
     @app.get("/app.js", include_in_schema=False)

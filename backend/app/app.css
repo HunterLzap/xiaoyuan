@@ -1625,6 +1625,9 @@ bot-avatar.xy-bot-avatar { display:block; width:100%; height:100%; background:tr
 .toolbar { height:60px; padding:0 20px; border-bottom:1.5px solid var(--line-soft); background:var(--surface); gap:12px; }
 #view-title { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .toolbar-right { gap:8px; }
+.toolbar-app-btn { display:inline-flex; align-items:center; gap:6px; height:34px; padding:0 13px; border-radius:999px; border:1.5px solid var(--line-soft); background:var(--surface); color:var(--ink); text-decoration:none; font-size:13px; font-weight:600; transition:background .15s ease,border-color .15s ease; }
+.toolbar-app-btn:hover { background:var(--surface-alt); border-color:var(--ink-border); }
+.toolbar-app-btn svg { width:15px; height:15px; }
 .stop-all { border:2px solid var(--ink-border); }
 .toolbar .thread-action { width:30px; height:30px; color:var(--muted); }
 

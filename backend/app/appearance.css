@@ -235,6 +235,7 @@
 :root[data-appearance="island"] .btn-soft,
 :root[data-appearance="island"] .secondary-button,
 :root[data-appearance="island"] .header-btn,
+:root[data-appearance="island"] .toolbar-app-btn,
 :root[data-appearance="island"] .composer-perm-pill {
   border-radius: 999px !important;
   border: 1px solid var(--line-soft) !important;
@@ -451,6 +452,7 @@
 :root[data-appearance="swiss"] .btn-soft,
 :root[data-appearance="swiss"] .secondary-button,
 :root[data-appearance="swiss"] .header-btn,
+:root[data-appearance="swiss"] .toolbar-app-btn,
 :root[data-appearance="swiss"] .composer-perm-pill,
 :root[data-appearance="swiss"] .composer-box .mic-btn {
   border-radius: 2px !important;

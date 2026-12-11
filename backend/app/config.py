@@ -98,6 +98,9 @@ class Settings(BaseSettings):
     public_origin: str = ""
     public_base_path: str = ""
     admin_proxy_token: SecretStr = SecretStr("")
+    web_access_passcode: SecretStr = SecretStr("")
+    release_upload_token: SecretStr = SecretStr("")
+    releases_dir: Path = ROOT / "data" / "releases"
     speech_python: Path | None = None
     speech_threads: int = Field(default=2, ge=1, le=4)
     asr_model_dir: Path = ROOT / "models" / "asr" / "sensevoice"

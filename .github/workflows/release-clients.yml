@@ -1,0 +1,133 @@
+name: Release Clients (macOS / Windows / Android)
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (e.g. 0.1.0)"
+        required: true
+        default: "0.1.0"
+      notes:
+        description: "Release notes shown in updater and /download"
+        required: false
+        default: ""
+
+env:
+  RELEASE_BASE_URL: ${{ vars.RELEASE_BASE_URL || 'https://ryan406.online/xiaoyuan' }}
+
+jobs:
+  build-macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Resolve version
+        id: meta
+        shell: bash
+        run: |
+          VER="${{ github.event.inputs.version || github.ref_name }}"
+          VER="${VER#v}"
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt -r desktop_app/requirements-app.txt pyinstaller
+      - name: Build macOS ARM64 app zip
+        run: |
+          python desktop_app/build.py --version "${{ steps.meta.outputs.version }}" --out-dir dist_release
+      - name: Upload to Xiaoyuan Cloud Release Manager
+        env:
+          UPLOAD_TOKEN: ${{ secrets.RELEASE_UPLOAD_TOKEN }}
+          NOTES: ${{ github.event.inputs.notes }}
+        shell: bash
+        run: |
+          FILE=$(ls dist_release/xiaoyuan-*-macos-arm64.zip | head -n 1)
+          FNAME=$(basename "$FILE")
+          SHA=$(shasum -a 256 "$FILE" | awk '{print $1}')
+          NOTES_ENC=$(python3 -c "import os, urllib.parse; print(urllib.parse.quote(os.environ.get('NOTES', '')))")
+          curl -fsS -X POST \
+            -H "Authorization: Bearer ${UPLOAD_TOKEN}" \
+            -H "X-Release-Sha256: ${SHA}" \
+            -H "X-Release-Notes: ${NOTES_ENC}" \
+            --data-binary "@${FILE}" \
+            "${RELEASE_BASE_URL}/api/releases/upload?platform=macos-arm64&version=${{ steps.meta.outputs.version }}&filename=${FNAME}"
+
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Resolve version
+        id: meta
+        shell: bash
+        run: |
+          VER="${{ github.event.inputs.version || github.ref_name }}"
+          VER="${VER#v}"
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt -r desktop_app/requirements-app.txt pyinstaller
+      - name: Build Windows x64 exe zip
+        run: |
+          python desktop_app/build.py --version "${{ steps.meta.outputs.version }}" --out-dir dist_release
+      - name: Upload to Xiaoyuan Cloud Release Manager
+        env:
+          UPLOAD_TOKEN: ${{ secrets.RELEASE_UPLOAD_TOKEN }}
+          NOTES: ${{ github.event.inputs.notes }}
+        shell: bash
+        run: |
+          FILE=$(ls dist_release/xiaoyuan-*-windows-x64.zip | head -n 1)
+          FNAME=$(basename "$FILE")
+          SHA=$(sha256sum "$FILE" | awk '{print $1}')
+          NOTES_ENC=$(python -c "import os, urllib.parse; print(urllib.parse.quote(os.environ.get('NOTES', '')))")
+          curl -fsS -X POST \
+            -H "Authorization: Bearer ${UPLOAD_TOKEN}" \
+            -H "X-Release-Sha256: ${SHA}" \
+            -H "X-Release-Notes: ${NOTES_ENC}" \
+            --data-binary "@${FILE}" \
+            "${RELEASE_BASE_URL}/api/releases/upload?platform=windows-x64&version=${{ steps.meta.outputs.version }}&filename=${FNAME}"
+
+  build-android:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "17"
+      - name: Resolve version
+        id: meta
+        shell: bash
+        run: |
+          VER="${{ github.event.inputs.version || github.ref_name }}"
+          VER="${VER#v}"
+          echo "version=${VER}" >> "$GITHUB_OUTPUT"
+      - name: Build Android APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew assembleDebug
+      - name: Upload to Xiaoyuan Cloud Release Manager
+        env:
+          UPLOAD_TOKEN: ${{ secrets.RELEASE_UPLOAD_TOKEN }}
+          NOTES: ${{ github.event.inputs.notes }}
+        shell: bash
+        run: |
+          APK=$(find android/app/build/outputs/apk -name "*.apk" | head -n 1)
+          FNAME="xiaoyuan-${{ steps.meta.outputs.version }}-android.apk"
+          SHA=$(sha256sum "$APK" | awk '{print $1}')
+          NOTES_ENC=$(python3 -c "import os, urllib.parse; print(urllib.parse.quote(os.environ.get('NOTES', '')))")
+          curl -fsS -X POST \
+            -H "Authorization: Bearer ${UPLOAD_TOKEN}" \
+            -H "X-Release-Sha256: ${SHA}" \
+            -H "X-Release-Notes: ${NOTES_ENC}" \
+            --data-binary "@${APK}" \
+            "${RELEASE_BASE_URL}/api/releases/upload?platform=android&version=${{ steps.meta.outputs.version }}&filename=${FNAME}"

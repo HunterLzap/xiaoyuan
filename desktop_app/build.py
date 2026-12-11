@@ -1,0 +1,68 @@
+"""PyInstaller build script for Xiaoyuan Desktop App (macOS ARM64 & Windows x64)."""
+from __future__ import annotations
+
+import argparse
+from pathlib import Path
+import platform
+import shutil
+import subprocess
+import sys
+import zipfile
+
+ROOT = Path(__file__).resolve().parents[1]
+DESKTOP_DIR = ROOT / "desktop_app"
+ASSETS_DIR = DESKTOP_DIR / "assets"
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Build Xiaoyuan Desktop App binary & zip artifact")
+    parser.add_argument("--version", default="0.1.0", help="Release version string")
+    parser.add_argument("--out-dir", default=str(ROOT / "dist_release"), help="Output directory for zip artifact")
+    args = parser.parse_args()
+
+    sys_name = platform.system().lower()
+    out_dir = Path(args.out_dir).resolve()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    dist_dir = ROOT / "dist"
+    build_dir = ROOT / "build"
+
+    data_sep = ":" if sys_name != "windows" else ";"
+    cmd = [
+        sys.executable, "-m", "PyInstaller",
+        "--noconfirm",
+        "--clean",
+        "--windowed",
+        "--name", "Xiaoyuan",
+        "--add-data", f"{ASSETS_DIR}{data_sep}desktop_app/assets",
+        "--distpath", str(dist_dir),
+        "--workpath", str(build_dir),
+    ]
+    if sys_name == "darwin":
+        cmd.extend(["--icon", str(ASSETS_DIR / "app.icns")])
+    elif sys_name == "windows":
+        cmd.extend(["--onefile", "--icon", str(ASSETS_DIR / "app.ico")])
+    cmd.append(str(DESKTOP_DIR / "__main__.py"))
+
+    subprocess.run(cmd, cwd=str(ROOT), check=True)
+
+    ver = args.version.lstrip("v")
+    if sys_name == "darwin":
+        app_bundle = dist_dir / "Xiaoyuan.app"
+        zip_path = out_dir / f"xiaoyuan-{ver}-macos-arm64.zip"
+        subprocess.run(["ditto", "-c", "-k", "--keepParent", str(app_bundle), str(zip_path)], check=True)
+        print(f"Built {zip_path}")
+    elif sys_name == "windows":
+        exe_file = dist_dir / "Xiaoyuan.exe"
+        zip_path = out_dir / f"xiaoyuan-{ver}-windows-x64.zip"
+        with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            zf.write(exe_file, arcname="Xiaoyuan.exe")
+        print(f"Built {zip_path}")
+    else:
+        raise RuntimeError(f"Unsupported build platform: {sys_name}")
+
+    shutil.rmtree(build_dir, ignore_errors=True)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

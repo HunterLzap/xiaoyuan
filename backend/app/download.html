@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="zh-CN" data-appearance="classic">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <meta name="app-base-path" content="__APP_BASE_PATH__">
+  <title>获取应用 · 小圆</title>
+  <link rel="icon" type="image/svg+xml" href="__APP_BASE_PATH__/assets/avatar-small.svg?v=__ASSET_VERSION__">
+  <link rel="icon" href="__APP_BASE_PATH__/favicon.ico?v=__ASSET_VERSION__" sizes="any">
+  <style>
+    :root {
+      --bg: #F6F4EE; --surface: #FFFFFF; --surface-alt: #EFECE3;
+      --ink: #1C1B18; --muted: #6C6961; --line: rgba(28, 27, 24, .12);
+      --radius: 22px; --pill: 999px; --cta-bg: #1C1B18; --cta-fg: #FFFFFF;
+    }
+    :root[data-appearance="island"] {
+      --bg: #F4F4F6; --surface: #FFFFFF; --surface-alt: #EFEFF3;
+      --ink: #1D1D1F; --muted: #6E6E73; --line: rgba(0, 0, 0, .07);
+      --cta-bg: #1D1D1F; --cta-fg: #FFFFFF;
+    }
+    :root[data-appearance="swiss"] {
+      --bg: #F7F7F5; --surface: #FFFFFF; --surface-alt: #EAEAE4;
+      --ink: #111111; --muted: #555550; --line: #111111;
+      --radius: 3px; --pill: 3px; --cta-bg: #FF4D00; --cta-fg: #FFFFFF;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; min-height: 100vh; background: var(--bg); color: var(--ink);
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
+      line-height: 1.6;
+    }
+    .topbar {
+      max-width: 1040px; margin: 0 auto; padding: 20px 24px;
+      display: flex; align-items: center; justify-content: space-between; gap: 16px;
+    }
+    .brand {
+      display: inline-flex; align-items: center; gap: 10px; text-decoration: none; color: var(--ink);
+      font-size: 18px; font-weight: 700;
+    }
+    .brand img { width: 30px; height: 30px; display: block; }
+    .back-link {
+      text-decoration: none; color: var(--ink); font-size: 13.5px; font-weight: 600;
+      padding: 7px 14px; border-radius: var(--pill); border: 1px solid var(--line); background: var(--surface);
+    }
+    .back-link:hover { background: var(--surface-alt); }
+    .wrap {
+      max-width: 960px; margin: 16px auto 72px; padding: 0 24px;
+      display: flex; flex-direction: column; gap: 52px;
+    }
+    .hero-row {
+      display: grid; grid-template-columns: minmax(0, 1.05fr) minmax(0, .95fr);
+      align-items: center; gap: 40px;
+    }
+    @media (max-width: 780px) {
+      .hero-row { grid-template-columns: 1fr; gap: 24px; }
+    }
+    .hero-copy { display: flex; flex-direction: column; align-items: flex-start; gap: 14px; }
+    .hero-copy h1, .hero-copy h2 {
+      margin: 0; font-size: 32px; font-weight: 700; letter-spacing: -.02em; line-height: 1.25;
+    }
+    .hero-copy p { margin: 0; color: var(--muted); font-size: 15px; max-width: 420px; }
+    .cta-group { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 6px; }
+    .cta-primary {
+      display: inline-flex; align-items: center; gap: 8px; height: 44px; padding: 0 22px;
+      border-radius: var(--pill); background: var(--cta-bg); color: var(--cta-fg);
+      text-decoration: none; font-size: 14.5px; font-weight: 600; border: 0; cursor: pointer;
+    }
+    .cta-primary:hover { opacity: .9; }
+    .cta-primary[aria-disabled="true"] { opacity: .45; pointer-events: none; }
+    .cta-secondary {
+      display: inline-flex; align-items: center; height: 40px; padding: 0 16px;
+      border-radius: var(--pill); background: var(--surface); color: var(--ink);
+      border: 1px solid var(--line); text-decoration: none; font-size: 13.5px; font-weight: 500; cursor: pointer;
+    }
+    .cta-secondary:hover { background: var(--surface-alt); }
+    .meta-line { font-size: 12.5px; color: var(--muted); min-height: 18px; }
+
+    .preview-card {
+      background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
+      padding: 28px; display: flex; flex-direction: column; align-items: center; justify-content: center;
+      gap: 18px; min-height: 250px;
+    }
+    .mock-bar {
+      width: 100%; max-width: 340px; height: 46px; border-radius: 999px; background: var(--bg);
+      border: 1px solid var(--line); display: flex; align-items: center; gap: 10px; padding: 0 14px;
+      font-size: 13px; color: var(--muted);
+    }
+    .mock-bar img { width: 22px; height: 22px; display: block; }
+    .mock-kbd {
+      margin-left: auto; font-size: 11px; font-weight: 600; padding: 2px 8px;
+      border-radius: 6px; background: var(--surface); border: 1px solid var(--line); color: var(--ink);
+    }
+    .android-card {
+      background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
+      padding: 24px; display: flex; align-items: center; justify-content: center; gap: 24px; min-height: 200px;
+    }
+    .qr-box {
+      width: 148px; height: 148px; border-radius: 16px; background: #FFFFFF;
+      border: 1px solid var(--line); display: grid; place-items: center; padding: 10px; flex-shrink: 0;
+    }
+    .qr-box canvas { width: 128px; height: 128px; display: block; }
+    .qr-empty { font-size: 12px; color: var(--muted); text-align: center; }
+
+    details.history-box {
+      background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
+      padding: 16px 22px;
+    }
+    details.history-box summary {
+      cursor: pointer; font-size: 14px; font-weight: 600; color: var(--ink);
+    }
+    .history-list { margin-top: 16px; display: flex; flex-direction: column; gap: 14px; }
+    .history-group h3 { margin: 0 0 8px; font-size: 13.5px; color: var(--muted); }
+    .history-row {
+      display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px;
+      padding: 10px 12px; border-radius: 12px; background: var(--bg); font-size: 13px;
+    }
+    .history-notes { width: 100%; font-size: 12.5px; color: var(--muted); white-space: pre-wrap; }
+    .history-row a { color: var(--ink); font-weight: 600; text-decoration: none; }
+    .history-row a:hover { text-decoration: underline; }
+  </style>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="__APP_BASE_PATH__/">
+      <img src="__APP_BASE_PATH__/assets/brand-silhouette.svg?v=__ASSET_VERSION__" alt="小圆">
+      <span>小圆</span>
+    </a>
+    <a class="back-link" href="__APP_BASE_PATH__/">返回工作台</a>
+  </header>
+
+  <main class="wrap">
+    <section class="hero-row" aria-label="桌面端下载">
+      <div class="hero-copy">
+        <h1 id="desktopTitle">电脑上的小圆</h1>
+        <p>常驻菜单栏与系统托盘，支持快捷键随时呼出，并内嵌电脑操控引擎与一键自动更新。</p>
+        <div class="cta-group">
+          <a id="desktopPrimaryBtn" class="cta-primary" href="#" aria-disabled="true">正在读取版本…</a>
+          <button id="desktopSwitchBtn" class="cta-secondary" type="button">切换到 Windows 版</button>
+        </div>
+        <div id="desktopMeta" class="meta-line"></div>
+      </div>
+      <div class="preview-card" aria-hidden="true">
+        <img src="__APP_BASE_PATH__/assets/brand-silhouette.svg?v=__ASSET_VERSION__" width="56" height="56" alt="">
+        <div class="mock-bar">
+          <img src="__APP_BASE_PATH__/assets/brand-silhouette.svg?v=__ASSET_VERSION__" alt="">
+          <span>告诉小圆要做什么…</span>
+          <span class="mock-kbd" id="mockKbd">⌥ Space</span>
+        </div>
+      </div>
+    </section>
+
+    <section class="hero-row" aria-label="Android 客户端下载">
+      <div class="hero-copy">
+        <h2>Android 上的小圆</h2>
+        <p>随身携带语音与文字助手，新版本发布后自动提示一键升级。</p>
+        <div class="cta-group">
+          <a id="androidPrimaryBtn" class="cta-primary" href="#" aria-disabled="true">正在读取版本…</a>
+        </div>
+        <div id="androidMeta" class="meta-line"></div>
+      </div>
+      <div class="android-card">
+        <div class="qr-box" id="androidQrBox">
+          <span class="qr-empty">暂无 Android 安装包</span>
+        </div>
+      </div>
+    </section>
+
+    <details class="history-box">
+      <summary>更新日志与历史版本</summary>
+      <div id="historyList" class="history-list">
+        <p class="meta-line">正在加载版本记录…</p>
+      </div>
+    </details>
+  </main>
+
+  <script src="__APP_BASE_PATH__/download.js?v=__ASSET_VERSION__" defer></script>
+</body>
+</html>

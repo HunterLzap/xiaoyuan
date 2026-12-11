@@ -18,6 +18,8 @@ from .permissions import check_system_permissions, open_permission_settings
 from .quickbar import render_quickbar_html
 from .setup_ui import render_setup_html
 from .tray import TrayController
+from .updater import apply_update_and_restart, check_for_update, download_and_verify
+from .version import APP_VERSION
 
 logger = logging.getLogger("desktop_app")
 
@@ -196,6 +198,52 @@ class XiaoyuanDesktopApp:
         if self.tray is not None:
             self.tray.refresh()
 
+    def check_update_async(self, *, silent: bool = False) -> None:
+        def _worker() -> None:
+            try:
+                release = check_for_update(self.cfg.web_url, token=self.cfg.token, current_version=APP_VERSION)
+            except Exception as err:
+                logger.debug("update_check_failed err=%s", type(err).__name__)
+                if not silent:
+                    self._notify_web_message("检查更新失败，请稍后重试。")
+                return
+            if not release:
+                if not silent:
+                    self._notify_web_message(f"当前已是最新版本 (v{APP_VERSION})。")
+                return
+            ver = str(release.get("version") or "")
+            notes = str(release.get("notes") or "").strip()
+            msg = f"发现小圆新版本 v{ver}" + (f"\\n\\n{notes}" if notes else "") + "\\n\\n是否立即下载并更新？"
+            if self._confirm_in_window(msg):
+                try:
+                    pkg = download_and_verify(self.cfg.web_url, release, token=self.cfg.token)
+                    if apply_update_and_restart(pkg):
+                        self.quit_app()
+                    else:
+                        self._notify_web_message(f"已下载 v{ver} 至 {pkg}（源码模式请 git pull）。")
+                except Exception as err:
+                    logger.warning("update_apply_failed err=%s", err)
+                    self._notify_web_message(f"自动更新失败：{err}")
+
+        threading.Thread(target=_worker, name="xiaoyuan-updater", daemon=True).start()
+
+    def _notify_web_message(self, text: str) -> None:
+        if self.window is None:
+            return
+        try:
+            self.window.evaluate_js(f"window.alert({json.dumps(text, ensure_ascii=False)});")
+        except Exception:
+            pass
+
+    def _confirm_in_window(self, text: str) -> bool:
+        if self.window is None:
+            return False
+        try:
+            self.window.show()
+            return bool(self.window.evaluate_js(f"window.confirm({json.dumps(text, ensure_ascii=False)});"))
+        except Exception:
+            return False
+
     def quit_app(self) -> None:
         self._quitting = True
         self.stop_node_background()
@@ -254,6 +302,7 @@ class XiaoyuanDesktopApp:
             on_show_window=self.show_window,
             on_toggle_quickbar=self.toggle_quickbar,
             on_open_setup=self.open_setup,
+            on_check_update=lambda: self.check_update_async(silent=False),
             on_set_mode=self.set_mode,
             on_toggle_pause=self.toggle_pause,
             on_abort=self.abort_now,
@@ -291,6 +340,7 @@ class XiaoyuanDesktopApp:
                 self.hotkey.start()
             if self.cfg.is_paired and not show_setup:
                 self.start_node_background()
+            threading.Timer(5.0, lambda: self.check_update_async(silent=True)).start()
 
         webview.start(_on_started)
         self.stop_node_background()

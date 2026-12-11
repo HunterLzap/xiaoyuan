@@ -128,3 +128,41 @@ $env:TORCH_HOME='E:\xiaodan\.cache\torch'
 ```
 
 先创建所需目录，其他下载器另设项目内输出；不重装现有环境，不把Kokoro/MiMo历史候选上传为生产依赖。
+
+## 8. 30 天访问口令与全端客户端发版/回滚手册（AI 可按授权直接执行）
+
+### 8.1 一次性密钥配置（仅需配一次）
+
+1. **云端 `.env`（`/opt/xiaodan/shared/.env`）** 新增两项并重启服务：
+   - `AI_WEB_ACCESS_PASSCODE=<你的访问口令>`（设置后整个工作台与 `/download` 启用 30 天 HttpOnly 口令 Cookie 防白嫖；本地开发留空即免验证）。
+   - `AI_RELEASE_UPLOAD_TOKEN=<高强度随机上传密钥>`（用于保护 `/api/releases/upload` 与 `/api/releases/activate`）。
+2. **GitHub 仓库 `Settings → Secrets and variables → Actions`**：
+   - 新增 Repository Secret：`RELEASE_UPLOAD_TOKEN`（填入与云端完全一致的随机密钥）。
+
+### 8.2 日常发版两类场景
+
+- **仅改网页前端或后端代码**：无需重打客户端，直接推送 `main` 并在云端执行：
+  ```bash
+  ssh root@47.112.16.195 'bash /opt/xiaodan/current/deploy/release_from_git.sh --ref main'
+  ```
+- **改了 `desktop_app/`、`desktop_node/` 或 `android/` 客户端代码**：
+  1. 更新 `desktop_app/version.py` 的 `APP_VERSION`（例如 `"0.1.1"`）并提交推送 `main`；
+  2. 打版本标签并推送（自动触发 `.github/workflows/release-clients.yml` 三端并行编译并上传到云端 `/opt/xiaodan/shared/data/releases/`，每端自动保留最近 3 版）：
+     ```bash
+     git tag v0.1.1 && git push origin v0.1.1
+     ```
+  3. 验证云端最新版本清单已更新：
+     ```bash
+     curl -fsS -H "Authorization: Bearer <RELEASE_UPLOAD_TOKEN>" \
+       "https://ryan406.online/xiaoyuan/api/releases/latest?platform=macos-arm64"
+     ```
+
+### 8.3 客户端版本回滚（秒级切换线上生效版本）
+
+如需将某端（`macos-arm64` / `windows-x64` / `android`）切回最近 3 版中的上一版本：
+```bash
+curl -fsS -X POST "https://ryan406.online/xiaoyuan/api/releases/activate" \
+  -H "Authorization: Bearer <RELEASE_UPLOAD_TOKEN>" \
+  -H "Content-Type: application/json" \
+  -d '{"platform":"macos-arm64","version":"0.1.0"}'
+```

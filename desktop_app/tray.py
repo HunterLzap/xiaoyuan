@@ -61,6 +61,7 @@ class TrayController:
         on_show_window: Callable[[], None],
         on_toggle_quickbar: Callable[[], None] | None = None,
         on_open_setup: Callable[[], None],
+        on_check_update: Callable[[], None] | None = None,
         on_set_mode: Callable[[str], None],
         on_toggle_pause: Callable[[], None] | None = None,
         on_abort: Callable[[], None],
@@ -72,6 +73,7 @@ class TrayController:
         self.on_show_window = on_show_window
         self.on_toggle_quickbar = on_toggle_quickbar
         self.on_open_setup = on_open_setup
+        self.on_check_update = on_check_update
         self.on_set_mode = on_set_mode
         self.on_toggle_pause = on_toggle_pause
         self.on_abort = on_abort
@@ -150,6 +152,7 @@ class TrayController:
             pystray.MenuItem("紧急停止操控", lambda icon, item: self.on_abort()),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("开机自动启动", lambda icon, item: self.on_toggle_autostart(), checked=lambda item: self.get_autostart()),
+            pystray.MenuItem("检查更新…", lambda icon, item: self.on_check_update() if self.on_check_update else None),
             pystray.MenuItem("连接与权限设置…", lambda icon, item: self.on_open_setup()),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("退出小圆", lambda icon, item: self.on_quit()),
@@ -208,6 +211,10 @@ class TrayController:
             def openSetup_(self, _sender):
                 controller.on_open_setup()
 
+            def checkUpdate_(self, _sender):
+                if controller.on_check_update:
+                    controller.on_check_update()
+
             def quitApp_(self, _sender):
                 controller.on_quit()
 
@@ -262,6 +269,7 @@ class TrayController:
         _add("紧急停止操控", "abortNow:")
         menu.addItem_(AppKit.NSMenuItem.separatorItem())
         _add("开机自动启动", "toggleAutostart:", checked=self.get_autostart())
+        _add("检查更新…", "checkUpdate:")
         _add("连接与权限设置…", "openSetup:")
         menu.addItem_(AppKit.NSMenuItem.separatorItem())
         _add("退出小圆", "quitApp:")
