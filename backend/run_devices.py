@@ -4,6 +4,7 @@ import asyncio
 from contextlib import contextmanager
 import logging
 import os
+import signal
 
 import uvicorn
 
@@ -65,6 +66,20 @@ async def run(admin_port, device_port, require_public=False):
                                    log_level="info", access_log=False, proxy_headers=False, ws_max_size=8 * 1024 * 1024,
                                    ws_ping_interval=20, ws_ping_timeout=20))
     tasks = [asyncio.create_task(admin.serve()), asyncio.create_task(device.serve())]
+    loop = asyncio.get_running_loop()
+
+    def _request_shutdown() -> None:
+        logging.getLogger(__name__).info("Received shutdown signal; stopping servers gracefully.")
+        admin.should_exit = True
+        device.should_exit = True
+
+    installed_signals = []
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        try:
+            loop.add_signal_handler(sig, _request_shutdown)
+            installed_signals.append(sig)
+        except (NotImplementedError, RuntimeError, ValueError):
+            pass
     try:
         while not device.started:
             if any(task.done() for task in tasks):
@@ -74,6 +89,11 @@ async def run(admin_port, device_port, require_public=False):
         hub.gateway_running = True
         await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
     finally:
+        for sig in installed_signals:
+            try:
+                loop.remove_signal_handler(sig)
+            except (NotImplementedError, RuntimeError, ValueError):
+                pass
         hub.gateway_running = False
         await desktop_hub.disconnect()
         await hub.disconnect()

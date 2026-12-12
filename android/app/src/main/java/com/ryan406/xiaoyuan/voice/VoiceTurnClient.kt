@@ -1,6 +1,7 @@
 package com.ryan406.xiaoyuan.voice
 
 import com.ryan406.xiaoyuan.core.network.ApiClientFactory
+import com.ryan406.xiaoyuan.data.model.SseToolEvent
 import com.ryan406.xiaoyuan.data.model.VoiceRequest
 import com.ryan406.xiaoyuan.data.model.VoiceStopRequest
 import com.ryan406.xiaoyuan.data.repository.ApiException
@@ -41,6 +42,8 @@ import okio.ByteString.Companion.toByteString
 import java.io.ByteArrayOutputStream
 import java.util.Base64
 import java.util.UUID
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * 对讲机语音回合客户端（仅按住说话，无常驻开麦）。
@@ -68,6 +71,11 @@ class VoiceTurnClient(
     /** 当前语音模式，取值应来自服务端设置 `voice_mode`；默认实时主线。 */
     @Volatile
     var voiceMode: String = MODE_REALTIME
+
+    /** 复用带持久化 CookieJar 的客户端，仅为一次性 ASR 上传附加 30s 读超时防永久挂起。 */
+    private val asrClient: OkHttpClient = client.newBuilder()
+        .readTimeout(30, TimeUnit.SECONDS)
+        .build()
 
     private var playbackController: PlaybackForegroundController? = null
 
@@ -145,6 +153,14 @@ class VoiceTurnClient(
      */
     fun startPushToTalk(sessionId: String?): Boolean {
         if (recording) return false
+        // 开始新一轮前先彻底中止残留的播报、旧 WebSocket 与分模型任务，防止边播边录或连接泄漏
+        pipelineJob?.cancel()
+        pipelineJob = null
+        closeSocket()
+        player.stopAndFlush()
+        serviceStarted = false
+        playbackController?.finish()
+
         currentSessionId = sessionId
         currentTurnId = null
         val realtime = isRealtime()
@@ -237,6 +253,7 @@ class VoiceTurnClient(
         val channel = synchronized(frameLock) { outgoing }
 
         senderJob = scope.launch {
+            val failureReported = AtomicBoolean(false)
             try {
                 val base = ApiClientFactory.normalizeBaseUrl(baseUrlProvider.baseUrl())
                 val url = buildRealtimeUrl(base, sessionId)
@@ -263,7 +280,9 @@ class VoiceTurnClient(
 
                     override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                         if (!deferred.isCompleted) deferred.completeExceptionally(t)
-                        _events.tryEmit(VoiceEvent.Error(t.message ?: "语音连接失败"))
+                        if (failureReported.compareAndSet(false, true)) {
+                            _events.tryEmit(VoiceEvent.Error(t.message ?: "语音连接失败"))
+                        }
                         player.finish()
                     }
 
@@ -288,7 +307,9 @@ class VoiceTurnClient(
                 }
                 throw e
             } catch (e: Exception) {
-                _events.tryEmit(VoiceEvent.Error(e.message ?: "语音连接失败"))
+                if (failureReported.compareAndSet(false, true)) {
+                    _events.tryEmit(VoiceEvent.Error(e.message ?: "语音连接失败"))
+                }
             }
         }
     }
@@ -321,9 +342,24 @@ class VoiceTurnClient(
                 val state = (dataEl as? JsonObject)?.get("state")?.asText()
                 _events.tryEmit(VoiceEvent.Activity(state))
             }
+            "tool" -> {
+                val dataObj = dataEl as? JsonObject
+                if (dataObj != null) {
+                    runCatching { json.decodeFromJsonElement(SseToolEvent.serializer(), dataObj) }
+                        .getOrNull()
+                        ?.let { _events.tryEmit(VoiceEvent.Tool(it)) }
+                }
+            }
             "text" -> _events.tryEmit(VoiceEvent.Text(dataEl.asText().orEmpty()))
             "audio" -> playAudio(dataEl.asText())
             "notice" -> _events.tryEmit(VoiceEvent.Notice(dataEl.asText().orEmpty()))
+            "next" -> {
+                val dataObj = dataEl as? JsonObject
+                val sid = dataObj?.get("session_id")?.asText()
+                val tid = dataObj?.get("turn_id")?.asText()
+                if (sid != null) currentSessionId = sid
+                if (tid != null) currentTurnId = tid
+            }
             "done" -> {
                 val dataObj = dataEl as? JsonObject
                 val sid = dataObj?.get("session_id")?.asText() ?: currentSessionId
@@ -334,9 +370,25 @@ class VoiceTurnClient(
                 _events.tryEmit(VoiceEvent.Done(sid, tid))
                 closeSocket()
             }
-            "idle" -> _events.tryEmit(VoiceEvent.Idle)
+            "rotate_session" -> {
+                val sid = (dataEl as? JsonObject)?.get("session_id")?.asText()
+                if (sid != null) currentSessionId = sid
+                _events.tryEmit(VoiceEvent.RotateSession(sid))
+            }
+            "upstream_closed" -> {
+                player.finish()
+                _events.tryEmit(VoiceEvent.UpstreamClosed)
+                closeSocket()
+            }
+            "idle" -> {
+                player.finish()
+                _events.tryEmit(VoiceEvent.Idle)
+                closeSocket()
+            }
             "interrupt" -> {
                 player.stopAndFlush()
+                serviceStarted = false
+                playbackController?.finish()
                 _events.tryEmit(VoiceEvent.Interrupt)
             }
             "error" -> {
@@ -422,7 +474,7 @@ class VoiceTurnClient(
             .url(url)
             .post(wav.toRequestBody(AUDIO_WAV))
             .build()
-        client.newCall(request).execute().use { response ->
+        asrClient.newCall(request).execute().use { response ->
             val body = response.body?.string().orEmpty()
             if (!response.isSuccessful) {
                 throw ApiException(response.code, null, body.ifBlank { "识别失败" })

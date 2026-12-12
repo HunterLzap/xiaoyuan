@@ -461,20 +461,37 @@ class AuditStore:
         until_value = _normalize_time(until, end=True)
         needle = (q or "").strip().lower()
         titles = session_titles or {}
+        sql_params: list = []
+        # Push tool_calls length counting and optional keyword matching into SQL so Python
+        # never loads full 32KB reply_text or json.loads(tool_calls) for every historical turn.
+        needle_expr = "0 AS q_match"
+        if needle:
+            escaped = needle.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            like = f"%{escaped}%"
+            needle_expr = (
+                "(CASE WHEN LOWER(COALESCE(user_text, '')) LIKE ? ESCAPE '\\' "
+                "OR LOWER(COALESCE(reply_text, '')) LIKE ? ESCAPE '\\' "
+                "OR LOWER(COALESCE(model, '')) LIKE ? ESCAPE '\\' THEN 1 ELSE 0 END) AS q_match"
+            )
+            sql_params.extend([like, like, like])
         with closing(self._connect()) as connection:
             rows = connection.execute(
-                """
-                SELECT trace_id, ts, session_id, source, voice_mode, model, user_text, reply_text,
-                       status, elapsed_ms, first_audio_ms, total_tokens, tool_calls
+                f"""
+                SELECT trace_id, ts, session_id, source, model,
+                       substr(COALESCE(user_text, ''), 1, 80) AS user_preview,
+                       status, elapsed_ms, total_tokens,
+                       CASE WHEN tool_calls IS NOT NULL AND json_valid(tool_calls) AND json_type(tool_calls) = 'array'
+                            THEN json_array_length(tool_calls) ELSE 0 END AS tool_call_count,
+                       {needle_expr}
                 FROM turn_traces
                 ORDER BY ts ASC, rowid ASC
-                """
+                """,
+                sql_params,
             ).fetchall()
         grouped: dict[str, dict] = {}
         for row in rows:
             sid = (row["session_id"] or "").strip()
             group_id = sid or f"trace:{row['trace_id']}"
-            calls = json.loads(row["tool_calls"] or "[]")
             entry = grouped.get(group_id)
             if entry is None:
                 entry = {
@@ -489,11 +506,11 @@ class AuditStore:
                     "latest_status": row["status"],
                     "started_at": row["ts"],
                     "ts": row["ts"],
-                    "_search_parts": [],
+                    "_q_matched": False,
                 }
                 grouped[group_id] = entry
             entry["turn_count"] += 1
-            entry["tool_call_count"] += len(calls) if isinstance(calls, list) else 0
+            entry["tool_call_count"] += int(row["tool_call_count"] or 0)
             if row["total_tokens"] is not None:
                 entry["total_tokens"] = (entry["total_tokens"] or 0) + int(row["total_tokens"])
             entry["total_elapsed_ms"] += int(row["elapsed_ms"] or 0)
@@ -505,15 +522,11 @@ class AuditStore:
             src = (row["source"] or "").strip()
             if src and src not in entry["sources"]:
                 entry["sources"].append(src)
-            user_text = (row["user_text"] or "").strip()
-            if not entry["title"] and user_text:
-                entry["title"] = user_text[:40]
-            if user_text:
-                entry["_search_parts"].append(user_text.lower())
-            if row["reply_text"]:
-                entry["_search_parts"].append(str(row["reply_text"]).lower())
-            if model:
-                entry["_search_parts"].append(model.lower())
+            user_preview = (row["user_preview"] or "").strip()
+            if not entry["title"] and user_preview:
+                entry["title"] = user_preview[:40]
+            if row["q_match"]:
+                entry["_q_matched"] = True
 
         items = []
         for entry in grouped.values():
@@ -527,11 +540,9 @@ class AuditStore:
                 continue
             if until_value and entry["ts"] > until_value:
                 continue
-            if needle:
-                haystack = entry["title"].lower() + "\n" + "\n".join(entry["_search_parts"])
-                if needle not in haystack:
-                    continue
-            entry.pop("_search_parts", None)
+            if needle and not entry["_q_matched"] and needle not in entry["title"].lower():
+                continue
+            entry.pop("_q_matched", None)
             items.append(entry)
         items.sort(key=lambda item: item["ts"], reverse=True)
         total = len(items)

@@ -2214,3 +2214,85 @@ def test_desktop_control_modes_and_idle_timeout(tmp_path):
         assert "--ui-bg" in css_ok.text
         bad = client.get("/ui/../main.py")
         assert bad.status_code == 404
+
+
+def test_sensitive_guardrail_not_bypassed_by_lease_and_pause_off_no_deadlock(tmp_path):
+    from backend.app.desktop import DesktopHub, DesktopNodeConnection
+    from backend.app.llm import ProviderError
+    from backend.app.tool_gateway import SideEffectConfirmationRequired, ToolGateway
+    from backend.app.tools import ToolRegistry, ToolSpec
+
+    hub = DesktopHub(path=tmp_path / "desktop-guardrail.json")
+
+    class _FakeWS:
+        def __init__(self):
+            self.sent = []
+
+        async def send_json(self, data):
+            self.sent.append(data)
+
+    ws = _FakeWS()
+    conn = DesktopNodeConnection(ws=ws, hub=hub, node_id="mac-g1", name="Mac", os_name="macos", control_mode="confirm")
+    hub.active[conn.node_id] = conn
+    hub.default_node_id = conn.node_id
+
+    class _StubTool:
+        def __init__(self, name):
+            self.spec = ToolSpec(name, name, {"type": "object", "properties": {}, "additionalProperties": True}, permission="write")
+            self.calls = 0
+
+        async def run(self, arguments, *, trace=None):
+            self.calls += 1
+            return {"ok": True}
+
+    open_tool = _StubTool("desktop_open")
+    gui_tool = _StubTool("desktop_gui_action")
+    reg = ToolRegistry([open_tool, gui_tool])
+    gw = ToolGateway(
+        desktop_mode_getter=hub.get_control_mode,
+        sensitive_guardrail_checker=hub.check_sensitive_guardrail,
+    )
+    sid, t1, t2, t3 = uuid4(), uuid4(), uuid4(), uuid4()
+
+    # 1. Confirm a normal app (Safari) -> grants 10-minute lease
+    with pytest.raises(SideEffectConfirmationRequired):
+        asyncio.run(gw.execute_conversational(reg, name="desktop_open", arguments={"target": "Safari"}, session_id=sid, turn_id=t1))
+    gw.confirmations.begin_turn(sid, t2, "好的")
+    asyncio.run(gw.execute_conversational(reg, name="desktop_open", arguments={"target": "Safari"}, session_id=sid, turn_id=t2))
+    assert gw.confirmations.has_desktop_lease(sid) is True
+
+    # 2. Sensitive app (WeChat / focus_window text="微信") MUST NOT be bypassed by the active lease!
+    with pytest.raises(SideEffectConfirmationRequired) as sens_open:
+        asyncio.run(gw.execute_conversational(reg, name="desktop_open", arguments={"target": "WeChat"}, session_id=sid, turn_id=t2))
+    assert "高敏应用护栏" in sens_open.value.summary
+
+    with pytest.raises(SideEffectConfirmationRequired) as sens_focus:
+        asyncio.run(gw.execute_conversational(
+            reg, name="desktop_gui_action", arguments={"action": "focus_window", "text": "微信"}, session_id=sid, turn_id=t3
+        ))
+    assert "高敏应用护栏" in sens_focus.value.summary
+
+    # 3. Switching control_mode -> off while paused must immediately wake wait_if_paused (no deadlock)
+    async def _check_pause_off_and_abort():
+        conn.set_control_mode("confirm")
+        conn.set_paused(True)
+        waiter = asyncio.create_task(conn.wait_if_paused())
+        await asyncio.sleep(0.01)
+        assert not waiter.done()
+        await hub.set_control_mode("off")
+        with pytest.raises(ProviderError) as off_err:
+            await asyncio.wait_for(waiter, timeout=1.0)
+        assert off_err.value.code == "desktop_control_off"
+        assert conn.paused is False
+
+        # abort_all while paused must raise desktop_aborted instead of proceeding
+        conn.set_control_mode("confirm")
+        conn.set_paused(True)
+        waiter2 = asyncio.create_task(conn.wait_if_paused())
+        await asyncio.sleep(0.01)
+        await hub.abort_all()
+        with pytest.raises(ProviderError) as abort_err:
+            await asyncio.wait_for(waiter2, timeout=1.0)
+        assert abort_err.value.code == "desktop_aborted"
+
+    asyncio.run(_check_pause_off_and_abort())

@@ -27,6 +27,15 @@ def main() -> int:
     dist_dir = ROOT / "dist"
     build_dir = ROOT / "build"
 
+    ver = args.version.lstrip("v")
+    version_file = DESKTOP_DIR / "version.py"
+    original_version_text = version_file.read_text(encoding="utf-8") if version_file.is_file() else None
+    synced_version_text = (
+        '"""Single source of truth for Xiaoyuan Desktop App version."""\n'
+        "from __future__ import annotations\n\n"
+        f'APP_VERSION = "{ver}"\n'
+    )
+
     data_sep = ":" if sys_name != "windows" else ";"
     cmd = [
         sys.executable, "-m", "PyInstaller",
@@ -42,22 +51,32 @@ def main() -> int:
         "--workpath", str(build_dir),
     ]
     if sys_name == "darwin":
-        cmd.extend(["--icon", str(ASSETS_DIR / "app.icns")])
+        cmd.extend(["--icon", str(ASSETS_DIR / "app.icns"), "--osx-bundle-identifier", "com.xiaoyuan.desktop"])
     elif sys_name == "windows":
         cmd.extend(["--onefile", "--icon", str(ASSETS_DIR / "app.ico")])
     cmd.append(str(DESKTOP_DIR / "__main__.py"))
 
-    subprocess.run(cmd, cwd=str(ROOT), check=True)
+    try:
+        # Ensure packaged runtime APP_VERSION always matches --version (prevents self-update loops).
+        if original_version_text != synced_version_text:
+            version_file.write_text(synced_version_text, encoding="utf-8")
+        subprocess.run(cmd, cwd=str(ROOT), check=True)
+    finally:
+        if original_version_text is not None and version_file.read_text(encoding="utf-8") != original_version_text:
+            version_file.write_text(original_version_text, encoding="utf-8")
 
-    ver = args.version.lstrip("v")
     if sys_name == "darwin":
         app_bundle = dist_dir / "Xiaoyuan.app"
         plist_path = app_bundle / "Contents" / "Info.plist"
         if plist_path.is_file():
             with plist_path.open("rb") as fh:
                 info = plistlib.load(fh)
+            info["CFBundleIdentifier"] = "com.xiaoyuan.desktop"
             info["CFBundleShortVersionString"] = ver
             info["CFBundleVersion"] = ver
+            info["NSMicrophoneUsageDescription"] = "小圆需要访问麦克风以进行实时语音对话。"
+            info["NSAccessibilityUsageDescription"] = "小圆需要辅助功能权限以识别界面控件并执行授权后的鼠标键盘操作。"
+            info["NSScreenCaptureUsageDescription"] = "小圆需要屏幕录制权限以查看当前窗口并辅助完成桌面任务。"
             with plist_path.open("wb") as fh:
                 plistlib.dump(info, fh)
         # Re-sign after mutating Info.plist so Apple Silicon Gatekeeper never reports the bundle as damaged.

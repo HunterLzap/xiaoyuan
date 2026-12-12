@@ -162,14 +162,30 @@ def apply_update_and_restart(package_path: Path) -> bool:
         if not new_apps:
             raise ValueError("更新压缩包中未找到 .app 应用。")
         new_app = new_apps[0]
+        backup_app = current_app.parent / f".{current_app.name}.bak-{pid}"
         helper = package_path.parent / "apply_update.sh"
         helper.write_text(
             "#!/bin/sh\n"
-            f"while kill -0 {pid} 2>/dev/null; do sleep 0.3; done\n"
-            f'rm -rf "{current_app}"\n'
-            f'mv "{new_app}" "{current_app}"\n'
-            f'open -n "{current_app}"\n'
-            f'rm -rf "{package_path.parent}"\n',
+            f'CUR="{current_app}"\n'
+            f'NEW="{new_app}"\n'
+            f'BAK="{backup_app}"\n'
+            f'STAGE="{package_path.parent}"\n'
+            "i=0\n"
+            f'while kill -0 {pid} 2>/dev/null && [ "$i" -lt 100 ]; do sleep 0.3; i=$((i+1)); done\n'
+            'rm -rf "$BAK"\n'
+            'if [ -e "$CUR" ]; then\n'
+            '  mv "$CUR" "$BAK" || exit 1\n'
+            'fi\n'
+            'if mv "$NEW" "$CUR"; then\n'
+            '  rm -rf "$BAK"\n'
+            '  open -n "$CUR"\n'
+            '  rm -rf "$STAGE"\n'
+            'else\n'
+            '  if [ -e "$BAK" ] && [ ! -e "$CUR" ]; then\n'
+            '    mv "$BAK" "$CUR"\n'
+            '  fi\n'
+            '  exit 1\n'
+            'fi\n',
             encoding="utf-8",
         )
         helper.chmod(0o700)
@@ -189,10 +205,33 @@ def apply_update_and_restart(package_path: Path) -> bool:
         helper = package_path.parent / "apply_update.bat"
         helper.write_text(
             "@echo off\r\n"
-            "timeout /t 2 /nobreak >nul\r\n"
-            f'move /Y "{new_exe}" "{current_exe}" >nul\r\n'
-            f'start "" "{current_exe}"\r\n'
-            f'rmdir /S /Q "{package_path.parent}"\r\n',
+            "setlocal enabledelayedexpansion\r\n"
+            f"set PID={pid}\r\n"
+            f'set "NEW_EXE={new_exe}"\r\n'
+            f'set "CUR_EXE={current_exe}"\r\n'
+            f'set "STAGE={package_path.parent}"\r\n'
+            "set /a WAIT_TRIES=0\r\n"
+            ":wait_exit\r\n"
+            'tasklist /FI "PID eq %PID%" 2>nul | find "%PID%" >nul\r\n'
+            "if not errorlevel 1 (\r\n"
+            "  set /a WAIT_TRIES+=1\r\n"
+            "  if !WAIT_TRIES! LSS 40 (\r\n"
+            "    timeout /t 1 /nobreak >nul\r\n"
+            "    goto wait_exit\r\n"
+            "  )\r\n"
+            ")\r\n"
+            "set /a MOVE_TRIES=0\r\n"
+            ":retry_move\r\n"
+            'move /Y "%NEW_EXE%" "%CUR_EXE%" >nul 2>&1\r\n'
+            "if errorlevel 1 (\r\n"
+            "  set /a MOVE_TRIES+=1\r\n"
+            "  if !MOVE_TRIES! LSS 10 (\r\n"
+            "    timeout /t 1 /nobreak >nul\r\n"
+            "    goto retry_move\r\n"
+            "  )\r\n"
+            ")\r\n"
+            'start "" "%CUR_EXE%"\r\n'
+            'rmdir /S /Q "%STAGE%" >nul 2>&1\r\n',
             encoding="utf-8",
         )
         subprocess.Popen(["cmd", "/c", str(helper)], creationflags=0x08000000)

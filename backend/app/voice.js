@@ -321,7 +321,7 @@
     url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
     const sid = window.atoms3rVoiceMessages.sessionId();
     if (sid) url.searchParams.set("session",sid);
-    let ws,source,mic,receivedDone = false,reply = "",ready = false;
+    let ws,source,mic,receivedDone = false,reply = "",ready = false,wasInterrupted = false;
     const closeCapture = () => {
       stream.getTracks().forEach(track => track.stop());
       source?.disconnect(); mic?.disconnect();
@@ -344,20 +344,69 @@
       setStage("正在连接实时模型…");
       ws.onmessage = ({data:raw}) => {
         if (id !== generation) return;
-        const {type,data} = JSON.parse(raw);
+        let msg;
+        try { msg = JSON.parse(raw); } catch { return; }
+        const {type,data} = msg;
         if (type === "error") {fail(new Error(data),id); return;}
         if (type === "interrupt") {
+          const hadAudio = sources.size > 0;
           stopPlayback();
+          if (hadAudio) wasInterrupted = true;
+          setStopActive(false);
+          setOrbState(ready && recording ? "listening" : "idle");
+          setStage(ready && recording ? "已打断，正在听…" : "已打断");
+          return;
+        }
+        if (type === "notice") {
+          const hadAudio = sources.size > 0;
+          stopPlayback();
+          if (hadAudio) wasInterrupted = true;
+          const text = typeof data === "string" ? data.trim() : String(data?.message || "").trim();
+          if (text) {
+            setStage(text);
+            setAssistantTranscript(text);
+            if (progress && !progress.receivedText) {
+              window.atoms3rVoiceMessages.updateAssistant(progress.article, text);
+              follow();
+            }
+          }
+          setStopActive(false);
+          setOrbState(ready && recording ? "listening" : "idle");
+          return;
+        }
+        if (type === "activity") {
+          const act = data?.state;
+          if (!sources.size) {
+            if (act === "searching") { setOrbState("thinking"); setStage("正在检索或处理…"); }
+            else if (act === "thinking") { setOrbState("thinking"); setStage("正在思考…"); }
+            else if (act === "listening") { setOrbState("listening"); setStage("正在听…"); }
+            else if (act === "cancel") { setOrbState(ready && recording ? "listening" : "idle"); setStage("已取消"); }
+            else if (act === "error") { setOrbState("error"); }
+          }
+          return;
+        }
+        if (type === "rotate_session") {
+          if (!sources.size) {
+            setOrbState(ready && recording ? "listening" : "idle");
+            setStage("会话已续接，正在听…");
+          }
+          return;
+        }
+        if (type === "upstream_closed") {
+          fail(new Error("实时语音连接已断开，请重新开始录音。"), id);
           return;
         }
         if (type === "idle") {
+          if (sources.size || wasInterrupted) reportPlayback("interrupted");
+          wasInterrupted = false;
           cancelTurn(); setStage("对话已结束"); return;
         }
         if (type === "next") {
-          if (sources.size) reportPlayback("interrupted");
+          if (sources.size || wasInterrupted) reportPlayback("interrupted");
+          wasInterrupted = false;
           stopPlayback(); serverTurn = data; playbackReported = false; reply = "";
           receivedDone = streamDone = false; progress = null;
-          clearTranscript(); setOrbState("listening"); setStage("正在听…"); return;
+          clearTranscript(); setStopActive(false); setOrbState("listening"); setStage("正在听…"); return;
         }
         if (type === "ready") {
           ready = true; serverTurn = data;
@@ -393,6 +442,7 @@
             }
           }
         } else if (type === "audio") {
+          wasInterrupted = false;
           enqueuePacket(data,id);
         } else if (type === "done") {
           receivedDone = true; streamDone = true;
@@ -632,7 +682,7 @@
       article.append(status);
     }
     setOrbState("idle");
-    setStage("已停止，可继续说话");
+    setStage("已停止，点下方按钮重新开始录音");
   }
 
   el("voice-toggle").addEventListener("click", () => setMode(!voiceMode));
@@ -641,7 +691,9 @@
   el("voice-keyboard").addEventListener("click", () => setMode(false));
   el("voice-exit").addEventListener("click", () => setMode(false));
   document.addEventListener("keydown", event => {
-    if (event.key === "Escape" && voiceMode && !el("settings-dialog").open) {
+    if (event.key === "Escape" && voiceMode
+        && !document.querySelector("dialog[open]")
+        && el("settings-page")?.hidden !== false) {
       event.preventDefault();
       setMode(false);
     }

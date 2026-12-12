@@ -32,6 +32,18 @@ from .tool_dialogue import (
 logger = logging.getLogger(__name__)
 _NATIVE_SEARCH_STUB_RE = re.compile(r"(?:这就|马上|立刻|帮你|给你|先去|去).{0,8}(?:查|搜|看)|稍等")
 _IDLE_POOL_TTL_SECONDS = 75.0
+_MAX_POOL_SIZE = 16
+
+
+def _is_socket_closed(sock: Any) -> bool:
+    if getattr(sock, "closed", False) is True:
+        return True
+    state = getattr(sock, "state", None)
+    if state is not None:
+        name = getattr(state, "name", str(state)).upper()
+        if name in {"CLOSING", "CLOSED"}:
+            return True
+    return False
 
 
 @dataclass
@@ -56,8 +68,6 @@ def _unsynced_offset(synced: list[tuple[str, str]], non_sys: list[tuple[str, str
         return len(synced)
     if len(non_sys) > 1 and len(non_sys) - 1 <= len(synced) and synced[-(len(non_sys) - 1) :] == non_sys[:-1]:
         return len(non_sys) - 1
-    if len(non_sys) == 1 and non_sys[0][0] == "user":
-        return 0
     return None
 
 
@@ -108,7 +118,7 @@ class RealtimeTextProvider:
         entry = self._pool.pop(sid, None)
         if entry is None:
             return None, 0
-        if entry.endpoint != endpoint or getattr(entry.socket, "closed", False) is True:
+        if entry.endpoint != endpoint or _is_socket_closed(entry.socket):
             await self._close_entry(entry)
             return None, 0
         offset = _unsynced_offset(entry.synced_msgs, non_sys)
@@ -116,6 +126,11 @@ class RealtimeTextProvider:
             await self._close_entry(entry)
             return None, 0
         return entry, offset
+
+    async def evict_session(self, sid: str) -> None:
+        entry = self._pool.pop(str(sid), None)
+        if entry is not None:
+            await self._close_entry(entry)
 
     async def complete_stream(self, messages, *, tool_context=None, results=None) -> AsyncGenerator[str | Completion, None]:
         settings = self.settings
@@ -125,7 +140,11 @@ class RealtimeTextProvider:
             address = f"wss://{settings.rt_workspace}.cn-beijing.maas.aliyuncs.com/api-ws/v1/realtime"
         else:
             address = "wss://dashscope.aliyuncs.com/api-ws/v1/realtime"
-        endpoint = address + "?" + urlencode({"model": settings.rt_model})
+        if "model=" in address:
+            endpoint = address
+        else:
+            sep = "&" if "?" in address else "?"
+            endpoint = address + sep + urlencode({"model": settings.rt_model})
         request_pending = False
         round_results = results if results is not None else []
         initial_results_len = len(round_results)
@@ -364,6 +383,11 @@ class RealtimeTextProvider:
                                         entry.synced_msgs = [*non_sys, ("assistant", full_reply)]
                                         entry.last_used = monotonic()
                                         self._pool[sid] = entry
+                                        while len(self._pool) > _MAX_POOL_SIZE:
+                                            oldest_sid = min(self._pool, key=lambda k: self._pool[k].last_used)
+                                            if oldest_sid == sid:
+                                                break
+                                            await self._close_entry(self._pool.pop(oldest_sid, None))
                                     yield replace(result, usage=combine_usage(round_results))
                                     return
                                 if tool_context is None:

@@ -189,44 +189,52 @@ async def _handle_request(
     allow_shell: bool,
     allow_gui: bool,
     hud: ScreenOverlayHUD | None = None,
+    rpc_lock: asyncio.Lock | None = None,
 ) -> None:
     req_id = msg.get("request_id")
     action = str(msg.get("action") or "")
     params = msg.get("params") if isinstance(msg.get("params"), dict) else {}
     label, detail = _describe_rpc_for_hud(action, params)
     logger.info("[RPC] %s %s", action, detail or "-")
-    if hud is not None:
-        hud.show(label, detail)
-    started = time.perf_counter()
-    try:
-        result = await asyncio.to_thread(
-            execute_rpc, adapter, action, params,
-            allow_shell=allow_shell, allow_gui=allow_gui,
-        )
-        elapsed_ms = int((time.perf_counter() - started) * 1000)
-        logger.info("[RPC] %s -> ok (%dms)", action, elapsed_ms)
-        await ws.send(json.dumps({"type": "rpc_response", "request_id": req_id, "ok": True, "result": result}, ensure_ascii=False))
-    except DesktopRpcError as error:
-        elapsed_ms = int((time.perf_counter() - started) * 1000)
-        logger.warning("[RPC] %s -> error:%s (%dms): %s", action, error.code, elapsed_ms, error.message)
-        await ws.send(json.dumps({
-            "type": "rpc_response",
-            "request_id": req_id,
-            "ok": False,
-            "error": {"code": error.code, "message": error.message},
-        }, ensure_ascii=False))
-    except Exception as error:
-        elapsed_ms = int((time.perf_counter() - started) * 1000)
-        logger.warning("[RPC] %s -> exception:%s (%dms)", action, type(error).__name__, elapsed_ms)
-        await ws.send(json.dumps({
-            "type": "rpc_response",
-            "request_id": req_id,
-            "ok": False,
-            "error": {"code": "desktop_internal_error", "message": f"本地执行异常：{type(error).__name__}"},
-        }, ensure_ascii=False))
-    finally:
+    async def _run() -> None:
         if hud is not None:
-            hud.schedule_hide(4.5)
+            hud.show(label, detail)
+        started = time.perf_counter()
+        try:
+            result = await asyncio.to_thread(
+                execute_rpc, adapter, action, params,
+                allow_shell=allow_shell, allow_gui=allow_gui,
+            )
+            elapsed_ms = int((time.perf_counter() - started) * 1000)
+            logger.info("[RPC] %s -> ok (%dms)", action, elapsed_ms)
+            await ws.send(json.dumps({"type": "rpc_response", "request_id": req_id, "ok": True, "result": result}, ensure_ascii=False))
+        except DesktopRpcError as error:
+            elapsed_ms = int((time.perf_counter() - started) * 1000)
+            logger.warning("[RPC] %s -> error:%s (%dms): %s", action, error.code, elapsed_ms, error.message)
+            await ws.send(json.dumps({
+                "type": "rpc_response",
+                "request_id": req_id,
+                "ok": False,
+                "error": {"code": error.code, "message": error.message},
+            }, ensure_ascii=False))
+        except Exception as error:
+            elapsed_ms = int((time.perf_counter() - started) * 1000)
+            logger.warning("[RPC] %s -> exception:%s (%dms)", action, type(error).__name__, elapsed_ms)
+            await ws.send(json.dumps({
+                "type": "rpc_response",
+                "request_id": req_id,
+                "ok": False,
+                "error": {"code": "desktop_internal_error", "message": f"本地执行异常：{type(error).__name__}"},
+            }, ensure_ascii=False))
+        finally:
+            if hud is not None:
+                hud.schedule_hide(4.5)
+
+    if rpc_lock is not None:
+        async with rpc_lock:
+            await _run()
+    else:
+        await _run()
 
 
 async def _heartbeat_loop(ws) -> None:
@@ -300,6 +308,7 @@ class DesktopNodeController:
             self.notify(mode=mode)
 
     def request_abort(self) -> None:
+        self.paused = False
         self.request_mode("off")
 
     def stop(self) -> None:
@@ -325,15 +334,17 @@ async def _idle_watchdog(
         ref = max(float(state.get("last_rpc_at") or 0.0), float(state.get("confirm_since") or 0.0))
         if ref > 0 and (time.monotonic() - ref) >= idle_timeout:
             state["mode"] = "off"
+            state["paused"] = False
             if hud is not None:
                 hud.hide()
             if controller is not None:
-                controller.notify(mode="off")
+                controller.notify(mode="off", paused=False)
             logger.info("Confirm mode idle for %.0fs; auto-switched to off", idle_timeout)
             try:
                 await ws.send(json.dumps({
                     "type": "mode_state",
                     "control_mode": "off",
+                    "paused": False,
                     "reason": "idle_timeout",
                 }))
             except Exception:
@@ -375,17 +386,21 @@ async def _controller_loop(
             new_mode = str(cmd.get("mode") or "").strip().lower()
             if new_mode in {"off", "confirm", "auto"}:
                 state["mode"] = new_mode
+                payload = {
+                    "type": "mode_state",
+                    "control_mode": new_mode,
+                    "reason": "local_switch",
+                }
                 if new_mode == "confirm":
                     state["confirm_since"] = time.monotonic()
-                elif new_mode == "off" and hud is not None:
-                    hud.hide()
-                controller.notify(mode=new_mode)
+                elif new_mode == "off":
+                    state["paused"] = False
+                    payload["paused"] = False
+                    if hud is not None:
+                        hud.hide()
+                controller.notify(mode=new_mode, paused=False if new_mode == "off" else None)
                 try:
-                    await ws.send(json.dumps({
-                        "type": "mode_state",
-                        "control_mode": new_mode,
-                        "reason": "local_switch",
-                    }))
+                    await ws.send(json.dumps(payload))
                 except Exception:
                     return
 
@@ -435,9 +450,11 @@ async def run_node(
     initial_mode = controller.mode if controller is not None else control_mode
     mode_state = {
         "mode": initial_mode if initial_mode in {"off", "confirm", "auto"} else "confirm",
+        "paused": False,
         "confirm_since": time.monotonic(),
         "last_rpc_at": 0.0,
     }
+    rpc_lock = asyncio.Lock()
     try:
         while True:
             if controller is not None and controller._stop_event is not None and controller._stop_event.is_set():
@@ -456,6 +473,7 @@ async def run_node(
                     ping_timeout=20,
                 ) as ws:
                     backoff = 2.0
+                    mode_state["paused"] = False
                     screen = await asyncio.to_thread(adapter.screen_size)
                     await ws.send(json.dumps({
                         "type": "hello",
@@ -466,6 +484,7 @@ async def run_node(
                         "arch": platform.machine(),
                         "screen": screen,
                         "control_mode": mode_state["mode"],
+                        "paused": False,
                         "idle_timeout_seconds": idle_timeout_seconds,
                         "capabilities": adapter.capabilities(allow_shell=allow_shell, allow_gui=allow_gui),
                     }, ensure_ascii=False))
@@ -482,7 +501,7 @@ async def run_node(
                         if kind == "welcome":
                             logger.info("Connected! Node ready: %s (%s, mode=%s)", resolved_name, screen, mode_state["mode"])
                             if controller is not None:
-                                controller.notify(connected=True, mode=mode_state["mode"], last_error="")
+                                controller.notify(connected=True, mode=mode_state["mode"], paused=False, last_error="")
                         elif kind == "set_mode":
                             new_mode = str(msg.get("mode") or "").strip().lower()
                             if new_mode in {"off", "confirm", "auto"}:
@@ -490,9 +509,10 @@ async def run_node(
                                 if new_mode == "confirm":
                                     mode_state["confirm_since"] = time.monotonic()
                                 elif new_mode == "off":
+                                    mode_state["paused"] = False
                                     hud.hide()
                                 if controller is not None:
-                                    controller.notify(mode=new_mode)
+                                    controller.notify(mode=new_mode, paused=False if new_mode == "off" else None)
                                 logger.info("Control mode switched to %s", new_mode)
                         elif kind == "pause_state":
                             is_paused = bool(msg.get("paused"))
@@ -518,9 +538,17 @@ async def run_node(
                                     "error": {"code": "desktop_control_off", "message": "电脑操控未开启，请先打开操控开关。"},
                                 }, ensure_ascii=False))
                                 continue
+                            if mode_state.get("paused"):
+                                await ws.send(json.dumps({
+                                    "type": "rpc_response",
+                                    "request_id": msg.get("request_id"),
+                                    "ok": False,
+                                    "error": {"code": "desktop_paused", "message": "电脑操控已暂停，请点击继续后再试。"},
+                                }, ensure_ascii=False))
+                                continue
                             mode_state["last_rpc_at"] = time.monotonic()
                             asyncio.create_task(_handle_request(
-                                ws, adapter, msg, allow_shell=allow_shell, allow_gui=allow_gui, hud=hud,
+                                ws, adapter, msg, allow_shell=allow_shell, allow_gui=allow_gui, hud=hud, rpc_lock=rpc_lock,
                             ))
             except asyncio.CancelledError:
                 raise
@@ -531,7 +559,14 @@ async def run_node(
                         return
                 logger.warning("Desktop connection ended (%s: %s), reconnecting in %.0fs...",
                                type(error).__name__, error, backoff)
-                await asyncio.sleep(backoff)
+                if controller is not None and controller._stop_event is not None:
+                    try:
+                        await asyncio.wait_for(controller._stop_event.wait(), timeout=backoff)
+                        return
+                    except TimeoutError:
+                        pass
+                else:
+                    await asyncio.sleep(backoff)
                 backoff = min(backoff * 1.5, 30.0)
             finally:
                 hud.hide()

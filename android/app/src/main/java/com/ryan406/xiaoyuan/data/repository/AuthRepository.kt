@@ -22,10 +22,10 @@ class AuthRepository(private val http: HttpSupport) {
 
     /**
      * 探测当前 Cookie 是否已可访问受保护接口。
-     * 使用轻量的 `GET /api/sessions`：200 即已放行，401 即需要口令。
+     * 使用轻量的 `GET /sessions?limit=1`（对应后端 `@app.get("/sessions")`）：200 即已放行，401 即需要口令。
      */
     suspend fun checkSession(): SessionAuthCheck = try {
-        http.getText("/api/sessions")
+        http.getText("/sessions", listOf("limit" to "1"))
         SessionAuthCheck.Authenticated
     } catch (e: ApiException) {
         if (e.status == 401) {

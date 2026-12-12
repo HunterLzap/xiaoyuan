@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -73,7 +74,6 @@ import com.ryan406.xiaoyuan.ui.components.XyIconButton
 import com.ryan406.xiaoyuan.ui.components.XyIcons
 import com.ryan406.xiaoyuan.ui.components.xyAccentSurface
 import com.ryan406.xiaoyuan.ui.components.xySoftSurface
-import com.ryan406.xiaoyuan.ui.components.xyStickerSurface
 import com.ryan406.xiaoyuan.ui.theme.LocalXiaoyuanColors
 import com.ryan406.xiaoyuan.ui.theme.LocalXiaoyuanStyle
 
@@ -182,6 +182,7 @@ fun ChatScreen(
 
             ChatComposer(
                 amplitude = amplitude,
+                isSending = state.isSending,
                 hasRecordPermission = hasRecordPermission,
                 onRequestRecordPermission = { recordPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO) },
                 onRequestNotification = ::requestNotificationIfNeeded,
@@ -480,7 +481,8 @@ private fun ToolCapsule(steps: List<ToolStep>) {
                                 fontFamily = FontFamily.Monospace,
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(4.dp))
-                                    .background(colors.userBubble)
+                                    .background(colors.surfaceAlt)
+                                    .border(1.dp, colors.lineSoft, RoundedCornerShape(4.dp))
                                     .padding(horizontal = 5.dp, vertical = 1.dp),
                             )
                             if (!step.detail.isNullOrBlank()) {
@@ -558,7 +560,7 @@ private fun CodeBlock(code: String) {
         modifier = Modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(10.dp))
-            .background(colors.userBubble)
+            .background(colors.surfaceAlt)
             .border(1.dp, colors.border, RoundedCornerShape(10.dp)),
     ) {
         Row(
@@ -599,6 +601,9 @@ private fun CodeBlock(code: String) {
 @Composable
 private fun FloatingBars(state: ChatUiState, onStop: () -> Unit, onInterrupt: () -> Unit) {
     val colors = LocalXiaoyuanColors.current
+    val style = LocalXiaoyuanStyle.current
+    val barShape = RoundedCornerShape(style.cardRadius)
+    val btnShape = RoundedCornerShape(style.buttonRadius)
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -610,12 +615,12 @@ private fun FloatingBars(state: ChatUiState, onStop: () -> Unit, onInterrupt: ()
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .xyStickerSurface(
-                        shape = RoundedCornerShape(12.dp),
+                    .xySoftSurface(
+                        shape = barShape,
                         backgroundColor = colors.errorBg,
                         borderColor = colors.error,
-                        shadowColor = colors.hardShadow,
-                        shadowOffset = 2.dp,
+                        borderWidth = style.borderWidth,
+                        softElevation = if (style.useSoftElevation) 4.dp else 0.dp,
                     )
                     .padding(horizontal = 12.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -628,13 +633,14 @@ private fun FloatingBars(state: ChatUiState, onStop: () -> Unit, onInterrupt: ()
                 )
                 Box(
                     modifier = Modifier
-                        .xyStickerSurface(
-                            shape = RoundedCornerShape(8.dp),
+                        .xyAccentSurface(
+                            style = style,
+                            shape = btnShape,
                             backgroundColor = colors.error,
                             borderColor = colors.hardBorder,
                             shadowColor = colors.hardShadow,
-                            shadowOffset = 2.dp,
                         )
+                        .clip(btnShape)
                         .clickable(onClick = onStop)
                         .padding(horizontal = 10.dp, vertical = 4.dp),
                 ) {
@@ -701,6 +707,7 @@ private fun PlaybackBar(onInterrupt: () -> Unit) {
 @Composable
 private fun ChatComposer(
     amplitude: Float,
+    isSending: Boolean,
     hasRecordPermission: Boolean,
     onRequestRecordPermission: () -> Unit,
     onRequestNotification: () -> Unit,
@@ -718,6 +725,8 @@ private fun ChatComposer(
             AppAppearance.SWISS -> 2.dp
         },
     )
+    val micShape = RoundedCornerShape(style.buttonRadius)
+    val kbShape = if (style.appearance == AppAppearance.SWISS) RoundedCornerShape(2.dp) else CircleShape
     var voiceMode by remember { mutableStateOf(false) }
     var input by remember { mutableStateOf("") }
 
@@ -726,6 +735,7 @@ private fun ChatComposer(
             .fillMaxWidth()
             .background(colors.bg)
             .navigationBarsPadding()
+            .imePadding()
             .padding(horizontal = 14.dp)
             .padding(top = 4.dp, bottom = 10.dp),
     ) {
@@ -764,13 +774,14 @@ private fun ChatComposer(
                 Box(
                     modifier = Modifier
                         .size(36.dp)
-                        .xyStickerSurface(
-                            shape = RoundedCornerShape(9.dp),
+                        .xyAccentSurface(
+                            style = style,
+                            shape = micShape,
                             backgroundColor = colors.brandYellow,
-                            borderColor = colors.hardBorder,
+                            borderColor = if (style.appearance == AppAppearance.SWISS) colors.brandYellow else colors.hardBorder,
                             shadowColor = colors.hardShadow,
-                            shadowOffset = 2.dp,
                         )
+                        .clip(micShape)
                         .clickable {
                             onRequestNotification()
                             if (!hasRecordPermission) onRequestRecordPermission()
@@ -781,9 +792,10 @@ private fun ChatComposer(
                     Icon(XyIcons.Mic, contentDescription = "切换到按住说话", tint = colors.onPrimary, modifier = Modifier.size(18.dp))
                 }
                 SendButton(
+                    enabled = !isSending && input.isNotBlank(),
                     onClick = {
                         val text = input.trim()
-                        if (text.isNotEmpty()) {
+                        if (text.isNotEmpty() && !isSending) {
                             onSend(text)
                             input = ""
                         }
@@ -808,13 +820,14 @@ private fun ChatComposer(
                 Box(
                     modifier = Modifier
                         .size(44.dp)
-                        .xyStickerSurface(
-                            shape = CircleShape,
+                        .xySoftSurface(
+                            shape = kbShape,
                             backgroundColor = colors.surface,
-                            borderColor = colors.hardBorder,
-                            shadowColor = colors.hardShadow,
-                            shadowOffset = 2.dp,
+                            borderColor = colors.lineSoft,
+                            borderWidth = style.borderWidth,
+                            softElevation = if (style.useSoftElevation) 4.dp else 0.dp,
                         )
+                        .clip(kbShape)
                         .clickable { voiceMode = false },
                     contentAlignment = Alignment.Center,
                 ) {
@@ -831,19 +844,23 @@ private fun ChatComposer(
 }
 
 @Composable
-private fun SendButton(onClick: () -> Unit) {
+private fun SendButton(enabled: Boolean, onClick: () -> Unit) {
     val colors = LocalXiaoyuanColors.current
+    val style = LocalXiaoyuanStyle.current
+    val shape = if (style.appearance == AppAppearance.SWISS) RoundedCornerShape(2.dp) else CircleShape
+    val bg = if (enabled) colors.brandYellow else colors.brandYellow.copy(alpha = 0.45f)
     Box(
         modifier = Modifier
             .size(34.dp)
-            .xyStickerSurface(
-                shape = CircleShape,
-                backgroundColor = colors.brandYellow,
-                borderColor = colors.hardBorder,
+            .xyAccentSurface(
+                style = style,
+                shape = shape,
+                backgroundColor = bg,
+                borderColor = if (style.appearance == AppAppearance.SWISS) bg else colors.hardBorder,
                 shadowColor = colors.hardShadow,
-                shadowOffset = 2.dp,
             )
-            .clickable(onClick = onClick),
+            .clip(shape)
+            .clickable(enabled = enabled, onClick = onClick),
         contentAlignment = Alignment.Center,
     ) {
         Icon(

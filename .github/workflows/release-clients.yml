@@ -50,6 +50,7 @@ jobs:
           pip install -r requirements.txt -r desktop_app/requirements-app.txt pyinstaller
       - name: Build macOS ARM64 app zip
         run: |
+          python -c "from pathlib import Path; Path('desktop_app/version.py').write_text('\"\"\"Single source of truth for Xiaoyuan desktop & client release version.\"\"\"\n\nAPP_VERSION = \"${{ steps.meta.outputs.version }}\"\n', encoding='utf-8')"
           python desktop_app/build.py --version "${{ steps.meta.outputs.version }}" --out-dir dist_release
       - name: Upload to Xiaoyuan Cloud Release Manager
         env:
@@ -89,6 +90,7 @@ jobs:
           pip install -r requirements.txt -r desktop_app/requirements-app.txt pyinstaller
       - name: Build Windows x64 exe zip
         run: |
+          python -c "from pathlib import Path; Path('desktop_app/version.py').write_text('\"\"\"Single source of truth for Xiaoyuan desktop & client release version.\"\"\"\n\nAPP_VERSION = \"${{ steps.meta.outputs.version }}\"\n', encoding='utf-8')"
           python desktop_app/build.py --version "${{ steps.meta.outputs.version }}" --out-dir dist_release
       - name: Upload to Xiaoyuan Cloud Release Manager
         env:
@@ -132,6 +134,8 @@ jobs:
             mkdir -p "$HOME/.android"
             echo "$ANDROID_KEYSTORE_B64" | base64 -d > "$HOME/.android/debug.keystore"
             echo "Restored persistent debug.keystore"
+          else
+            echo "::warning::ANDROID_KEYSTORE_B64 secret is not configured; Gradle will generate an ephemeral debug.keystore and in-place APK upgrades may fail with signature mismatch."
           fi
       - name: Build Android APK
         working-directory: android

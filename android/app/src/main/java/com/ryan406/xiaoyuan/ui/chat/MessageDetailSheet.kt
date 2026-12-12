@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ryan406.xiaoyuan.ui.components.XyDottedTextButton
 import com.ryan406.xiaoyuan.ui.theme.LocalXiaoyuanColors
+import com.ryan406.xiaoyuan.ui.theme.LocalXiaoyuanStyle
 
 /**
  * 回复详情底部弹窗：仅展示等待耗时 / 模型来源 / Token 明细。
@@ -37,6 +38,7 @@ import com.ryan406.xiaoyuan.ui.theme.LocalXiaoyuanColors
 @Composable
 fun MessageDetailSheet(detail: MessageDetail, onDismiss: () -> Unit) {
     val colors = LocalXiaoyuanColors.current
+    val style = LocalXiaoyuanStyle.current
     val waitLabel = detail.waitMs?.let { "$it ms" } ?: "—"
     val modelLabel = listOfNotNull(detail.model, detail.source)
         .filter { it.isNotBlank() }
@@ -62,9 +64,9 @@ fun MessageDetailSheet(detail: MessageDetail, onDismiss: () -> Unit) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp))
+                .clip(RoundedCornerShape(topStart = style.cardRadius, topEnd = style.cardRadius))
                 .background(colors.surface)
-                .border(2.dp, colors.inkBorder, RoundedCornerShape(topStart = 18.dp, topEnd = 18.dp))
+                .border(style.borderWidth, colors.inkBorder, RoundedCornerShape(topStart = style.cardRadius, topEnd = style.cardRadius))
                 .pointerInput(Unit) { detectTapGestures { } }
                 .navigationBarsPadding()
                 .padding(top = 12.dp, bottom = 22.dp)
@@ -83,7 +85,7 @@ fun MessageDetailSheet(detail: MessageDetail, onDismiss: () -> Unit) {
                 Text(
                     text = "回复详情",
                     color = colors.ink,
-                    fontFamily = FontFamily.Serif,
+                    fontFamily = if (style.useSerifHeadings) FontFamily.Serif else FontFamily.SansSerif,
                     fontSize = 17.sp,
                     fontWeight = FontWeight.Bold,
                     modifier = Modifier.weight(1f),
@@ -102,12 +104,14 @@ fun MessageDetailSheet(detail: MessageDetail, onDismiss: () -> Unit) {
 @Composable
 private fun KvRow(key: String, value: String) {
     val colors = LocalXiaoyuanColors.current
+    val style = LocalXiaoyuanStyle.current
+    val shape = RoundedCornerShape(style.inputRadius)
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
+            .clip(shape)
             .background(colors.surfaceAlt)
-            .border(1.5.dp, colors.lineSoft, RoundedCornerShape(8.dp))
+            .border(style.borderWidth, colors.lineSoft, shape)
             .padding(horizontal = 11.dp, vertical = 9.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

@@ -1,5 +1,7 @@
 package com.ryan406.xiaoyuan.voice
 
+import com.ryan406.xiaoyuan.data.model.SseToolEvent
+
 /**
  * 语音回合中对外暴露的语义事件（供 UI 渲染）。
  *
@@ -19,6 +21,9 @@ sealed interface VoiceEvent {
     /** 过程状态（如 searching / error 等）。 */
     data class Activity(val state: String?) : VoiceEvent
 
+    /** 实时语音回合中的工具调用与确认事件。 */
+    data class Tool(val data: SseToolEvent) : VoiceEvent
+
     /** 助手回复文字（流式，取到即最新整段或增量）。 */
     data class Text(val text: String) : VoiceEvent
 
@@ -27,6 +32,12 @@ sealed interface VoiceEvent {
 
     /** 本回合完成（音频已全部送入播放队列）。 */
     data class Done(val sessionId: String?, val turnId: String?) : VoiceEvent
+
+    /** 服务端轮换会话。 */
+    data class RotateSession(val sessionId: String?) : VoiceEvent
+
+    /** 上游实时连接已关闭。 */
+    object UpstreamClosed : VoiceEvent
 
     /** 空闲。 */
     object Idle : VoiceEvent

@@ -340,7 +340,10 @@ class ScreenOverlayHUD:
             self._cmd_cache = [str(binary)]
             return self._cmd_cache
         if sys_name == "windows":
-            self._cmd_cache = [sys.executable, "-m", "desktop_node.overlay", "--hud-worker"]
+            if getattr(sys, "frozen", False):
+                self._cmd_cache = [sys.executable, "--hud-worker"]
+            else:
+                self._cmd_cache = [sys.executable, "-m", "desktop_node.overlay", "--hud-worker"]
             return self._cmd_cache
         return None
 

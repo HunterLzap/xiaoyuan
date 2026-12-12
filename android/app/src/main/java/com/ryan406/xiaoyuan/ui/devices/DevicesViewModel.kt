@@ -119,17 +119,21 @@ class DevicesViewModel(container: XiaoyuanAppContainer) : ViewModel() {
 
     fun saveTuning() {
         viewModelScope.launch {
-            val current = tts
+            val current = tts ?: runCatching { settings.getTtsSettings() }.getOrNull()?.also { tts = it }
+            if (current == null) {
+                _state.update { it.copy(error = "尚未加载当前声音配置，请刷新后再保存") }
+                return@launch
+            }
             val request = TTSSettingsUpdateRequest(
-                ttsProvider = current?.ttsProvider ?: "mimo",
-                ttsBaseUrl = current?.ttsBaseUrl ?: "https://tokendance.space/gateway/v1",
-                ttsModel = current?.ttsModel ?: "mimo-v2.5-tts",
-                ttsVoice = current?.ttsVoice ?: "mimo_default",
-                ttsInstruction = current?.ttsInstruction ?: "",
-                ttsCloneSample = current?.ttsCloneSample ?: "",
+                ttsProvider = current.ttsProvider ?: "mimo",
+                ttsBaseUrl = current.ttsBaseUrl ?: "https://tokendance.space/gateway/v1",
+                ttsModel = current.ttsModel ?: "mimo-v2.5-tts",
+                ttsVoice = current.ttsVoice ?: "mimo_default",
+                ttsInstruction = current.ttsInstruction ?: "",
+                ttsCloneSample = current.ttsCloneSample ?: "",
                 ttsRate = _state.value.rate,
                 ttsPitch = _state.value.pitch,
-                ttsTimeoutSeconds = current?.ttsTimeoutSeconds ?: 60.0,
+                ttsTimeoutSeconds = current.ttsTimeoutSeconds ?: 60.0,
             )
             runCatching { settings.updateTts(request) }
                 .onSuccess { updated ->

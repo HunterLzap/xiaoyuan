@@ -18,10 +18,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -48,13 +46,14 @@ import com.ryan406.xiaoyuan.ui.components.XySecondaryButton
 import com.ryan406.xiaoyuan.ui.components.XySectionCard
 import com.ryan406.xiaoyuan.ui.components.XySwitch
 import com.ryan406.xiaoyuan.ui.components.XyTextField
+import com.ryan406.xiaoyuan.ui.components.XyThemedDialog
 import com.ryan406.xiaoyuan.ui.components.XyTopBar
 import com.ryan406.xiaoyuan.ui.theme.LocalXiaoyuanColors
 import com.ryan406.xiaoyuan.ui.util.pickString
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 
 /** 知识库：库标签、助手启用、搜索、文档上传与删除。 */
 @Composable
@@ -68,8 +67,11 @@ fun KnowledgeScreen(viewModel: KnowledgeViewModel, onBack: () -> Unit) {
     val openDocument = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             scope.launch {
-                val payload = withContext(Dispatchers.IO) { readDocument(context, uri) }
-                if (payload != null) viewModel.upload(payload.bytes, payload.name)
+                when (val result = withContext(Dispatchers.IO) { readDocument(context, uri) }) {
+                    is DocumentReadResult.Success -> viewModel.upload(result.bytes, result.name)
+                    DocumentReadResult.TooLarge -> viewModel.reportError("文件超过 20MB 限制，请压缩或拆分后再上传。")
+                    DocumentReadResult.Failed -> viewModel.reportError("读取文件失败，请重试。")
+                }
             }
         }
     }
@@ -216,40 +218,65 @@ fun KnowledgeScreen(viewModel: KnowledgeViewModel, onBack: () -> Unit) {
 
 @Composable
 private fun CreateLibraryDialog(onDismiss: () -> Unit, onConfirm: (String) -> Unit) {
-    val colors = LocalXiaoyuanColors.current
     var name by remember { mutableStateOf("") }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = colors.surface,
-        title = { Text("新建知识库", color = colors.textPrimary, fontSize = 16.sp, fontWeight = FontWeight.SemiBold) },
-        text = {
-            XyTextField(value = name, onValueChange = { name = it }, placeholder = "输入知识库名称")
-        },
+    XyThemedDialog(
+        title = "新建知识库",
+        onDismiss = onDismiss,
         confirmButton = { XyPrimaryButton("创建", { if (name.isNotBlank()) onConfirm(name) }) },
         dismissButton = { XySecondaryButton("取消", onDismiss) },
-    )
+    ) {
+        XyTextField(value = name, onValueChange = { name = it }, placeholder = "输入知识库名称")
+    }
 }
 
-private data class DocumentPayload(val bytes: ByteArray, val name: String)
+private const val MAX_UPLOAD_BYTES = 20 * 1024 * 1024
 
-private fun readDocument(context: Context, uri: Uri): DocumentPayload? {
-    val name = queryDisplayName(context, uri) ?: "上传文档"
-    val bytes = runCatching {
-        context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-    }.getOrNull() ?: return null
-    return DocumentPayload(bytes, name)
+private sealed interface DocumentReadResult {
+    data class Success(val bytes: ByteArray, val name: String) : DocumentReadResult
+    object TooLarge : DocumentReadResult
+    object Failed : DocumentReadResult
 }
 
-private fun queryDisplayName(context: Context, uri: Uri): String? =
+private fun readDocument(context: Context, uri: Uri): DocumentReadResult {
+    val meta = queryFileMeta(context, uri)
+    if (meta.size != null && meta.size > MAX_UPLOAD_BYTES) {
+        return DocumentReadResult.TooLarge
+    }
+    val name = meta.name ?: "上传文档"
+    return runCatching {
+        context.contentResolver.openInputStream(uri)?.use { input ->
+            val out = ByteArrayOutputStream()
+            val buf = ByteArray(16 * 1024)
+            var total = 0
+            while (true) {
+                val read = input.read(buf)
+                if (read <= 0) break
+                total += read
+                if (total > MAX_UPLOAD_BYTES) {
+                    return DocumentReadResult.TooLarge
+                }
+                out.write(buf, 0, read)
+            }
+            DocumentReadResult.Success(out.toByteArray(), name)
+        } ?: DocumentReadResult.Failed
+    }.getOrDefault(DocumentReadResult.Failed)
+}
+
+private data class FileMeta(val name: String?, val size: Long?)
+
+private fun queryFileMeta(context: Context, uri: Uri): FileMeta =
     runCatching {
         context.contentResolver
-            .query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+            .query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)
             ?.use { cursor ->
                 if (cursor.moveToFirst()) {
-                    val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                    if (index >= 0) cursor.getString(index)?.substringAfterLast('/') else null
+                    val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    val sizeIdx = cursor.getColumnIndex(OpenableColumns.SIZE)
+                    val name = if (nameIdx >= 0) cursor.getString(nameIdx)?.substringAfterLast('/') else null
+                    val size = if (sizeIdx >= 0 && !cursor.isNull(sizeIdx)) cursor.getLong(sizeIdx) else null
+                    FileMeta(name, size)
                 } else {
-                    null
+                    FileMeta(null, null)
                 }
-            }
-    }.getOrNull()
+            } ?: FileMeta(null, null)
+    }.getOrDefault(FileMeta(null, null))

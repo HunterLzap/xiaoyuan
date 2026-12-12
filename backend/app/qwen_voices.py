@@ -168,12 +168,12 @@ async def create(settings: Settings, raw: bytes, filename: str, name: str, targe
     model = (target_model or _active_target_model(settings)).strip()
     if not is_supported_target_model(model):
         raise ProviderError(422, "qwen_clone_model", "当前模型不支持百炼音色复刻。")
-    local = voices.process_upload(raw, filename, name)
+    local = await asyncio.to_thread(voices.process_upload, raw, filename, name)
     try:
         sample = voices.resolve(local.get("sample", ""))
         if sample is None:
             raise ProviderError(500, "qwen_clone_sample", "无法读取处理后的复刻音频。")
-        encoded = sample.read_bytes()
+        encoded = await asyncio.to_thread(sample.read_bytes)
         data_uri = "data:audio/mpeg;base64," + base64.b64encode(encoded).decode("ascii")
         if _is_voice_enrollment_model(model):
             payload = {
@@ -202,7 +202,7 @@ async def create(settings: Settings, raw: bytes, filename: str, name: str, targe
         data = await _request(settings, payload)
     finally:
         try:
-            voices.delete(local["id"])
+            await asyncio.to_thread(voices.delete, local["id"])
         except ProviderError:
             pass
     output = data.get("output") or {}
@@ -246,51 +246,55 @@ async def preview(settings: Settings, voice: str, text: str) -> bytes:
     endpoint = base + urlencode({"model": settings.rt_model})
     audio = bytearray()
     try:
-        async with connect(
-            endpoint,
-            additional_headers={"Authorization": "Bearer " + settings.rt_api_key.get_secret_value()},
-            proxy=None,
-            close_timeout=2,
-            max_size=4 * 1024 * 1024,
-        ) as socket:
-            await socket.recv()
-            if (settings.rt_model or "").strip().lower().startswith("qwen-audio-"):
-                config = {
-                    "modalities": ["text", "audio"],
-                    "voice": voice,
-                    "output_audio_format": "pcm",
-                    "instructions": "只朗读用户提供的试听文字。",
-                    "turn_detection": None,
-                }
-            else:
-                config = {
-                    "modalities": ["text", "audio"],
-                    "instructions": "只朗读用户提供的试听文字。",
-                    "audio": {
-                        "output": {
-                            "voice": voice,
-                            "format": {"type": "pcm", "sample_rate": 24000},
+        async with asyncio.timeout(25):
+            async with connect(
+                endpoint,
+                additional_headers={"Authorization": "Bearer " + settings.rt_api_key.get_secret_value()},
+                proxy=None,
+                close_timeout=2,
+                max_size=4 * 1024 * 1024,
+            ) as socket:
+                await socket.recv()
+                if (settings.rt_model or "").strip().lower().startswith("qwen-audio-"):
+                    config = {
+                        "modalities": ["text", "audio"],
+                        "voice": voice,
+                        "output_audio_format": "pcm",
+                        "instructions": "只朗读用户提供的试听文字。",
+                        "turn_detection": None,
+                    }
+                else:
+                    config = {
+                        "modalities": ["text", "audio"],
+                        "instructions": "只朗读用户提供的试听文字。",
+                        "audio": {
+                            "output": {
+                                "voice": voice,
+                                "format": {"type": "pcm", "sample_rate": 24000},
+                            },
                         },
+                        "turn_detection": None,
+                    }
+                await socket.send(json.dumps({
+                    "type": "session.update", "event_id": uuid4().hex, "session": config,
+                }))
+                while True:
+                    upd = json.loads(await socket.recv())
+                    if upd.get("type") == "session.updated":
+                        break
+                    if upd.get("type") == "error":
+                        raise ValueError()
+                await socket.send(json.dumps({
+                    "type": "conversation.item.create",
+                    "event_id": uuid4().hex,
+                    "item": {
+                        "type": "message", "role": "user",
+                        "content": [{"type": "input_text", "text": text[:80]}],
                     },
-                    "turn_detection": None,
-                }
-            await socket.send(json.dumps({
-                "type": "session.update", "event_id": uuid4().hex, "session": config,
-            }))
-            while json.loads(await socket.recv()).get("type") != "session.updated":
-                continue
-            await socket.send(json.dumps({
-                "type": "conversation.item.create",
-                "event_id": uuid4().hex,
-                "item": {
-                    "type": "message", "role": "user",
-                    "content": [{"type": "input_text", "text": text[:80]}],
-                },
-            }))
-            await socket.send(json.dumps({
-                "type": "response.create", "event_id": uuid4().hex,
-            }))
-            async with asyncio.timeout(20):
+                }))
+                await socket.send(json.dumps({
+                    "type": "response.create", "event_id": uuid4().hex,
+                }))
                 while True:
                     event = json.loads(await socket.recv())
                     if event.get("type") in {"response.audio.delta", "response.output_audio.delta"}:

@@ -589,18 +589,25 @@ def create_gateway(hub: DeviceHub, desktop_hub=None):
                              detail={"device_id": device_id[:32], "version": version, "has_origin": origin is not None})
             await ws.close(code=1008)
             return
-        # A second connection cannot evict or claim the active device.
+        # Authorized same-device reconnect preempts stale/half-open connection cleanly (Epoch replacement).
+        old_conn: DeviceConnection | None = None
         async with hub.lock:
-            if hub.connection is not None or not hub.authorized(ws.headers.get("device-id", ""), token):
+            if not hub.authorized(ws.headers.get("device-id", ""), token):
                 logger.warning("device_ws_rejected active=%s authorized=%s",
                                hub.connection is not None, hub.authorized(device_id, token))
-                hub.record_error("device_ws_rejected", "设备 WebSocket 重复连接或鉴权未通过",
+                hub.record_error("device_ws_rejected", "设备 WebSocket 鉴权未通过",
                                  detail={"active": hub.connection is not None, "device_id": device_id[:32]})
                 await ws.close(code=1008)
                 return
             await ws.accept()
+            old_conn = hub.connection
             conn = DeviceConnection(ws, hub)
             hub.connection = conn
+        if old_conn is not None and old_conn is not conn:
+            logger.info("device_ws_preempt_stale old_session=%s new_session=%s", old_conn.session_id, conn.session_id)
+            old_conn.close()
+            with suppress(Exception):
+                await old_conn.ws.close(code=4001)
         realtime = None
         realtime_mode = False
         initialize_task = None

@@ -27,13 +27,25 @@ class GlobalHotkeyListener:
 
     def stop(self) -> None:
         if self._mac_monitors:
+            monitors = list(self._mac_monitors)
+            self._mac_monitors.clear()
             try:
                 import AppKit
-                for mon in self._mac_monitors:
-                    AppKit.NSEvent.removeMonitor_(mon)
+                from PyObjCTools import AppHelper
+
+                def _remove_monitors() -> None:
+                    for mon in monitors:
+                        try:
+                            AppKit.NSEvent.removeMonitor_(mon)
+                        except Exception:
+                            pass
+
+                if threading.current_thread() is threading.main_thread():
+                    _remove_monitors()
+                else:
+                    AppHelper.callAfter(_remove_monitors)
             except Exception:
                 pass
-            self._mac_monitors.clear()
         self._win_stop.set()
 
     def _start_macos(self) -> None:

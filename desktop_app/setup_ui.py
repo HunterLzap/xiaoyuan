@@ -96,7 +96,7 @@ def render_setup_html(cfg: DesktopAppConfig, perms: dict) -> str:
       <input id="webUrl" type="url" required placeholder="https://ryan406.online/xiaoyuan/">
       <div class="quick-row">
         <button type="button" class="chip" id="useCloud">云端地址</button>
-        <button type="button" class="chip" id="useLocal">本机调试 (8003)</button>
+        <button type="button" class="chip" id="useLocal">本机调试 (8000)</button>
       </div>
     </div>
 
@@ -152,7 +152,7 @@ def render_setup_html(cfg: DesktopAppConfig, perms: dict) -> str:
     autostart.checked = Boolean(INIT.autostart);
 
     document.getElementById('useCloud').addEventListener('click', () => {{ webUrl.value = 'https://ryan406.online/xiaoyuan/'; }});
-    document.getElementById('useLocal').addEventListener('click', () => {{ webUrl.value = 'http://127.0.0.1:8003/'; }});
+    document.getElementById('useLocal').addEventListener('click', () => {{ webUrl.value = 'http://127.0.0.1:8000/'; }});
 
     function renderPerms(perms) {{
       if (!perms || perms.platform !== 'macos') return;

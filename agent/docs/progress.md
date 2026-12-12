@@ -1,6 +1,24 @@
 # 当前进度与证据
 
-更新时间：2026-12-11。**本文件是实跑/测试结果的唯一索引，不是当前执行清单**；当前版本、任务与暂停事项只看 [START](../START.md)。下方按时间保留过程，不删除早期失败，也不把旧“当前/下一步/未部署”当现行要求。
+更新时间：2026-12-13。**本文件是实跑/测试结果的唯一索引，不是当前执行清单**；当前版本、任务与暂停事项只看 [START](../START.md)。下方按时间保留过程，不删除早期失败，也不把旧“当前/下一步/未部署”当现行要求。
+
+## 全端 P0/P1 安全、稳定性与跨端契约修复（2026-12-13，目标版本 `v0.1.7`，本地验证通过、待提交与上云）
+
+- **跨端与安全核心修复（继 `48d029c`→`03e9696` 引入口令门禁、三端发版与 Android 客户端后的首轮全端审计与集中修复）**：
+  - **后端与云端（`backend/app/*.py`、`backend/run_devices.py`、`deploy/*`、`.github/workflows/release-clients.yml`）**：
+    - `/api/voice/realtime` WS 补齐 `PasscodeGate` 30 天 Cookie 校验（未通过返回 `4401`）；修复 `/devices` 前缀误放行；收敛未鉴权 `GET /health` 返回为 `{"status":"ok","auth_required":true}`；支持 `XiaoyuanDesktop` UA / `?desktop_shell=1` 首屏直注 `data-desktop-shell="1"` 且不放宽 CSP；修复静态资源 `/assets/*`、`/favicon.ico` 缓存被中间件 `no-store` 覆盖的问题。
+    - 加固高敏应用护栏（普通 10 分钟租约不再绕过高敏应用，按高敏应用家族隔离，补齐 `focus_window` 文本与多节点 `node_id` 校验）；修复暂停接管切 `off` 永久死锁与 `abort_all()` 唤醒竞态；节点上报 `mode_state: off` 与闲置超时同步吊销租约并中止在途任务；统一免问提示文案为 10 分钟；修复 `desktop_open` 幂等与离线快失败覆盖全 `off` 节点。
+    - 实时语音与硬件桥接：修复桌面委托期间插话 150s 死等、语音喊停先发 `interrupt` 再发 `notice` 并拦截迟到回复、设备侧处理 `idle(reason="abort_task")` 与 `_rotate_turn()` 异常捕获，以及同设备合法 token 重连 Epoch 抢占替换半开连接。
+    - 稳定性与运维：修复 `PUT /api/settings` 与 `PUT /api/settings/tts` 重启回滚；`upload_release` 改为流式落盘 + 增量 SHA256；`ffmpeg` 迁入 `asyncio.to_thread`；`qwen_voices.preview()` 补超时；修复 `realtime_text.py` `websockets 15` 死连接检测与双 `?`；SQLite 补 `closing()` / WAL / `busy_timeout`，KB 向量改 `array('f')` + LRU，`list_trace_sessions()` SQL 下推；`run_devices.py` 补 `SIGTERM` 优雅退出；`deploy/release_from_git.sh` 补 `models/` 软链与带 `X-Assistant-Admin` 的 `/health` 探活及自动回滚；`deploy/log-filter.caddy` 脱敏 `?ticket=`。
+  - **Web 前端（`backend/app/*.{html,css,js}`）**：修复 `voice.js` `Escape` 键空引用 `TypeError`、`interrupt` 状态同步与 `reportPlayback("interrupted")`、补全 `notice`/`activity`/`rotate_session`/`upstream_closed` 消费；修复悬浮岛/瑞士网格命令条白底白字、助手消息双层套框、Tab 激活态与滑块样式冲突；`/download` 接入 `paths.js` 401 跳转与外观 key 统一；`paths.js` 校验 `passcode_required` 防重定向循环；新增 `window.xiaoyuanSubmitPrompt` 供桌面 Quick Bar 免 `eval()` 调用；WebGL Avatar / 旧 SVG / 15 态精灵后台停转，公网 3 秒轮询原地复用 DOM 不再打断复制选区。
+  - **桌面端（`desktop_app/*`、`desktop_node/*`，`APP_VERSION` 升至 `0.1.7`）**：修复托盘绑定旧 `controller.snapshot` 导致永远显示未连接；macOS 呼出 Quick Bar 改为异步 `run_js` 消除主线程死锁并拦截关窗隐藏；`webview.start` 开启 `private_mode=False` 与 `storage_path` 持久化 30 天 Cookie；以 `XiaoyuanDesktop` UA + `?desktop_shell=1` + `run_js` 绕开 `script-src 'self'` CSP 拦截；修复 Windows `--onefile` HUD 递归拉起 `Xiaoyuan.exe` 及 `--local` 端口 `8003→8000`；移除 Windows `desktop_open` `cmd /c start` 命令注入面；补齐 Windows 进程名 `app` 与 PowerShell Per-Monitor V2 DPI 声明；加固 `build.py` 版本同步/Info.plist 权限声明与双端更新脚本；收紧 `js_api` 为专用桥接对象；Windows `.vbs` 改 UTF-16LE BOM、macOS `swiftc` 失败缓存、`client.py` 串行 RPC 锁与 PIL SoM 防重叠。
+  - **Android 端（`android/**`）**：修复 `AuthRepository.checkSession()` 误调 `/api/sessions` 改为 `GET /sessions?limit=1` 并新增 `AuthGateState.OFFLINE` 重试页（附新单测 `AuthRepositoryTest.kt`）；修复 `KnowledgeViewModel.consumeMessage()` 漏清 `error` 导致的模态弹窗死锁；修复审批点「拒绝」不请求后端并统一为「10 分钟免问」；修复浅色代码块/工具标签对比度与对话页 `.imePadding()`；`VoiceTurnClient` 补全 `tool`/`interrupt`/`notice`/`rotate_session`/`upstream_closed` 事件与 `voiceMode` 同步，`PcmStreamPlayer` 补尾音 drain，`PttHoldButton` 补 `try/finally` 取消兜底，`VoicePlaybackService` 加固 Android 12–15 FGS；登出/401/切服按 `sessionEpoch` 彻底清理状态并停语音；移除 0 引用 `material-icons-extended` 并设 `allowBackup="false"`；清理假开关与空态覆写 TTS 隐患。
+- **Mac 本机最终验证结果（Darwin `.venv` Python 3.12.13）**：
+  - `.venv/bin/python scripts/lint_incremental.py`：通过（`ruff=8, pyright=118, baseline=146, new=0`）。
+  - `.venv/bin/pytest tests/test_releases_and_auth.py tests/test_desktop_app.py tests/test_desktop_bridge.py tests/test_realtime_failures.py tests/test_gateway_trace.py tests/test_personal_kb_isolation.py tests/test_voices.py -q`：**97 passed, 8 subtests passed**（含新增 WS 4401 门禁、`/devices` 保护、`/health` 收敛、高敏护栏不被租约绕过与暂停切 `off` 回归）。
+  - `.venv/bin/pytest tests/test_devices.py -k "not real_socket" -q`：**4 passed, 4 deselected**。
+  - `node --check backend/app/{app,voice,paths,download,voice-capture}.js`、`python -m py_compile backend/app/*.py backend/run_devices.py deploy/run_public.py desktop_app/*.py desktop_node/*.py`、`bash -n deploy/release_from_git.sh deploy/backup_shared.sh`：全部通过；Android 全量 Kotlin 静态括号/导入/签名人工复核无语法冲突。
+- **尚未验证（需后续执行）**：推送并部署至云端生产验证 `release_from_git.sh` 健康探活与回滚、打 `v0.1.7` 标签触发 GitHub Actions 编译 Android (`./gradlew testDebugUnitTest assembleDebug`) 与 macOS/Windows 打包产物、三端真机实测（桌面 Quick Bar/Cookie/HUD、Windows 高分屏 DPI/自启、Android 30 天免登/语音尾音/键盘、AtomS3R 硬件实机）。
 
 ## Phase 1/2A/2B 与全端视觉形象统一替换（2026-12-11）
 

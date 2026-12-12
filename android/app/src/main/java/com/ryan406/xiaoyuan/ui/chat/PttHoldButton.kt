@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -60,6 +61,16 @@ fun PttHoldButton(
     val thresholdPx = with(LocalDensity.current) { 64.dp.toPx() }
     val haptic = LocalHapticFeedback.current
 
+    DisposableEffect(Unit) {
+        onDispose {
+            if (pressed) {
+                pressed = false
+                cancelling = false
+                onCancel()
+            }
+        }
+    }
+
     val label = when {
         cancelling -> "松开取消发送"
         pressed -> "松开发送 · 上滑取消"
@@ -94,26 +105,38 @@ fun PttHoldButton(
                     if (!onStart()) {
                         return@awaitEachGesture
                     }
+                    var completed = false
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                     pressed = true
                     cancelling = false
                     val startY = down.position.y
-                    while (true) {
-                        val event = awaitPointerEvent()
-                        val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                        if (change.pressed) {
-                            val dy = startY - change.position.y
-                            cancelling = dy > thresholdPx
-                            change.consume()
-                        } else {
-                            change.consume()
-                            break
+                    try {
+                        var releasedNaturally = false
+                        while (true) {
+                            val event = awaitPointerEvent()
+                            val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                            if (change.pressed) {
+                                val dy = startY - change.position.y
+                                cancelling = dy > thresholdPx
+                                change.consume()
+                            } else {
+                                change.consume()
+                                releasedNaturally = true
+                                break
+                            }
+                        }
+                        val wasCancelling = cancelling
+                        pressed = false
+                        cancelling = false
+                        completed = true
+                        if (wasCancelling || !releasedNaturally) onCancel() else onFinish()
+                    } finally {
+                        if (!completed) {
+                            pressed = false
+                            cancelling = false
+                            onCancel()
                         }
                     }
-                    pressed = false
-                    val wasCancelling = cancelling
-                    cancelling = false
-                    if (wasCancelling) onCancel() else onFinish()
                 }
             },
         contentAlignment = Alignment.Center,

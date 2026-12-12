@@ -3,6 +3,8 @@ format filter {
     fields {
         request>uri query {
             replace key REDACTED
+            replace ticket REDACTED
+            replace token REDACTED
         }
         request>headers>Authorization replace REDACTED
         request>headers>Proxy-Authorization replace REDACTED

@@ -161,7 +161,7 @@ private fun SessionTree(detail: JsonObject?) {
                         fontFamily = FontFamily.Monospace,
                         modifier = Modifier
                             .clip(RoundedCornerShape(4.dp))
-                            .background(colors.userBubble)
+                            .background(colors.surfaceAlt)
                             .padding(horizontal = 5.dp, vertical = 1.dp),
                     )
                     Spacer(Modifier.weight(1f))
@@ -248,7 +248,8 @@ private fun ErrorsTab(state: InsightsUiState, viewModel: InsightsViewModel) {
                             Text(sub, color = colors.textMuted, fontSize = 11.5.sp, maxLines = 2, overflow = TextOverflow.Ellipsis)
                         }
                     }
-                    XyStatusTag(text = "已拦截", tone = XyTagTone.ERROR)
+                    val sourceTag = errorSourceLabel(obj.pickString("source", "status"))
+                    XyStatusTag(text = sourceTag, tone = XyTagTone.ERROR)
                 }
             }
         }
@@ -285,6 +286,16 @@ private fun SimpleItemCard(
 private fun EmptyHint(text: String) {
     val colors = LocalXiaoyuanColors.current
     Text(text = text, color = colors.textSubtle, fontSize = 12.5.sp, modifier = Modifier.padding(top = 8.dp))
+}
+
+private fun errorSourceLabel(raw: String?): String = when (raw?.lowercase()) {
+    "desktop" -> "操控"
+    "device" -> "设备"
+    "tool" -> "工具"
+    "model" -> "模型"
+    "system" -> "系统"
+    "blocked", "denied" -> "已拦截"
+    else -> raw?.takeIf { it.isNotBlank() } ?: "异常"
 }
 
 private fun tagToneOf(status: String?): XyTagTone = when (status?.lowercase()) {

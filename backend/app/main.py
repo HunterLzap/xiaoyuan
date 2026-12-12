@@ -1,10 +1,12 @@
 import asyncio
 import base64
 from contextlib import asynccontextmanager, aclosing, suppress
+import hashlib
 import json
 import os
 import re
 import secrets
+import tempfile
 import time
 from ipaddress import ip_address
 from pathlib import Path
@@ -169,6 +171,25 @@ def create_app(settings: Settings | None = None, provider: ChatProvider | None =
             app.state.service.tool_gateway.desktop_mode_getter = app.state.desktop.get_control_mode
         if hasattr(app.state.service, "tool_gateway") and hasattr(app.state.desktop, "check_sensitive_guardrail"):
             app.state.service.tool_gateway.sensitive_guardrail_checker = app.state.desktop.check_sensitive_guardrail
+        def on_desktop_mode_off(_node_id: str) -> None:
+            confirmations = getattr(getattr(app.state.service, "tool_gateway", None), "confirmations", None)
+            if confirmations is not None and hasattr(confirmations, "revoke_all_desktop_leases"):
+                confirmations.revoke_all_desktop_leases()
+            current = None
+            with suppress(RuntimeError):
+                current = asyncio.current_task()
+            for sess in list(app.state.service.sessions.values()):
+                task = getattr(sess, "active_task", None)
+                if task is not None and task is not current and not task.done() and not task.cancelling():
+                    marker = app.state.cancel_markers.get(task)
+                    if marker is not None:
+                        token = "chat_stop_" + secrets.token_hex(16)
+                        marker.update(token=token, turn_id=sess.active_turn_id)
+                        task.cancel(token)
+                    else:
+                        task.cancel("desktop_mode_off")
+        if hasattr(app.state.desktop, "on_mode_off"):
+            app.state.desktop.on_mode_off = on_desktop_mode_off
         refresh_tools()
         # Pay the TTS client's CA-load cost at startup instead of on the first turn.
         shared_client(config.tts_timeout_seconds)
@@ -252,7 +273,7 @@ def create_app(settings: Settings | None = None, provider: ChatProvider | None =
             return False
         return bool(hub.authorized(supplied))
 
-    def app_page():
+    def app_page(request: Request | None = None):
         content = Path(__file__).with_name("app.html").read_text(encoding="utf-8")
         pack_file = Path(__file__).parent / "assets" / "xiaoyuan-pack.json"
         pack_url = (
@@ -265,6 +286,10 @@ def create_app(settings: Settings | None = None, provider: ChatProvider | None =
             .replace("__ASSET_VERSION__", _asset_version())
             .replace("__AVATAR_PACK_URL__", pack_url)
         )
+        if request is not None:
+            ua = request.headers.get("user-agent") or ""
+            if "XiaoyuanDesktop" in ua or request.query_params.get("desktop_shell") == "1":
+                html = html.replace("<html ", '<html data-desktop-shell="1" ', 1)
         return HTMLResponse(html, headers={"Cache-Control": "no-cache"})
     allowed_hosts = ["localhost", "127.0.0.1", "[::1]"]
     if startup_config.public_origin:
@@ -312,7 +337,7 @@ def create_app(settings: Settings | None = None, provider: ChatProvider | None =
                 "/api/releases/upload", "/api/releases/activate",
                 "/assets/brand-silhouette.svg", "/assets/avatar-small.svg",
             }
-            if path not in open_paths and not path.startswith("/device"):
+            if path not in open_paths and path != "/device" and not path.startswith("/device/"):
                 cookie_ok = gate.verify_cookie(request.cookies.get(PASSCODE_COOKIE_NAME))
                 client_ok = (path == "/api/releases/latest" or path.startswith("/downloads/")) and _has_valid_client_token(request)
                 ticket_ok = path.startswith("/downloads/") and gate.verify_download_ticket(path, request.query_params.get("ticket"))
@@ -332,7 +357,9 @@ def create_app(settings: Settings | None = None, provider: ChatProvider | None =
                     }})
 
         response = await call_next(request)
-        response.headers["Cache-Control"] = "no-store"
+        is_cacheable_static = request.url.path == "/favicon.ico" or request.url.path.startswith("/assets/")
+        if not is_cacheable_static or "cache-control" not in response.headers:
+            response.headers["Cache-Control"] = "no-store"
         response.headers["X-Content-Type-Options"] = "nosniff"
         response.headers["Referrer-Policy"] = "no-referrer"
         response.headers["Permissions-Policy"] = "microphone=(self), camera=()"
@@ -395,7 +422,12 @@ def create_app(settings: Settings | None = None, provider: ChatProvider | None =
         })
 
     @app.get("/health")
-    async def health():
+    async def health(request: Request):
+        gate: PasscodeGate = app.state.passcode_gate
+        if gate.enabled:
+            cookie_ok = gate.verify_cookie(request.cookies.get(PASSCODE_COOKIE_NAME))
+            if not cookie_ok and not _has_valid_client_token(request):
+                return {"status": "ok", "auth_required": True}
         service = app.state.service
         connection = getattr(app.state.devices, "connection", None)
         desktop = getattr(app.state, "desktop", None)
@@ -570,12 +602,12 @@ def create_app(settings: Settings | None = None, provider: ChatProvider | None =
         )
 
     @app.get("/", include_in_schema=False)
-    async def home():
-        return app_page()
+    async def home(request: Request):
+        return app_page(request)
 
     @app.get("/devices", include_in_schema=False)
-    async def devices_page():
-        return app_page()
+    async def devices_page(request: Request):
+        return app_page(request)
 
     @app.get("/api/devices")
     async def devices_status():
@@ -618,6 +650,10 @@ def create_app(settings: Settings | None = None, provider: ChatProvider | None =
                 startup_config.admin_proxy_token.get_secret_value().encode())
         if not trusted:
             await ws.close(code=1008)
+            return
+        gate: PasscodeGate = app.state.passcode_gate
+        if gate.enabled and not gate.verify_cookie(ws.cookies.get(PASSCODE_COOKIE_NAME)):
+            await ws.close(code=4401)
             return
         await ws.accept()
         turn = None
@@ -677,9 +713,6 @@ def create_app(settings: Settings | None = None, provider: ChatProvider | None =
         confirmations = getattr(tool_gateway, "confirmations", None) if tool_gateway is not None else None
         if confirmations is not None and hasattr(confirmations, "revoke_all_desktop_leases"):
             confirmations.revoke_all_desktop_leases()
-        desktop = getattr(app.state, "desktop", None)
-        if desktop is not None and hasattr(desktop, "abort_all"):
-            await desktop.abort_all()
         session = service.get_session(session_id)
         task = session.active_task
         if (task is not None and task is not asyncio.current_task() and not task.done()
@@ -689,6 +722,11 @@ def create_app(settings: Settings | None = None, provider: ChatProvider | None =
                 token = "chat_stop_" + secrets.token_hex(16)
                 marker.update(token=token, turn_id=session.active_turn_id)
                 task.cancel(token)
+            else:
+                task.cancel()
+        desktop = getattr(app.state, "desktop", None)
+        if desktop is not None and hasattr(desktop, "abort_all"):
+            await desktop.abort_all()
         return await service.stop(session_id, turn_id)
 
     async def stop_requested_turn(body: VoiceStopRequest):
@@ -786,8 +824,8 @@ def create_app(settings: Settings | None = None, provider: ChatProvider | None =
         return FileResponse(candidate, media_type=media, headers={"Cache-Control": "public, max-age=86400"})
 
     @app.get("/settings", include_in_schema=False)
-    async def settings_page():
-        return app_page()
+    async def settings_page(request: Request):
+        return app_page(request)
 
     @app.get("/login", include_in_schema=False)
     async def login_page():
@@ -929,24 +967,52 @@ def create_app(settings: Settings | None = None, provider: ChatProvider | None =
             raise HTTPException(status_code=503, detail={"code": "release_upload_disabled", "message": "未配置 AI_RELEASE_UPLOAD_TOKEN，上传接口已关闭。"})
         if not _has_valid_upload_token(request):
             raise HTTPException(status_code=401, detail={"code": "unauthorized", "message": "上传令牌无效。"})
+        try:
+            app.state.release_store.validate_upload_meta(platform=platform, version=version, filename=filename)
+        except ValueError as err:
+            raise HTTPException(status_code=400, detail={"code": "invalid_release", "message": str(err)}) from err
         content_len = request.headers.get("content-length")
         if content_len and content_len.isdigit() and int(content_len) > MAX_RELEASE_BYTES:
             raise HTTPException(status_code=413, detail={"code": "payload_too_large", "message": "安装包超过 180 MB 上限。"})
-        body = await request.body()
-        note_text = notes or urllib.parse.unquote(request.headers.get("x-release-notes", ""))
-        expected_sha = sha256 or request.headers.get("x-release-sha256", "")
+        release_root = app.state.release_store.root
+        release_root.mkdir(parents=True, exist_ok=True)
+        temp_path: Path | None = None
+        hasher = hashlib.sha256()
+        written = 0
         try:
-            saved = app.state.release_store.save_release(
+            with tempfile.NamedTemporaryFile(
+                mode="wb", dir=release_root, prefix=".upload-", suffix=".part", delete=False,
+            ) as tmp_file:
+                temp_path = Path(tmp_file.name)
+                async for chunk in request.stream():
+                    if not chunk:
+                        continue
+                    written += len(chunk)
+                    if written > MAX_RELEASE_BYTES:
+                        raise HTTPException(status_code=413, detail={"code": "payload_too_large", "message": "安装包超过 180 MB 上限。"})
+                    hasher.update(chunk)
+                    await asyncio.to_thread(tmp_file.write, chunk)
+            note_text = notes or urllib.parse.unquote(request.headers.get("x-release-notes", ""))
+            expected_sha = sha256 or request.headers.get("x-release-sha256", "")
+            saved = await asyncio.to_thread(
+                app.state.release_store.save_release_from_file,
                 platform=platform,
                 version=version,
                 filename=filename,
-                content=body,
+                temp_path=temp_path,
+                size_bytes=written,
+                digest=hasher.hexdigest(),
                 notes=note_text,
                 expected_sha256=expected_sha,
                 base_path=startup_config.public_base_path,
             )
+            temp_path = None
         except ValueError as err:
             raise HTTPException(status_code=400, detail={"code": "invalid_release", "message": str(err)}) from err
+        finally:
+            if temp_path is not None:
+                with suppress(OSError):
+                    temp_path.unlink(missing_ok=True)
         return {"ok": True, "release": saved}
 
     class _ActivateReleaseBody(BaseModel):
@@ -1116,6 +1182,9 @@ def create_app(settings: Settings | None = None, provider: ChatProvider | None =
                     and not config.tts_instruction.strip()):
                 raise ProviderError(422, "tts_voice_description_required", "VoiceDesign 需要填写音色描述。")
             store.save(config, update)
+            state_updates = {k: getattr(config, k) for k in (set(type(update).model_fields) & BUSINESS_STATE_FIELDS)}
+            if state_updates:
+                app.state.voice_profiles.save_settings(state_updates)
             app.state.service.settings = config
             app.state.voice_profiles.record_from_settings(config, save_realtime=False, save_tts=True)
             return tts_settings_payload(config)
@@ -1180,14 +1249,22 @@ def create_app(settings: Settings | None = None, provider: ChatProvider | None =
     @app.post("/api/voices")
     async def create_voice(request: Request):
         """Accept an uploaded clip and store it as a named cloned voice."""
-        raw = await request.body()
+        content_len = request.headers.get("content-length")
+        if content_len and content_len.isdigit() and int(content_len) > voices.MAX_UPLOAD_BYTES:
+            raise ProviderError(422, "voice_audio_too_large", "音频不能超过 10MB。")
+        buf = bytearray()
+        async for chunk in request.stream():
+            if len(buf) + len(chunk) > voices.MAX_UPLOAD_BYTES:
+                raise ProviderError(422, "voice_audio_too_large", "音频不能超过 10MB。")
+            buf.extend(chunk)
+        raw = bytes(buf)
         name = request.headers.get("x-voice-name", "")
         filename = request.headers.get("x-voice-filename", "upload.wav")
         try:
             decoded_name = urllib.parse.unquote(name)
         except (TypeError, ValueError):
             decoded_name = name
-        return voices.process_upload(raw, filename, decoded_name)
+        return await asyncio.to_thread(voices.process_upload, raw, filename, decoded_name)
 
     @app.delete("/api/voices/{voice_id}")
     async def remove_voice(voice_id: str):
@@ -1206,6 +1283,9 @@ def create_app(settings: Settings | None = None, provider: ChatProvider | None =
                 if adapter is not None:
                     await adapter.close()
                 raise
+            state_updates = {k: getattr(config, k) for k in (set(type(update).model_fields) & BUSINESS_STATE_FIELDS)}
+            if state_updates:
+                app.state.voice_profiles.save_settings(state_updates)
             old_adapter = old_service.provider
             old_service.apply_settings(config, adapter)
             old_service.knowledge = build_knowledge(config) if config.m5stack_enabled else None
@@ -1774,11 +1854,11 @@ def create_app(settings: Settings | None = None, provider: ChatProvider | None =
             raise ProviderError(404, "insight_not_found", "追踪记录不存在。")
         return Response(status_code=204)
 
-    def _insight_session_titles() -> dict[str, str]:
+    def _insight_session_titles(in_memory_snapshot: list[tuple[str, str]]) -> dict[str, str]:
         titles = {str(item.session_id): item.title for item in app.state.service.list_sessions()}
-        for sid, session in app.state.service.sessions.items():
-            if session.title and str(sid) not in titles:
-                titles[str(sid)] = session.title
+        for sid_str, title in in_memory_snapshot:
+            if title and sid_str not in titles:
+                titles[sid_str] = title
         return titles
 
     @app.get("/api/insights/sessions")
@@ -1791,7 +1871,8 @@ def create_app(settings: Settings | None = None, provider: ChatProvider | None =
                                 until: str | None = Query(default=None, max_length=40)):
         if app.state.audit is None:
             return {"items": [], "total": 0}
-        titles = await asyncio.to_thread(_insight_session_titles)
+        snapshot = [(str(sid), s.title) for sid, s in list(app.state.service.sessions.items()) if s.title]
+        titles = await asyncio.to_thread(_insight_session_titles, snapshot)
         return await asyncio.to_thread(
             app.state.audit.list_trace_sessions, limit, offset, q=q,
             source=source, status=status, since=since, until=until,
@@ -1802,7 +1883,8 @@ def create_app(settings: Settings | None = None, provider: ChatProvider | None =
     async def insights_session_detail(session_id: str):
         if app.state.audit is None:
             raise ProviderError(404, "insight_not_found", "对话记录不存在。")
-        titles = await asyncio.to_thread(_insight_session_titles)
+        snapshot = [(str(sid), s.title) for sid, s in list(app.state.service.sessions.items()) if s.title]
+        titles = await asyncio.to_thread(_insight_session_titles, snapshot)
         detail = await asyncio.to_thread(app.state.audit.session_trace_detail, session_id, title=titles.get(session_id))
         if detail is None:
             raise ProviderError(404, "insight_not_found", "对话记录不存在。")

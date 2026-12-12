@@ -6,6 +6,7 @@ the previous setup and switching back restores it directly.
 """
 from __future__ import annotations
 
+from contextlib import closing, suppress
 from datetime import datetime, timezone
 import json
 from pathlib import Path
@@ -56,10 +57,13 @@ class VoiceProfileStore:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         conn = sqlite3.connect(self.path, timeout=10)
         conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA busy_timeout=10000;")
         return conn
 
     def _init_db(self) -> None:
-        with self._connect() as conn:
+        with closing(self._connect()) as conn, conn:
+            with suppress(sqlite3.OperationalError):
+                conn.execute("PRAGMA journal_mode=WAL;")
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS voice_profiles (
@@ -89,7 +93,7 @@ class VoiceProfileStore:
     def get_settings(self) -> dict[str, object]:
         if self.path is None:
             return dict(self._settings_memory)
-        with self._connect() as conn:
+        with closing(self._connect()) as conn:
             rows = conn.execute("SELECT key, value_json FROM assistant_settings").fetchall()
         result: dict[str, object] = {}
         for row in rows:
@@ -109,7 +113,7 @@ class VoiceProfileStore:
             self._settings_memory.update(filtered)
             return dict(self._settings_memory)
         now = datetime.now(timezone.utc).isoformat()
-        with self._connect() as conn:
+        with closing(self._connect()) as conn, conn:
             conn.executemany(
                 """
                 INSERT INTO assistant_settings (key, value_json, updated_at)
@@ -135,7 +139,7 @@ class VoiceProfileStore:
         if self.path is None:
             item = self._memory.get(scope_key)
             return dict(item) if item else None
-        with self._connect() as conn:
+        with closing(self._connect()) as conn:
             row = conn.execute(
                 "SELECT scope_key, mode, provider, model, voice, instruction, clone_sample, rate, pitch, updated_at "
                 "FROM voice_profiles WHERE scope_key = ?",
@@ -146,7 +150,7 @@ class VoiceProfileStore:
     def all_profiles(self) -> dict[str, dict]:
         if self.path is None:
             return {key: dict(value) for key, value in self._memory.items()}
-        with self._connect() as conn:
+        with closing(self._connect()) as conn:
             rows = conn.execute(
                 "SELECT scope_key, mode, provider, model, voice, instruction, clone_sample, rate, pitch, updated_at "
                 "FROM voice_profiles"
@@ -181,7 +185,7 @@ class VoiceProfileStore:
         if self.path is None:
             self._memory[scope_key] = record
             return dict(record)
-        with self._connect() as conn:
+        with closing(self._connect()) as conn, conn:
             conn.execute(
                 """
                 INSERT INTO voice_profiles (

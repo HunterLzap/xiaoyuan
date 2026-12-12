@@ -15,6 +15,7 @@ import com.ryan406.xiaoyuan.data.model.SettingsUpdateRequest
 import com.ryan406.xiaoyuan.data.repository.AndroidReleaseInfo
 import com.ryan406.xiaoyuan.ui.util.AppVersionUtil
 import com.ryan406.xiaoyuan.ui.util.pickString
+import com.ryan406.xiaoyuan.voice.VoiceTurnClient
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -30,9 +31,6 @@ data class SettingsUiState(
     val serverUrl: String = "",
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val appearance: AppAppearance = AppAppearance.CLASSIC,
-    val advancedOpen: Boolean = false,
-    val onDemandTools: Boolean = true,
-    val announceFirstResponse: Boolean = true,
     val checkingUpdate: Boolean = false,
     val latestRelease: AndroidReleaseInfo? = null,
     val updateDownloadUrl: String? = null,
@@ -65,19 +63,16 @@ class SettingsViewModel(private val container: XiaoyuanAppContainer) : ViewModel
         viewModelScope.launch {
             _state.update { it.copy(loading = true, error = null) }
             runCatching { repo.getSettings() }
-                .onSuccess { settings -> _state.update { it.copy(settings = settings) } }
+                .onSuccess { settings ->
+                    container.voice.voiceMode = settings.voiceMode?.takeIf { it.isNotBlank() } ?: VoiceTurnClient.MODE_REALTIME
+                    _state.update { it.copy(settings = settings) }
+                }
                 .onFailure { e -> _state.update { it.copy(error = e.message ?: "加载设置失败") } }
             runCatching { repo.listQwenVoices().voices }
                 .onSuccess { voices -> _state.update { it.copy(voices = voices) } }
             _state.update { it.copy(loading = false) }
         }
     }
-
-    fun toggleAdvanced() = _state.update { it.copy(advancedOpen = !it.advancedOpen) }
-
-    fun setOnDemandTools(value: Boolean) = _state.update { it.copy(onDemandTools = value) }
-
-    fun setAnnounceFirstResponse(value: Boolean) = _state.update { it.copy(announceFirstResponse = value) }
 
     fun setServerUrl(value: String) = _state.update { it.copy(serverUrl = value) }
 
@@ -131,12 +126,15 @@ class SettingsViewModel(private val container: XiaoyuanAppContainer) : ViewModel
         }
     }
 
-    /** 保存服务器地址并测试连接。 */
+    /** 保存服务器地址并测试连接；切服时清空旧服 Cookie 并刷新配置。 */
     fun saveAndTestConnection() {
         viewModelScope.launch {
-            runCatching { prefs.setServerUrl(_state.value.serverUrl) }
+            runCatching { container.updateServerUrl(_state.value.serverUrl) }
             runCatching { repo.getSettings() }
-                .onSuccess { _state.update { it.copy(message = "连接正常", error = null) } }
+                .onSuccess { loaded ->
+                    container.voice.voiceMode = loaded.voiceMode?.takeIf { it.isNotBlank() } ?: VoiceTurnClient.MODE_REALTIME
+                    _state.update { it.copy(settings = loaded, message = "连接正常", error = null) }
+                }
                 .onFailure { e -> _state.update { it.copy(error = e.message ?: "连接失败") } }
         }
     }
@@ -153,19 +151,24 @@ class SettingsViewModel(private val container: XiaoyuanAppContainer) : ViewModel
         }
     }
 
-    fun testWebSearch() {
+    fun testTextModel() {
         viewModelScope.launch {
             val s = _state.value.settings
+            val baseUrl = s?.baseUrl?.trim().orEmpty()
+            if (baseUrl.isEmpty()) {
+                _state.update { it.copy(error = "尚未配置对话模型地址") }
+                return@launch
+            }
             runCatching {
                 repo.testSettings(
                     SettingsUpdateRequest(
-                        baseUrl = s?.baseUrl ?: "",
+                        baseUrl = baseUrl,
                         model = s?.model ?: "",
                         provider = s?.provider ?: "tokendance",
                     ),
                 )
             }
-                .onSuccess { _state.update { it.copy(message = "联网搜索测试通过") } }
+                .onSuccess { _state.update { it.copy(message = "对话模型测试通过") } }
                 .onFailure { e -> _state.update { it.copy(error = e.message ?: "测试失败") } }
         }
     }
@@ -226,13 +229,21 @@ class SettingsViewModel(private val container: XiaoyuanAppContainer) : ViewModel
 
     private fun currentVoiceId(): String {
         val s = _state.value.settings
+        if (s?.voiceMode == VoiceTurnClient.MODE_REALTIME || s?.voiceMode.isNullOrBlank()) {
+            s?.rtVoice?.takeIf { it.isNotBlank() }?.let { return it }
+        }
         s?.ttsVoice?.takeIf { it.isNotBlank() }?.let { return it }
         val first = _state.value.voices.firstOrNull()
         return first?.pickString("voice", "voice_id", "name", "id") ?: "mimo_default"
     }
 
-    fun currentVoiceName(): String =
-        _state.value.settings?.ttsVoice?.takeIf { it.isNotBlank() } ?: "塔菲复刻音色"
+    fun currentVoiceName(): String {
+        val s = _state.value.settings
+        if (s?.voiceMode == VoiceTurnClient.MODE_REALTIME || s?.voiceMode.isNullOrBlank()) {
+            s?.rtVoice?.takeIf { it.isNotBlank() }?.let { return it }
+        }
+        return s?.ttsVoice?.takeIf { it.isNotBlank() } ?: "塔菲复刻音色"
+    }
 
     fun consumeMessage() = _state.update { it.copy(message = null, error = null) }
 

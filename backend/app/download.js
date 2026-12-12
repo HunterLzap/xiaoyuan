@@ -2,11 +2,13 @@
 (function () {
   "use strict";
 
-  // Sync saved pure-light appearance from localStorage
+  // Sync saved pure-light appearance from localStorage (unified key with legacy migration)
   try {
-    const saved = window.localStorage.getItem("xiaoyuan.appearance");
+    const saved = window.localStorage.getItem("atoms3r.appearance")
+      || window.localStorage.getItem("xiaoyuan.appearance");
     if (saved === "classic" || saved === "island" || saved === "swiss") {
       document.documentElement.dataset.appearance = saved;
+      window.localStorage.setItem("atoms3r.appearance", saved);
     }
   } catch { /* ignore */ }
 
@@ -172,18 +174,39 @@
     renderDesktop();
   });
 
-  fetch(`${basePath}/api/releases`)
-    .then(r => (r.ok ? r.json() : null))
+  const apiFetch = window.assistantPaths?.fetch
+    ? (p, opts) => window.assistantPaths.fetch(p, opts)
+    : (p, opts) => fetch(`${basePath}${p}`, opts);
+
+  apiFetch("/api/releases")
+    .then(async r => {
+      if (r.status === 401) {
+        const data = await r.clone().json().catch(() => null);
+        if (data?.detail?.code === "passcode_required") {
+          const next = encodeURIComponent(location.pathname + location.search);
+          location.replace(`${basePath}/login?next=${next}`);
+          return null;
+        }
+      }
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      return r.json();
+    })
     .then(data => {
-      releaseData = data || { platforms: {} };
+      if (!data) return;
+      releaseData = data;
       renderDesktop();
       renderAndroid();
       renderHistory();
     })
     .catch(() => {
-      releaseData = { platforms: {} };
-      renderDesktop();
-      renderAndroid();
-      renderHistory();
+      desktopBtn.textContent = "版本信息读取失败";
+      desktopBtn.href = "#";
+      desktopBtn.setAttribute("aria-disabled", "true");
+      desktopMeta.textContent = "暂时无法读取版本信息，请刷新页面重试。";
+      androidBtn.textContent = "版本信息读取失败";
+      androidBtn.href = "#";
+      androidBtn.setAttribute("aria-disabled", "true");
+      androidMeta.textContent = "暂时无法读取版本信息，请刷新页面重试。";
+      historyList.innerHTML = '<p class="meta-line">暂时无法加载版本记录，请刷新重试。</p>';
     });
 })();

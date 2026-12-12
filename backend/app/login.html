@@ -7,29 +7,49 @@
   <title>小圆 · 访问验证</title>
   <link rel="icon" type="image/svg+xml" href="__APP_BASE_PATH__/assets/avatar-small.svg?v=__ASSET_VERSION__">
   <style>
+    :root {
+      --bg: #F6F4EE; --surface: #FFFFFF; --input-bg: #FAF8F2;
+      --ink: #1C1B18; --line: rgba(28, 27, 24, .14);
+      --radius: 18px; --input-radius: 12px; --pill: 999px;
+      --cta-bg: #1C1B18; --cta-fg: #FFFFFF;
+      --shadow: 0 12px 32px -10px rgba(28, 27, 24, .12), 0 1px 3px rgba(28, 27, 24, .04);
+    }
+    :root[data-appearance="island"] {
+      --bg: #F4F4F6; --surface: #FFFFFF; --input-bg: #F4F4F6;
+      --ink: #1D1D1F; --line: rgba(0, 0, 0, .09);
+      --radius: 22px; --input-radius: 14px; --pill: 999px;
+      --cta-bg: #1D1D1F; --cta-fg: #FFFFFF;
+    }
+    :root[data-appearance="swiss"] {
+      --bg: #F7F7F5; --surface: #FFFFFF; --input-bg: #FFFFFF;
+      --ink: #111111; --line: #111111;
+      --radius: 3px; --input-radius: 2px; --pill: 3px;
+      --cta-bg: #FF4D00; --cta-fg: #FFFFFF;
+      --shadow: 4px 4px 0 #111111;
+    }
     * { box-sizing: border-box; }
     body {
       margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center; padding: 24px;
       font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif;
-      background: #F4F4F6; color: #1D1D1F;
+      background: var(--bg); color: var(--ink);
     }
     .card {
-      width: min(100%, 380px); background: #FFFFFF; border-radius: 22px; padding: 32px 28px;
-      border: 1px solid rgba(0, 0, 0, .07);
-      box-shadow: 0 12px 32px -10px rgba(0, 0, 0, .12), 0 1px 3px rgba(0, 0, 0, .04);
+      width: min(100%, 380px); background: var(--surface); border-radius: var(--radius); padding: 32px 28px;
+      border: 1px solid var(--line);
+      box-shadow: var(--shadow);
       display: flex; flex-direction: column; gap: 20px; align-items: center; text-align: center;
     }
     .logo { width: 44px; height: 44px; display: block; }
     h1 { margin: 0; font-size: 19px; font-weight: 700; letter-spacing: -.01em; }
     form { width: 100%; display: flex; flex-direction: column; gap: 12px; }
     input {
-      width: 100%; height: 42px; padding: 0 14px; border-radius: 14px;
-      border: 1px solid rgba(0, 0, 0, .12); background: #F4F4F6; color: #1D1D1F;
+      width: 100%; height: 42px; padding: 0 14px; border-radius: var(--input-radius);
+      border: 1px solid var(--line); background: var(--input-bg); color: var(--ink);
       font: inherit; font-size: 14px; outline: none; text-align: center; letter-spacing: .04em;
     }
-    input:focus { border-color: #1D1D1F; background: #FFFFFF; }
+    input:focus { border-color: var(--ink); background: var(--surface); }
     button {
-      height: 42px; border-radius: 999px; border: 0; background: #1D1D1F; color: #FFFFFF;
+      height: 42px; border-radius: var(--pill); border: 0; background: var(--cta-bg); color: var(--cta-fg);
       font: inherit; font-size: 14px; font-weight: 600; cursor: pointer;
     }
     button:hover { opacity: .9; }

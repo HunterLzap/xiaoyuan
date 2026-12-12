@@ -42,6 +42,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.ryan406.xiaoyuan.core.config.AppAppearance
 import com.ryan406.xiaoyuan.ui.components.XyIcons
+import com.ryan406.xiaoyuan.ui.components.XyPrimaryButton
+import com.ryan406.xiaoyuan.ui.components.XySecondaryButton
 import com.ryan406.xiaoyuan.ui.components.XyTextField
 import com.ryan406.xiaoyuan.ui.components.xyAccentSurface
 import com.ryan406.xiaoyuan.ui.components.xySoftSurface
@@ -74,6 +76,83 @@ fun AuthCheckingScreen() {
                 strokeWidth = 2.dp,
                 modifier = Modifier.size(20.dp),
             )
+        }
+    }
+}
+
+/**
+ * 网络异常 / 离线重试页：保留本地已登录 Cookie，不强制用户重新输入口令。
+ */
+@Composable
+fun AuthOfflineScreen(
+    serverUrl: String,
+    error: String?,
+    onRetry: () -> Unit,
+    onSwitchToPasscode: () -> Unit,
+) {
+    val colors = LocalXiaoyuanColors.current
+    val style = LocalXiaoyuanStyle.current
+    val cardShape = RoundedCornerShape(style.cardRadius)
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(colors.bg)
+            .systemBarsPadding()
+            .padding(horizontal = 24.dp),
+        contentAlignment = Alignment.Center,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .widthIn(max = 380.dp)
+                .xySoftSurface(
+                    shape = cardShape,
+                    backgroundColor = colors.surface,
+                    borderColor = colors.lineSoft,
+                    borderWidth = style.borderWidth,
+                    softElevation = if (style.useSoftElevation) 10.dp else 0.dp,
+                )
+                .padding(horizontal = 24.dp, vertical = 28.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Icon(
+                imageVector = XyIcons.XiaoyuanBrand,
+                contentDescription = "小圆",
+                tint = colors.ink,
+                modifier = Modifier.size(44.dp),
+            )
+            Text(
+                text = "暂时无法连接服务器",
+                color = colors.ink,
+                fontFamily = if (style.useSerifHeadings) FontFamily.Serif else FontFamily.SansSerif,
+                fontSize = 18.sp,
+                fontWeight = FontWeight.Bold,
+                textAlign = TextAlign.Center,
+            )
+            Text(
+                text = error?.takeIf { it.isNotBlank() } ?: "请检查网络后重试",
+                color = colors.error,
+                fontSize = 12.5.sp,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Text(
+                text = serverUrl,
+                color = colors.muted,
+                fontSize = 12.sp,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth(),
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp, Alignment.CenterHorizontally),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                XyPrimaryButton(text = "重试连接", onClick = onRetry)
+                XySecondaryButton(text = "更换地址 / 口令", onClick = onSwitchToPasscode)
+            }
         }
     }
 }

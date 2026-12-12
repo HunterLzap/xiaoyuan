@@ -1,3 +1,5 @@
+from array import array
+from collections import OrderedDict
 import heapq
 import io
 import json
@@ -7,7 +9,7 @@ import sqlite3
 import threading
 import xml.etree.ElementTree as ET
 import zipfile
-from contextlib import closing
+from contextlib import closing, suppress
 from datetime import datetime, timezone
 from pathlib import Path
 from uuid import uuid4
@@ -161,11 +163,14 @@ def install_library_constraints(connection):
         BEGIN SELECT RAISE(ABORT, 'kb_library_in_use'); END""")
 
 
-def _normalize_vector(vector) -> tuple[float, ...]:
+def _normalize_vector(vector) -> array:
     norm = math.sqrt(sum(x * x for x in vector))
     if norm <= 0:
-        return tuple(float(x) for x in vector)
-    return tuple(x / norm for x in vector)
+        return array("f", (float(x) for x in vector))
+    return array("f", (x / norm for x in vector))
+
+
+_VECTOR_CACHE_MAX_LIBRARIES = 8
 
 
 class PersonalKnowledgeBase:
@@ -174,7 +179,7 @@ class PersonalKnowledgeBase:
         self._schema_lock = threading.Lock()
         self._schema_ready = False
         self._vector_cache_lock = threading.Lock()
-        self._vector_cache: dict[str, tuple[str, int, bool, list[tuple[int, str, str, tuple[float, ...]]]]] = {}
+        self._vector_cache: OrderedDict[str, tuple[str, int, bool, list[tuple[int, str, str, array]]]] = OrderedDict()
         self._vector_cache_gen: dict[str, int] = {}
 
     def invalidate_vector_cache(self, library_id: str | None = None) -> None:
@@ -191,6 +196,7 @@ class PersonalKnowledgeBase:
         with self._vector_cache_lock:
             cached = self._vector_cache.get(library_id)
             if cached is not None and cached[0] == model and cached[1] == dim:
+                self._vector_cache.move_to_end(library_id)
                 return cached
             gen = self._vector_cache_gen.setdefault(library_id, 0)
 
@@ -203,7 +209,7 @@ class PersonalKnowledgeBase:
                WHERE d.library_id = ?""",
             (library_id,),
         ).fetchall()
-        entries: list[tuple[int, str, str, tuple[float, ...]]] = []
+        entries: list[tuple[int, str, str, array]] = []
         ready = True
         for row in rows:
             if row["model"] == model and row["dim"] == dim and row["vector"] is not None:
@@ -214,16 +220,22 @@ class PersonalKnowledgeBase:
         with self._vector_cache_lock:
             if self._vector_cache_gen.get(library_id, 0) == gen:
                 self._vector_cache[library_id] = entry
+                self._vector_cache.move_to_end(library_id)
+                while len(self._vector_cache) > _VECTOR_CACHE_MAX_LIBRARIES:
+                    self._vector_cache.popitem(last=False)
         return entry
 
     def _connect(self):
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         connection = sqlite3.connect(self.db_path, timeout=10)
         connection.row_factory = sqlite3.Row
+        connection.execute("PRAGMA busy_timeout=10000;")
         self._schema_lock.acquire()
         try:
             if self._schema_ready:
                 return connection
+            with suppress(sqlite3.OperationalError):
+                connection.execute("PRAGMA journal_mode=WAL;")
             existing = connection.execute("SELECT 1 FROM sqlite_master WHERE name='kb_documents'").fetchone()
             if existing and ("library_id" not in {r[1] for r in connection.execute("PRAGMA table_info(kb_documents)")}
                              or not connection.execute("SELECT 1 FROM sqlite_master WHERE name='kb_libraries'").fetchone()):

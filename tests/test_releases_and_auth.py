@@ -157,3 +157,57 @@ def test_updater_semver_comparison():
     assert is_newer("0.1.0", "0.1.0") is False
     assert is_newer("0.1.0", "0.1.0-beta.1") is True
     assert is_newer("0.1.0-beta.1", "0.1.0") is False
+
+
+def test_passcode_gate_ws_devices_health_desktop_shell_and_cache(tmp_path: Path):
+    import pytest
+    from starlette.websockets import WebSocketDisconnect
+
+    app, _ = _make_app(tmp_path, passcode="pass-999", upload_token="up-tok")
+    with TestClient(app, base_url="http://localhost", client=("127.0.0.1", 50000)) as client:
+        # 1. /devices must NOT be bypassed by /device prefix
+        r_dev = client.get("/devices", follow_redirects=False)
+        assert r_dev.status_code == 302 and "/login" in r_dev.headers["location"]
+
+        # 2. Unauthenticated /health hides desktop_nodes & model details
+        r_health_anon = client.get("/health")
+        assert r_health_anon.status_code == 200
+        assert r_health_anon.json() == {"status": "ok", "auth_required": True}
+
+        # 3. Unauthenticated /api/voice/realtime WS must be rejected with 4401
+        with pytest.raises(WebSocketDisconnect) as ws_exc:
+            with client.websocket_connect("/api/voice/realtime", headers={"Host": "localhost", "Origin": "http://localhost"}):
+                pass
+        assert ws_exc.value.code == 4401
+
+        # 4. Login -> authenticated /health exposes full fields, /assets keeps max-age=86400, desktop shell injects attr
+        r_login = client.post("/api/auth/login", json={"passcode": "pass-999"}, headers={"x-local-settings": "1"})
+        assert r_login.status_code == 200
+
+        r_health_auth = client.get("/health")
+        assert r_health_auth.status_code == 200
+        assert "desktop_nodes" in r_health_auth.json()
+
+        r_shell_ua = client.get("/", headers={"User-Agent": "Mozilla/5.0 XiaoyuanDesktop/0.1.7"})
+        assert r_shell_ua.status_code == 200
+        assert '<html data-desktop-shell="1"' in r_shell_ua.text
+        assert "'unsafe-eval'" not in r_shell_ua.headers.get("content-security-policy", "")
+
+        r_shell_q = client.get("/?desktop_shell=1")
+        assert r_shell_q.status_code == 200
+        assert '<html data-desktop-shell="1"' in r_shell_q.text
+
+        r_asset = client.get("/assets/avatar-small.svg")
+        assert r_asset.status_code == 200
+        assert "max-age=86400" in r_asset.headers.get("cache-control", "")
+        assert "no-store" in r_shell_ua.headers.get("cache-control", "")
+
+        # 5. Authenticated WS passes passcode gate (reaches realtime handler, not 4401)
+        cookie_val = client.cookies.get("xy_access")
+        assert cookie_val
+        with client.websocket_connect(
+            "/api/voice/realtime",
+            headers={"Host": "localhost", "Origin": "http://localhost", "Cookie": f"xy_access={cookie_val}"},
+        ) as ws:
+            msg = ws.receive_json()
+            assert msg["type"] == "error"  # no rt_api_key configured -> reached handler past auth gate!

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections import deque
-from contextlib import suppress
+from contextlib import closing, suppress
 from datetime import datetime, timezone
 import json
 from pathlib import Path
@@ -50,7 +50,7 @@ class ErrorLogStore:
         return conn
 
     def _init_db(self) -> None:
-        with self._connect() as conn:
+        with closing(self._connect()) as conn, conn:
             with suppress(sqlite3.OperationalError):
                 conn.execute("PRAGMA journal_mode=WAL;")
             conn.execute(
@@ -104,7 +104,7 @@ class ErrorLogStore:
                     self._next_id += 1
                     self._memory.appendleft(entry)
                     return entry
-                with self._connect() as conn:
+                with closing(self._connect()) as conn, conn:
                     cur = conn.execute(
                         "INSERT INTO system_errors(ts, source, code, message, detail_json) VALUES (?, ?, ?, ?, ?)",
                         (ts, clean_source, clean_code, clean_msg, detail_json),
@@ -153,7 +153,7 @@ class ErrorLogStore:
                 pat = f"%{needle}%"
                 params.extend([pat, pat, pat])
             where = ("WHERE " + " AND ".join(clauses)) if clauses else ""
-            with self._connect() as conn:
+            with closing(self._connect()) as conn:
                 total = conn.execute(f"SELECT COUNT(*) FROM system_errors {where}", params).fetchone()[0]
                 rows = conn.execute(
                     f"SELECT id, ts, source, code, message, detail_json FROM system_errors {where} "
@@ -182,6 +182,6 @@ class ErrorLogStore:
                 count = len(self._memory)
                 self._memory.clear()
                 return count
-            with self._connect() as conn:
+            with closing(self._connect()) as conn, conn:
                 cur = conn.execute("DELETE FROM system_errors")
                 return int(cur.rowcount or 0)

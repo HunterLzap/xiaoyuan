@@ -57,7 +57,7 @@ fun ApprovalCard(
     when (approval.status) {
         ApprovalStatus.PENDING -> { statusText = "需要确认"; statusTone = XyTagTone.AMBER }
         ApprovalStatus.APPROVED -> { statusText = "已允许本次"; statusTone = XyTagTone.SUCCESS }
-        ApprovalStatus.LEASE -> { statusText = "3 分钟免问已生效"; statusTone = XyTagTone.SUCCESS }
+        ApprovalStatus.LEASE -> { statusText = "10 分钟免问已生效"; statusTone = XyTagTone.SUCCESS }
         ApprovalStatus.REJECTED -> { statusText = "已拒绝"; statusTone = XyTagTone.ERROR }
         ApprovalStatus.STOPPED -> { statusText = "已停止"; statusTone = XyTagTone.ERROR }
     }
@@ -165,7 +165,7 @@ fun ApprovalCard(
             if (approval.status == ApprovalStatus.PENDING) {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     XySuccessButton(text = "允许本次", onClick = onApprove, icon = XyIcons.Check)
-                    XyPrimaryButton(text = "3 分钟免问", onClick = onLease, icon = XyIcons.Clock3)
+                    XyPrimaryButton(text = "10 分钟免问", onClick = onLease, icon = XyIcons.Clock3)
                     XyDangerGhostButton(text = "拒绝", onClick = onReject, icon = XyIcons.X)
                 }
             }

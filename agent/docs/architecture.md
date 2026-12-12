@@ -1,15 +1,18 @@
 # 单助手语音与桌面 Agent 架构
 
-更新：2026-12-10。本文说明当前生效架构及明确标注的未实现项；线上版本与实测边界见 [START](../START.md)，历史测试证据见 [progress](progress.md)。
+更新：2026-12-13。本文说明当前生效架构及明确标注的未实现项；线上版本与实测边界见 [START](../START.md)，历史测试证据见 [progress](progress.md)。
 
 ## 1. 整体结构
 
 ```text
-设备语音 (AtomS3R) / 网页语音 (WebRTC/WS) / 网页文字 (SSE POST /chat/stream)
+设备语音 (AtomS3R) / 网页语音 (WebSocket + AudioWorklet) / 网页文字 (SSE POST /chat/stream)
+ / 桌面薄壳 (desktop_app pywebview + 托盘 + Quick Bar) / Android 客户端 (Kotlin Compose)
                  ↓
-会话与轮次：SettingsStore、agent_profile、活跃上下文 (≤6轮/6000字符)、确认卡片与即时中断控制
+公网边界与口令门禁：Caddy HTTPS/WSS + X-Assistant-Admin + PasscodeGate (30 天 HttpOnly Cookie / 下载票据)
                  ↓
-共用网关：ToolGateway + SideEffectConfirmationStore (3档操控模式 + 10分钟闲置回关) + 意图校验
+会话与轮次：SettingsStore + SQLite assistant_state、活跃上下文 (≤6轮/6000字符)、确认卡片与即时中断控制
+                 ↓
+共用网关：ToolGateway + SideEffectConfirmationStore (3档操控模式 + 10分钟闲置回关 + 高敏应用家族隔离护栏)
                  ↕
 百炼实时主线 (qwen-audio-3.1-realtime-flash) / 桌面多模态视觉 (qwen3.8-max-0902 等) / 分模型备用
                  ↓
@@ -21,10 +24,10 @@ ToolRegistry / TurnTools
      ├─ 只读：节点清单、截屏 + 系统控件树 (AXUIElement/UIA) + SoM 编号图 + 剪贴板/文件读取
      └─ 受确认保护：打开应用/链接、GUI 键鼠操控 (element_index/click_and_type/回读)、写剪贴板、终端命令
                  ↓
-SQLite 持久化：聊天历史与消息轨迹 / 多库知识 / desktop_nodes.json / system_errors (≤300脱敏) / data/ack_cache/
+SQLite & 文件持久化：聊天历史与消息轨迹 / 多库知识 / desktop_nodes.json / releases (三端安装包) / system_errors (≤300脱敏) / data/ack_cache/
 ```
 
-技术栈为 FastAPI + 原生 HTML/CSS/JavaScript + SQLite；只有一个助手，无多助手实体，无每轮强制前置规划模型。
+技术栈为 FastAPI + 原生 HTML/CSS/JavaScript（纯浅色 3 套外观 + WebGL BotAvatar + 15 态硬件同源精灵表）+ SQLite + `desktop_app`（pywebview 薄壳）+ Android 原生 Kotlin/Compose；只有一个助手，无多助手实体，无每轮强制前置规划模型。
 
 ## 2. 实时主线与模型兼容（2026-11-25 更新）
 
@@ -54,15 +57,19 @@ SQLite 持久化：聊天历史与消息轨迹 / 多库知识 / desktop_nodes.js
   - `GET /api/insights/sessions`、`GET /api/insights/sessions/{session_id}`、`DELETE /api/insights/sessions/{session_id}` 按会话归并聊天轮次、工具调用树与每步耗时/Token/等待耗时（`first_response_ms`），支撑网页「记录 → 对话历史」左树右详「Agent 执行轨迹」视图；「记录 → 知识库」按 `kb_only=true` 过滤仅展示纯检索记录；系统错误统一脱敏存入 `system_errors`（上限 300 条）。
   - `GET /health` 暴露只读无密钥 `desktop_nodes` 列表（`node_id / display_name / platform / online / screen`），支撑公网「设备 → 电脑」只读节点状态展示；真实配对令牌管理与截屏预览仅允许本机回环访问，配置公网代理时返回 403。
 
-## 5. 规划中（尚未实现）与保留机制
+## 5. 多端客户端、口令门禁与发版体系（已实现）
 
-- **Phase 2 桌面伴侣客户端（方案 A · 规划中，尚未实现）**：
-  - **薄壳桌面 App（Mac / Windows）**：内置 `desktop_node` 与系统托盘 3 档开关，窗口直连云端工作台（改云端自动同步），首次粘贴一次令牌永久保存并开机自启，内置系统权限自检面板（辅助功能/屏幕录制/麦克风一键跳转）。
-  - **全局快捷键悬浮条（Quick Bar）**：`⌥+Space` / `Alt+Space` 随时呼出极窄输入/语音条并一键展开至主窗口。
-  - **操控中 Pause & Steer 与应用级护栏**：升级 HUD 为可交互「暂停/接管/继续/停止」悬浮胶囊；增加高敏应用名单（微信/支付/邮件等）在 `auto` 模式下自动降级确认。
+- **轻量桌面伴侣壳（`desktop_app/`，Mac / Windows）**：单进程内嵌 `desktop_node` 与系统托盘 3 档开关/急停，主窗口直连云端工作台（`private_mode=False` 持久化 Cookie、`XiaoyuanDesktop` UA + `?desktop_shell=1` 无闪烁隐藏「获取应用」按钮、`run_js` 兼容严格 CSP），内置全局快捷键悬浮条（`⌥+Space` / `Alt+Space` Quick Bar）、操控中「暂停接管 / 继续操控」（`POST /api/desktop/pause`）、高敏应用家族隔离护栏（普通 10 分钟租约不绕过高敏应用）、系统权限自检、开机自启与 SHA-256 校验自更新器。
+- **Android 原生客户端（`android/`，Kotlin + Jetpack Compose）**：原生实现对话/SSE、按住说话实时语音（OkHttp WS + `PcmRecorder`/`PcmStreamPlayer` + `VoicePlaybackService` 前台续播）、30 天持久化 Cookie 门禁与离线重试页、审批卡片（10 分钟免问）、知识库/设备/记录/设置及云端版本检查。
+- **30 天访问口令与三端自动发版（`releases.py` + `main.py` + `.github/workflows/release-clients.yml`）**：`PasscodeGate` 以 30 天 `HttpOnly` HMAC Cookie 保护工作台、API、`/api/voice/realtime` WS 与下载页，并为移动下载器签发 5 分钟下载票据；`ReleaseStore` 支持流式上传校验、每平台保留最近 3 版与回滚；推 `v*` 标签由 GitHub Actions 自动构建 Mac / Windows / Android 安装包并上传至云端。
+- **纯浅色 3 套外观与全端形象**：`appearance.css` 提供经典 / 悬浮岛 / 瑞士网格 3 套纯浅色外观；工作台空态集成零依赖 WebGL 2.5D `bot-avatar`，语音模式接入与硬件同源的 15 态透明精灵表（均随隐藏/后台自动暂停省电）。
+
+## 6. 保留机制与后续演进（尚未实施）
+
 - **转写后选工具模式**：`AI_RT_DEFER_RESPONSE_UNTIL_TRANSCRIPT=true`（非手动实时语音等待完整转写并校验 `session.updated` 后再发 `response.create`）保留为可选项，默认维持原 `server_vad` 自动响应以保证首声速度；实机复杂音频环境验证仍待后续完成。
 - **固件动画与设备声音链**：新表情/动画实验代码留在 Git 工作树固件目录，不并入稳定服务发布；稳定链保留 60ms Opus、播放参考/AEC、`stream_epoch` 迟到隔离。
+- **中长期架构演进方向（规划中，未实施）**：桌面壳评估迁移至 Tauri v2 + 进程内原生控制守护进程；Android 评估收敛为 WebView 薄壳 + 保留原生 `voice/` 音频保活桥接以降低单人多端维护成本。
 
-## 6. 参考资料
+## 7. 参考资料
 
 - [百炼客户端事件](https://help.aliyun.com/zh/model-studio/client-events) · [百炼服务端事件](https://help.aliyun.com/zh/model-studio/server-events) · [Anthropic Writing Tools for Agents](https://www.anthropic.com/research/writing-tools-for-agents) · [Effective Context Engineering](https://www.anthropic.com/research/effective-context-engineering-for-ai-agents)。更多见 [references](references.md)。

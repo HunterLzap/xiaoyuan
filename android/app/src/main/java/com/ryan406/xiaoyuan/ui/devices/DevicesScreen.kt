@@ -24,7 +24,6 @@ import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -53,11 +52,12 @@ import com.ryan406.xiaoyuan.ui.components.XyStatusTag
 import com.ryan406.xiaoyuan.ui.components.XyTagTone
 import com.ryan406.xiaoyuan.ui.components.XyTopBar
 import com.ryan406.xiaoyuan.ui.components.XyFeedbackDialog
-import com.ryan406.xiaoyuan.ui.components.xyStickerSurface
+import com.ryan406.xiaoyuan.ui.components.xyAccentSurface
 import com.ryan406.xiaoyuan.ui.theme.LocalXiaoyuanColors
+import com.ryan406.xiaoyuan.ui.theme.LocalXiaoyuanStyle
 import com.ryan406.xiaoyuan.ui.theme.XiaoyuanColors
+import com.ryan406.xiaoyuan.ui.theme.XiaoyuanStyle
 import com.ryan406.xiaoyuan.ui.util.pickInt
-import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
 /** 设备页（v2）：电脑 / 硬件 两页签，柔彩头带 + 彩底徽章卡片。 */
@@ -132,6 +132,7 @@ private fun DesktopTab(state: DevicesUiState) {
 @Composable
 private fun HardwareTab(state: DevicesUiState, viewModel: DevicesViewModel) {
     val colors = LocalXiaoyuanColors.current
+    val style = LocalXiaoyuanStyle.current
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         XySectionCard(
             title = "AtomS3R",
@@ -148,11 +149,12 @@ private fun HardwareTab(state: DevicesUiState, viewModel: DevicesViewModel) {
             },
         ) {
             // 迷你设备行
+            val badgeShape = RoundedCornerShape(style.buttonRadius)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .background(colors.surfaceAlt, RoundedCornerShape(9.dp))
-                    .border(1.5.dp, colors.lineSoft, RoundedCornerShape(9.dp))
+                    .background(colors.surfaceAlt, RoundedCornerShape(style.inputRadius))
+                    .border(style.borderWidth, colors.lineSoft, RoundedCornerShape(style.inputRadius))
                     .padding(10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -160,12 +162,12 @@ private fun HardwareTab(state: DevicesUiState, viewModel: DevicesViewModel) {
                 Box(
                     modifier = Modifier
                         .size(42.dp)
-                        .xyStickerSurface(
-                            shape = RoundedCornerShape(9.dp),
+                        .xyAccentSurface(
+                            style = style,
+                            shape = badgeShape,
                             backgroundColor = colors.yellow,
                             borderColor = colors.inkBorder,
                             shadowColor = colors.hardShadow,
-                            shadowOffset = 2.dp,
                         ),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -269,6 +271,7 @@ private fun XySliderRow(
     onValueChange: (Float) -> Unit,
 ) {
     val colors = LocalXiaoyuanColors.current
+    val style = LocalXiaoyuanStyle.current
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Icon(icon, contentDescription = null, tint = colors.muted, modifier = Modifier.size(14.dp))
@@ -289,28 +292,35 @@ private fun XySliderRow(
             modifier = Modifier.fillMaxWidth().height(30.dp),
             valueRange = valueRange,
             steps = steps,
-            thumb = { XySliderThumb(colors) },
+            thumb = { XySliderThumb(colors, style) },
             track = { sliderState -> XySliderTrack(sliderState, colors) },
         )
     }
 }
 
 @Composable
-private fun XySliderThumb(colors: XiaoyuanColors) {
-    val shape = RoundedCornerShape(7.dp)
+private fun XySliderThumb(colors: XiaoyuanColors, style: XiaoyuanStyle) {
+    val radius = if (style.tagRadius > 7.dp) 7.dp else style.tagRadius
+    val shape = RoundedCornerShape(radius)
     Box(
         modifier = Modifier
             .size(21.dp)
-            .drawBehind {
-                drawRoundRect(
-                    color = colors.hardShadow,
-                    topLeft = Offset(2.dp.toPx(), 2.dp.toPx()),
-                    size = Size(size.width, size.height),
-                    cornerRadius = CornerRadius(7.dp.toPx(), 7.dp.toPx()),
-                )
-            }
+            .then(
+                if (style.useHardShadow) {
+                    Modifier.drawBehind {
+                        drawRoundRect(
+                            color = colors.hardShadow,
+                            topLeft = Offset(2.dp.toPx(), 2.dp.toPx()),
+                            size = Size(size.width, size.height),
+                            cornerRadius = CornerRadius(radius.toPx(), radius.toPx()),
+                        )
+                    }
+                } else {
+                    Modifier
+                },
+            )
             .background(colors.surface, shape)
-            .border(2.dp, colors.inkBorder, shape),
+            .border(style.borderWidth, colors.inkBorder, shape),
     )
 }
 

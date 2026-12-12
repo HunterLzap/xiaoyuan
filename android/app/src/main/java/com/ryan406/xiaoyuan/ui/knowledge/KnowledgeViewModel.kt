@@ -41,13 +41,13 @@ class KnowledgeViewModel(container: XiaoyuanAppContainer) : ViewModel() {
         load()
     }
 
-    fun load() {
+    fun load(preferredLibraryId: String? = null) {
         viewModelScope.launch {
             _state.update { it.copy(loading = true, error = null) }
             runCatching { repo.listLibraries() }
                 .onSuccess { libraries ->
                     val selection = runCatching { repo.getSelection() }.getOrNull()
-                    val current = _state.value.selectedLibraryId
+                    val current = preferredLibraryId ?: _state.value.selectedLibraryId
                     val selected = current?.takeIf { id -> libraries.any { it.id == id } }
                         ?: libraries.firstOrNull { (it.isDefault) == 1 }?.id
                         ?: libraries.firstOrNull()?.id
@@ -86,11 +86,7 @@ class KnowledgeViewModel(container: XiaoyuanAppContainer) : ViewModel() {
             runCatching { repo.createLibrary(trimmed) }
                 .onSuccess { created ->
                     _state.update { it.copy(message = "已新建知识库", error = null) }
-                    load()
-                    created.id?.let { id ->
-                        _state.update { it.copy(selectedLibraryId = id) }
-                        loadDocuments(id)
-                    }
+                    load(preferredLibraryId = created.id)
                 }
                 .onFailure { e -> _state.update { it.copy(error = e.message ?: "新建失败") } }
         }
@@ -122,7 +118,9 @@ class KnowledgeViewModel(container: XiaoyuanAppContainer) : ViewModel() {
                         selectedKbIds = updated.toList(),
                     ),
                 )
-            }.onFailure { e -> _state.update { it.copy(error = e.message ?: "更新失败") } }
+            }.onFailure { e ->
+                _state.update { it.copy(selectedKbIds = current, error = e.message ?: "更新失败") }
+            }
         }
     }
 
@@ -172,8 +170,12 @@ class KnowledgeViewModel(container: XiaoyuanAppContainer) : ViewModel() {
         }
     }
 
+    fun reportError(message: String) {
+        _state.update { it.copy(error = message, message = null) }
+    }
+
     fun consumeMessage() {
-        _state.update { it.copy(message = null) }
+        _state.update { it.copy(message = null, error = null) }
     }
 
     companion object {

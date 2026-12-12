@@ -17,7 +17,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
@@ -45,7 +44,8 @@ import com.ryan406.xiaoyuan.ui.components.XyIcons
 import com.ryan406.xiaoyuan.ui.components.XyPrimaryButton
 import com.ryan406.xiaoyuan.ui.components.XySecondaryButton
 import com.ryan406.xiaoyuan.ui.components.XyTextField
-import com.ryan406.xiaoyuan.ui.components.xyStickerSurface
+import com.ryan406.xiaoyuan.ui.components.XyThemedDialog
+import com.ryan406.xiaoyuan.ui.components.xyAccentSurface
 import com.ryan406.xiaoyuan.ui.navigation.Routes
 import com.ryan406.xiaoyuan.ui.theme.LocalXiaoyuanColors
 import com.ryan406.xiaoyuan.ui.theme.LocalXiaoyuanStyle
@@ -187,28 +187,30 @@ private fun SessionRow(
     onDelete: () -> Unit,
 ) {
     val colors = LocalXiaoyuanColors.current
+    val style = LocalXiaoyuanStyle.current
     var menuOpen by remember(session.sessionId) { mutableStateOf(false) }
     val title = session.title?.takeIf { it.isNotBlank() } ?: "新对话"
     val time = formatSessionTime(session.updatedAt)
     val visual = visualFor(index)
-    val shape = RoundedCornerShape(8.dp)
+    val shape = RoundedCornerShape(style.buttonRadius)
 
     Row(
         modifier = Modifier
             .fillMaxWidth()
             .then(
                 if (active) {
-                    Modifier.xyStickerSurface(
+                    Modifier.xyAccentSurface(
+                        style = style,
                         shape = shape,
                         backgroundColor = colors.yellowTint,
                         borderColor = colors.inkBorder,
                         shadowColor = colors.hardShadow,
-                        shadowOffset = 2.dp,
                     )
                 } else {
                     Modifier
                 },
             )
+            .clip(shape)
             .clickable(onClick = onClick)
             .padding(start = 8.dp, end = 2.dp, top = 6.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -276,27 +278,26 @@ private fun DrawerNavItem(label: String, icon: androidx.compose.ui.graphics.vect
 
 @Composable
 private fun RenameDialog(initial: String, onDismiss: () -> Unit, onConfirm: (String) -> Unit) {
-    val colors = LocalXiaoyuanColors.current
     var text by remember { mutableStateOf(initial) }
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = colors.surface,
-        title = { Text("重命名对话", color = colors.ink, fontFamily = FontFamily.Serif, fontSize = 18.sp, fontWeight = FontWeight.Bold) },
-        text = { XyTextField(value = text, onValueChange = { text = it }, placeholder = "输入对话名称") },
+    XyThemedDialog(
+        title = "重命名对话",
+        onDismiss = onDismiss,
         confirmButton = { XyPrimaryButton("保存", { if (text.isNotBlank()) onConfirm(text) }) },
         dismissButton = { XySecondaryButton("取消", onDismiss) },
-    )
+    ) {
+        XyTextField(value = text, onValueChange = { text = it }, placeholder = "输入对话名称")
+    }
 }
 
 @Composable
 private fun DeleteDialog(onDismiss: () -> Unit, onConfirm: () -> Unit) {
     val colors = LocalXiaoyuanColors.current
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        containerColor = colors.surface,
-        title = { Text("删除对话", color = colors.ink, fontFamily = FontFamily.Serif, fontSize = 18.sp, fontWeight = FontWeight.Bold) },
-        text = { Text("确定删除这个对话吗？", color = colors.muted, fontSize = 14.sp) },
+    XyThemedDialog(
+        title = "删除对话",
+        onDismiss = onDismiss,
         confirmButton = { XyDangerGhostButton("删除", onConfirm) },
         dismissButton = { XySecondaryButton("取消", onDismiss) },
-    )
+    ) {
+        Text("确定删除这个对话吗？", color = colors.muted, fontSize = 14.sp)
+    }
 }

@@ -11,6 +11,7 @@ import android.content.pm.ServiceInfo
 import android.graphics.drawable.Icon
 import android.os.Build
 import android.os.IBinder
+import com.ryan406.xiaoyuan.MainActivity
 
 /**
  * 语音播放前台保活控制器。
@@ -35,15 +36,26 @@ interface PlaybackForegroundController {
  */
 class VoicePlaybackService : Service() {
 
+    private var inForeground: Boolean = false
+
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
             ACTION_START -> {
                 ensureChannel()
-                startForegroundCompat(buildNotification())
+                if (startForegroundCompat(buildNotification())) {
+                    inForeground = true
+                } else {
+                    stopSelf()
+                }
             }
             ACTION_STOP -> {
+                // 若通过 startForegroundService 启动且尚未调用 startForeground，先满足前台契约再退出
+                if (!inForeground) {
+                    ensureChannel()
+                    inForeground = startForegroundCompat(buildNotification())
+                }
                 try {
                     onStopRequested?.invoke()
                 } catch (_: Exception) {
@@ -53,6 +65,10 @@ class VoicePlaybackService : Service() {
                 stopSelf()
             }
             else -> {
+                if (!inForeground) {
+                    ensureChannel()
+                    inForeground = startForegroundCompat(buildNotification())
+                }
                 stopForegroundCompat()
                 stopSelf()
             }
@@ -65,7 +81,7 @@ class VoicePlaybackService : Service() {
         super.onDestroy()
     }
 
-    private fun startForegroundCompat(notification: Notification) {
+    private fun startForegroundCompat(notification: Notification): Boolean = try {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             startForeground(
                 NOTIFICATION_ID,
@@ -75,9 +91,14 @@ class VoicePlaybackService : Service() {
         } else {
             startForeground(NOTIFICATION_ID, notification)
         }
+        true
+    } catch (_: Exception) {
+        // Android 12-15 后台启动受限或缺少前台权限时静默降级，避免崩溃
+        false
     }
 
     private fun stopForegroundCompat() {
+        inForeground = false
         try {
             stopForeground(STOP_FOREGROUND_REMOVE)
         } catch (_: Exception) {
@@ -102,6 +123,15 @@ class VoicePlaybackService : Service() {
     }
 
     private fun buildNotification(): Notification {
+        val openIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val openPendingIntent = PendingIntent.getActivity(
+            this,
+            REQUEST_OPEN,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
         val stopIntent = Intent(this, VoicePlaybackService::class.java).apply { action = ACTION_STOP }
         val stopPendingIntent = PendingIntent.getService(
             this,
@@ -114,6 +144,7 @@ class VoicePlaybackService : Service() {
 
         return builder
             .setContentTitle("小圆语音回复中")
+            .setContentIntent(openPendingIntent)
             .setSmallIcon(android.R.drawable.ic_media_play)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
@@ -139,6 +170,7 @@ class VoicePlaybackService : Service() {
         private const val CHANNEL_ID = "xiaoyuan_voice_playback"
         private const val NOTIFICATION_ID = 4101
         private const val REQUEST_STOP = 4102
+        private const val REQUEST_OPEN = 4103
 
         /** 通知栏「停止」被点击时的回调（由上层注入，用于立即停播/打断）。 */
         @Volatile
@@ -172,17 +204,12 @@ class VoicePlaybackService : Service() {
             }
         }
 
-        /** 播放结束，结束前台保活并停止服务。 */
+        /** 播放结束：直接 stopService（前后台均安全，避免 Android 8–15 后台 startService 抛异常或 FGS 超时崩溃）。 */
         fun finishPlayback(context: Context) {
-            val intent = Intent(context, VoicePlaybackService::class.java).apply { action = ACTION_FINISH }
             try {
-                context.startService(intent)
+                context.stopService(Intent(context, VoicePlaybackService::class.java))
             } catch (_: Exception) {
-                try {
-                    context.stopService(Intent(context, VoicePlaybackService::class.java))
-                } catch (_: Exception) {
-                    // ignore
-                }
+                // ignore
             }
         }
     }

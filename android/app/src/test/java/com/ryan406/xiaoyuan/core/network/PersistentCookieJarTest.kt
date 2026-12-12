@@ -20,7 +20,7 @@ class PersistentCookieJarTest {
     fun `persists and restores valid passcode cookie across instances`() {
         val store = InMemoryCookieStore()
         val loginUrl = "https://ryan406.online/xiaoyuan/api/auth/login".toHttpUrl()
-        val apiUrl = "https://ryan406.online/xiaoyuan/api/sessions".toHttpUrl()
+        val apiUrl = "https://ryan406.online/xiaoyuan/sessions?limit=1".toHttpUrl()
         val cookie = Cookie.parse(
             loginUrl,
             "xy_passcode=signed-token; Path=/xiaoyuan; Max-Age=2592000; HttpOnly; Secure",
@@ -43,7 +43,7 @@ class PersistentCookieJarTest {
     fun `expired cookie removes previous entry and clear wipes store`() {
         val store = InMemoryCookieStore()
         val loginUrl = "https://ryan406.online/xiaoyuan/api/auth/login".toHttpUrl()
-        val apiUrl = "https://ryan406.online/xiaoyuan/api/sessions".toHttpUrl()
+        val apiUrl = "https://ryan406.online/xiaoyuan/sessions?limit=1".toHttpUrl()
         val valid = Cookie.parse(loginUrl, "xy_passcode=abc; Path=/xiaoyuan; Max-Age=3600")!!
         val expired = Cookie.parse(loginUrl, "xy_passcode=; Path=/xiaoyuan; Max-Age=0")!!
 

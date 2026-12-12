@@ -108,6 +108,7 @@ class DesktopNodeConnection:
     last_rpc_at: float = 0.0
     paused: bool = False
     pause_event: asyncio.Event = field(default_factory=asyncio.Event)
+    _abort_seq: int = 0
     pending: dict[str, asyncio.Future] = field(default_factory=dict)
     last_screenshot: dict | None = None
     last_som_screenshot: dict | None = None
@@ -127,7 +128,10 @@ class DesktopNodeConnection:
 
     async def wait_if_paused(self) -> None:
         if self.paused:
+            abort_seq_before = self._abort_seq
             await self.pause_event.wait()
+            if self._abort_seq != abort_seq_before:
+                raise ProviderError(409, "desktop_aborted", "用户已中止当前电脑操作。")
             if self.control_mode == "off":
                 raise ProviderError(409, "desktop_control_off", "电脑操控已关闭。")
 
@@ -143,7 +147,8 @@ class DesktopNodeConnection:
         current = monotonic() if now is None else float(now)
         ref = max(self.last_rpc_at, self.confirm_active_since)
         if ref > 0 and (current - ref) >= self.idle_timeout_seconds:
-            self.control_mode = "off"
+            self.set_control_mode("off")
+            self.hub._notify_mode_off(self, push_to_node=True)
             return True
         return False
 
@@ -159,6 +164,8 @@ class DesktopNodeConnection:
                 if not future.done():
                     future.set_exception(ProviderError(409, "desktop_control_off", "电脑操控已关闭。"))
             self.pending.clear()
+            # Unblock any RPC waiting inside wait_if_paused() so it sees control_mode == "off" instead of deadlocking.
+            self.set_paused(False)
         return self.control_mode
 
     def public(self) -> dict:
@@ -231,7 +238,9 @@ class DesktopNodeConnection:
             reported = normalize_control_mode(message.get("control_mode"), default="")
             if reported:
                 self.set_control_mode(reported)
-            if "paused" in message:
+                if reported == "off":
+                    self.hub._notify_mode_off(self, push_to_node=False)
+            if "paused" in message and self.control_mode != "off":
                 self.set_paused(bool(message.get("paused")))
             return None
         if kind == "hello":
@@ -239,6 +248,10 @@ class DesktopNodeConnection:
                 self.screen = message["screen"]
             if isinstance(message.get("capabilities"), list):
                 self.capabilities = [str(item) for item in message["capabilities"][:24]]
+            if "paused" in message:
+                self.set_paused(bool(message.get("paused")))
+            else:
+                self.set_paused(False)
             return None
         if kind == "rpc_response":
             req_id = message.get("request_id")
@@ -258,11 +271,12 @@ class DesktopNodeConnection:
         return None
 
     def close(self) -> None:
-        self.set_paused(False)
+        self._abort_seq += 1
         for future in self.pending.values():
             if not future.done():
                 future.set_exception(ProviderError(409, "desktop_disconnected", "电脑节点已断开，操作未确认完成。"))
         self.pending.clear()
+        self.set_paused(False)
         self.last_screenshot = None
         self.last_som_screenshot = None
         self.last_ui_elements.clear()
@@ -421,8 +435,21 @@ class DesktopHub:
         self.active: dict[str, DesktopNodeConnection] = {}
         self.last_error: str | None = None
         self.error_logger: Callable[..., None] | None = None
+        self.on_mode_off: Callable[[str], None] | None = None
         self._vision_client: httpx.AsyncClient | None = None
         self._load()
+
+    def _notify_mode_off(self, conn: DesktopNodeConnection, *, push_to_node: bool = False) -> None:
+        cb = self.on_mode_off
+        if cb is not None:
+            with suppress(Exception):
+                cb(conn.node_id)
+        if push_to_node:
+            async def _push() -> None:
+                with suppress(Exception):
+                    await conn.ws.send_json({"type": "set_mode", "mode": "off"})
+            with suppress(RuntimeError):
+                asyncio.get_running_loop().create_task(_push())
 
     def record_error(self, code: str, message: str, *, detail: dict | None = None) -> None:
         cb = self.error_logger
@@ -619,6 +646,8 @@ class DesktopHub:
             raise ProviderError(422, "invalid_control_mode", "操控模式仅支持 off、confirm 或 auto。")
         conn = self.resolve_node(node_id)
         conn.set_control_mode(normalized)
+        if normalized == "off":
+            self._notify_mode_off(conn, push_to_node=False)
         with suppress(Exception):
             await conn.ws.send_json({"type": "set_mode", "mode": normalized})
             if normalized == "off":
@@ -664,13 +693,17 @@ class DesktopHub:
     async def abort_all(self) -> int:
         aborted = 0
         for conn in list(self.active.values()):
-            if hasattr(conn, "set_paused"):
-                conn.set_paused(False)
+            # Bump abort sequence and fail pending futures BEFORE waking pause_event so a paused
+            # RPC raises desktop_aborted instead of proceeding to send a stray click.
+            if hasattr(conn, "_abort_seq"):
+                conn._abort_seq += 1
             for future in list(conn.pending.values()):
                 if not future.done():
                     future.set_exception(ProviderError(409, "desktop_aborted", "用户已中止当前电脑操作。"))
                     aborted += 1
             conn.pending.clear()
+            if hasattr(conn, "set_paused"):
+                conn.set_paused(False)
             with suppress(Exception):
                 await conn.ws.send_json({"type": "abort"})
                 aborted += 1
@@ -887,11 +920,13 @@ class DesktopHub:
                     idle_timeout = max(30.0, min(raw_idle, 3600.0))
                 except (TypeError, ValueError):
                     idle_timeout = DESKTOP_CONFIRM_IDLE_SECONDS
+                paused = bool(hello.get("paused", False)) if control_mode != "off" else False
                 conn = DesktopNodeConnection(
                     ws=ws, hub=self, node_id=node_id, name=name,
                     os_name=os_name, hostname=hostname, arch=arch,
                     capabilities=caps, screen=screen,
                     control_mode=control_mode, idle_timeout_seconds=idle_timeout,
+                    paused=paused,
                 )
                 old_conn: DesktopNodeConnection | None = None
                 async with self.lock:

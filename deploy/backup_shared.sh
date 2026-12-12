@@ -42,7 +42,7 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
   printf '[dry-run] Check sqlite3 and source directory %s\n' "$SHARED_DIR"
   printf '[dry-run] Create %s (700) and its data directory\n' "$dest_dir"
   printf '[dry-run] SQLite .backup %s/data/*.sqlite3 into %s/data/\n' "$SHARED_DIR" "$dest_dir"
-  printf '[dry-run] Copy %s/data/*.json and optional .env (600) into %s\n' "$SHARED_DIR" "$dest_dir"
+  printf '[dry-run] Copy %s/data/*.json, optional models/voice and .env (600) into %s\n' "$SHARED_DIR" "$dest_dir"
   printf '[dry-run] Remove timestamped backups older than %s days from %s\n' "$KEEP_DAYS" "$BACKUP_DIR"
   exit 0
 fi
@@ -71,6 +71,10 @@ done
 for json in "$SHARED_DIR"/data/*.json; do
   cp -- "$json" "$dest_dir/data/"
 done
+if [[ -d "$SHARED_DIR/models/voice" ]]; then
+  mkdir -p -- "$dest_dir/models"
+  cp -a -- "$SHARED_DIR/models/voice" "$dest_dir/models/"
+fi
 if [[ -f "$SHARED_DIR/.env" ]]; then
   cp -- "$SHARED_DIR/.env" "$dest_dir/.env"
   chmod 600 -- "$dest_dir/.env"

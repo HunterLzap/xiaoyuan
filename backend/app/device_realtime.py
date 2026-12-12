@@ -273,7 +273,8 @@ class DeviceRealtime:
                     self.turn = new_turn
                     self._reset_turn_metrics()
                     self.silence_gate.reset()
-            except ProviderError:
+            except (ProviderError, ConnectionClosed, OSError, TimeoutError, RuntimeError):
+                logger.warning("device_realtime_rotate_failed", exc_info=True)
                 if not self._closed:
                     await self.emit("error", "百炼实时会话续接失败，请重新发起对话。")
             finally:
@@ -623,10 +624,17 @@ class DeviceRealtime:
             await self._archive_metrics("interrupted" if not self.metrics_finalized else "complete")
             self._reset_turn_metrics()
         elif kind == "idle":
+            reason = data.get("reason") if isinstance(data, dict) else None
+            if reason == "abort_task":
+                await self.stop_audio(interrupt=True)
+                await self._archive_metrics("abort_task")
+                with suppress(Exception):
+                    await conn.send({"type": "ui", "state": "listening"})
+                return
             conn.voice_session_id = None
             conn.close_after_chat = True
             conn.listening = False
-            is_end_intent = isinstance(data, dict) and data.get("reason") == "end_intent"
+            is_end_intent = reason == "end_intent"
             await self.stop_audio(interrupt=is_end_intent)
             await self._archive_metrics("end_intent" if is_end_intent else "idle")
             with suppress(Exception):

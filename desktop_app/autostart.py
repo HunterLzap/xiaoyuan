@@ -74,10 +74,11 @@ def set_autostart(enabled: bool, *, python_exe: str | None = None, workdir: Path
         escaped_cwd = cwd.replace('"', '""')
         run_cmd = f'"""{escaped_exe}"""' if is_frozen else f'"""{escaped_exe}"" -m desktop_app"'
         script = (
-            'Set WshShell = CreateObject("WScript.Shell")\n'
-            f'WshShell.CurrentDirectory = "{escaped_cwd}"\n'
-            f'WshShell.Run {run_cmd}, 0, False\n'
+            'Set WshShell = CreateObject("WScript.Shell")\r\n'
+            f'WshShell.CurrentDirectory = "{escaped_cwd}"\r\n'
+            f'WshShell.Run {run_cmd}, 0, False\r\n'
         )
-        vbs_path.write_text(script, encoding="utf-8")
+        # Write UTF-16LE with BOM so wscript.exe handles Chinese / non-ASCII paths reliably.
+        vbs_path.write_bytes(b"\xff\xfe" + script.encode("utf-16-le"))
         return True
     return False

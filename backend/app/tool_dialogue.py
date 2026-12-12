@@ -345,7 +345,7 @@ class TurnTools:
             elif lease_active and (self.allowed & DESKTOP_TOOL_NAMES):
                 parts.append("桌面操控免问租约已激活，本轮可直接连续调用打开/GUI/剪贴板工具完成多步操作。")
             if confirmed_tool and lease_active:
-                parts.append("桌面操控 3 分钟免问租约已同时生效：执行完上述确认工具后，如原请求还有点击、搜索、输入等后续步骤，请立即连续调用后续工具完成，不要在中途停下。")
+                parts.append("桌面操控 10 分钟免问租约已同时生效：执行完上述确认工具后，如原请求还有点击、搜索、输入等后续步骤，请立即连续调用后续工具完成，不要在中途停下。")
             denied_tool = self.tool_gateway.confirmations.denied_action(self.session_id, self.turn_id)
             if denied_tool:
                 parts.append(
@@ -403,13 +403,23 @@ class TurnTools:
                     })
             self.authorize_control(name, args)
             target_norm = str(args.get("target") or "").strip().lower() if name == "desktop_open" else ""
+            node_norm = str(args.get("node_id") or "").strip().lower() if name == "desktop_open" else ""
+            desktop_mode = None
+            if name == "desktop_open" and self.tool_gateway is not None and callable(self.tool_gateway.desktop_mode_getter):
+                try:
+                    desktop_mode = self.tool_gateway.desktop_mode_getter(node_norm or None)
+                except TypeError:
+                    desktop_mode = self.tool_gateway.desktop_mode_getter()
             already_opened = bool(
                 target_norm
+                and desktop_mode != "off"
                 and any(
                     prev["tool_name"] == "desktop_open"
                     and prev["status"] == "ok"
                     and str(((prev.get("request") or {}).get("arguments") or {}).get("target") or "").strip().lower()
                     == target_norm
+                    and str(((prev.get("request") or {}).get("arguments") or {}).get("node_id") or "").strip().lower()
+                    == node_norm
                     for prev in self.calls[:-1]
                 )
             )
@@ -771,6 +781,29 @@ def desktop_is_offline(desktop, question: str = "") -> bool:
     return True
 
 
+def desktop_unavailable_reason(desktop, question: str = "") -> tuple[str, str] | None:
+    """Return (error_code, user_message) when desktop cannot execute commands (offline or all nodes off)."""
+    if desktop is None:
+        return None
+    if desktop_is_offline(desktop, question):
+        return ("desktop_offline", "当前没有在线的电脑节点，请先在电脑上启动连接端。")
+    if not (hasattr(desktop, "active") and hasattr(desktop, "list_nodes")):
+        return None
+    if re.search(r"节点|列表|配对|历史电脑", question or ""):
+        return None
+    active = getattr(desktop, "active", None)
+    if isinstance(active, dict) and active:
+        modes = []
+        for conn in active.values():
+            check = getattr(conn, "check_idle_timeout", None)
+            if callable(check):
+                check()
+            modes.append(str(getattr(conn, "control_mode", "confirm") or "confirm").lower())
+        if modes and all(m == "off" for m in modes):
+            return ("desktop_control_off", "当前在线电脑的操控权限处于关闭状态，请先开启「需确认」或「自由操控」模式。")
+    return None
+
+
 def _format_confirmation_prompt(pa: dict) -> str:
     tool_name = str(pa.get("tool_name") or "")
     raw_args = pa.get("arguments")
@@ -901,6 +934,8 @@ class ToolConversation:
                     },
                 ]
             text, result = "", None
+            buffer_pretool = bool(is_desktop and not is_final_forced and definitions)
+            buffered_chunks: list[str] = []
             try:
                 async with aclosing(self.provider.complete_stream(req_messages, tools=[] if is_final_forced else definitions)) as stream:
                     async for item in stream:
@@ -909,7 +944,10 @@ class ToolConversation:
                             result = item
                         else:
                             text += item
-                            yield item
+                            if buffer_pretool:
+                                buffered_chunks.append(item)
+                            else:
+                                yield item
             finally:
                 text = _strip_dsml(text)
                 result = result or Completion(text, None, None)
@@ -920,6 +958,9 @@ class ToolConversation:
             if not result.tool_calls or is_final_forced:
                 if result.tool_calls and round_index == max_rounds:
                     raise ProviderError(502, "tool_limit", "模型仍请求工具，本轮已达上限；未继续执行。")
+                if buffer_pretool:
+                    for chunk in buffered_chunks:
+                        yield chunk
                 yield replace(result, usage=combine_usage(self.results))
                 return
             messages.append({"role": "assistant", "content": text or None, "tool_calls": result.tool_calls})
@@ -957,7 +998,7 @@ class ToolConversation:
                 )
                 return
             if round_outputs and all(
-                isinstance(o, dict) and o.get("error") and not o.get("confirmation_required")
+                isinstance(o, dict) and o.get("error") and o.get("error") != "confirmation_required"
                 for o in round_outputs
             ):
                 consecutive_error_rounds += 1

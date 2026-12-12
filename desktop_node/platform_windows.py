@@ -6,6 +6,8 @@ from ctypes import wintypes
 import json
 import os
 from pathlib import Path
+import re
+import shutil
 import subprocess
 import time
 from typing import Any
@@ -123,15 +125,34 @@ class WindowsDesktopAdapter(DesktopAdapter):
 
     def active_window(self) -> dict[str, str]:
         user32 = ctypes.windll.user32
+        kernel32 = ctypes.windll.kernel32
         hwnd = user32.GetForegroundWindow()
         title = ""
+        app_name = ""
         if hwnd:
             length = user32.GetWindowTextLengthW(hwnd)
             if length > 0:
                 buf = ctypes.create_unicode_buffer(length + 1)
                 user32.GetWindowTextW(hwnd, buf, length + 1)
                 title = buf.value
-        return {"app": "", "title": title}
+            try:
+                pid = wintypes.DWORD()
+                user32.GetWindowThreadProcessId(wintypes.HWND(hwnd), ctypes.byref(pid))
+                if pid.value:
+                    kernel32.OpenProcess.restype = wintypes.HANDLE
+                    handle = kernel32.OpenProcess(0x1000, False, pid.value)
+                    if handle:
+                        proc_handle = wintypes.HANDLE(handle)
+                        try:
+                            exe_buf = ctypes.create_unicode_buffer(1024)
+                            size = wintypes.DWORD(len(exe_buf))
+                            if kernel32.QueryFullProcessImageNameW(proc_handle, 0, exe_buf, ctypes.byref(size)):
+                                app_name = Path(exe_buf.value).stem
+                        finally:
+                            kernel32.CloseHandle(proc_handle)
+            except (AttributeError, OSError):
+                app_name = ""
+        return {"app": app_name, "title": title}
 
     def capture_screenshot(self, max_width: int = 1280, max_height: int = 800, quality: int = 80) -> dict[str, Any]:
         screen = self.screen_size()
@@ -140,6 +161,10 @@ class WindowsDesktopAdapter(DesktopAdapter):
         max_h = max(240, min(int(max_height), 1200))
         q = max(40, min(int(quality), 95))
         ps = (
+            "try {"
+            "  Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class XyDpi { [DllImport(\"user32.dll\")] public static extern bool SetProcessDpiAwarenessContext(IntPtr v); [DllImport(\"user32.dll\")] public static extern bool SetProcessDPIAware(); }' -ErrorAction SilentlyContinue;"
+            "  if (-not [XyDpi]::SetProcessDpiAwarenessContext([IntPtr](-4))) { [void][XyDpi]::SetProcessDPIAware() }"
+            "} catch {};"
             "Add-Type -AssemblyName System.Drawing;"
             "$w = " + str(screen["width"]) + "; $h = " + str(screen["height"]) + ";"
             "$bmp = New-Object System.Drawing.Bitmap($w, $h);"
@@ -317,10 +342,17 @@ class WindowsDesktopAdapter(DesktopAdapter):
                         return {"ok": True, "opened": target_ref, "requested": clean}
                     aliases = _WIN_APP_ALIASES.get(clean.lower(), ())
                     launch_name = aliases[0] if aliases else clean
-                    if launch_name.endswith(":"):
+                    if launch_name.endswith(":") and launch_name in {"ms-settings:"}:
                         os.startfile(launch_name)
                     else:
-                        subprocess.Popen(["cmd", "/c", "start", "", launch_name], shell=False)
+                        resolved_exe = shutil.which(launch_name)
+                        if resolved_exe:
+                            subprocess.Popen([resolved_exe], shell=False)
+                        elif re.fullmatch(r"[A-Za-z0-9._ -]{1,80}", launch_name):
+                            # Use ShellExecute directly without cmd.exe so metacharacters can never inject commands.
+                            os.startfile(launch_name)
+                        else:
+                            raise DesktopRpcError("open_failed", f"未找到可安全打开的应用：{clean}")
                     time.sleep(0.7)
         except OSError as error:
             raise DesktopRpcError("open_failed", f"打开失败：{error}") from None
@@ -404,6 +436,7 @@ class WindowsDesktopAdapter(DesktopAdapter):
                 user32.mouse_event(_MOUSEEVENTF_LEFTDOWN | _MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
             elif action == "double_click":
                 user32.mouse_event(_MOUSEEVENTF_LEFTDOWN | _MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
+                time.sleep(0.04)
                 user32.mouse_event(_MOUSEEVENTF_LEFTDOWN | _MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
             elif action == "right_click":
                 user32.mouse_event(_MOUSEEVENTF_RIGHTDOWN | _MOUSEEVENTF_RIGHTUP, 0, 0, 0, 0)

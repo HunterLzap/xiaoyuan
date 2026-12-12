@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.initializer
 import androidx.lifecycle.viewmodel.viewModelFactory
+import com.ryan406.xiaoyuan.AuthGateState
 import com.ryan406.xiaoyuan.XiaoyuanAppContainer
 import com.ryan406.xiaoyuan.data.model.ApprovalDecisionRequest
 import com.ryan406.xiaoyuan.data.model.ChatCancelRequest
@@ -14,6 +15,7 @@ import com.ryan406.xiaoyuan.data.model.TranscriptMessage
 import com.ryan406.xiaoyuan.data.repository.ApiException
 import com.ryan406.xiaoyuan.data.repository.ChatRepository
 import com.ryan406.xiaoyuan.voice.VoiceEvent
+import com.ryan406.xiaoyuan.voice.VoiceTurnClient
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -42,20 +44,74 @@ class ChatViewModel(private val container: XiaoyuanAppContainer) : ViewModel() {
 
     private var chatJob: Job? = null
     private var voiceAssistantId: String? = null
+    private var observedEpoch: Int = container.sessionEpoch.value
+    private var needsReloadOnAuth: Boolean = false
 
     init {
-        viewModelScope.launch { loadSessions() }
-        viewModelScope.launch { loadHealth() }
+        loadInitialData()
         viewModelScope.launch { voice.events.collect { handleVoiceEvent(it) } }
         viewModelScope.launch {
             player.isPlaying.collect { playing -> _state.update { it.copy(isPlaying = playing) } }
         }
+        viewModelScope.launch {
+            container.sessionEpoch.collect { epoch ->
+                if (epoch != observedEpoch) {
+                    observedEpoch = epoch
+                    resetForSessionChange()
+                    if (container.authState.value == AuthGateState.AUTHENTICATED) {
+                        needsReloadOnAuth = false
+                        loadInitialData()
+                    } else {
+                        needsReloadOnAuth = true
+                    }
+                }
+            }
+        }
+        viewModelScope.launch {
+            container.authState.collect { auth ->
+                if (auth == AuthGateState.AUTHENTICATED && needsReloadOnAuth) {
+                    needsReloadOnAuth = false
+                    loadInitialData()
+                }
+            }
+        }
+    }
+
+    private fun loadInitialData() {
+        viewModelScope.launch { loadSessionsAndRestoreLast() }
+        viewModelScope.launch { loadHealth() }
+        viewModelScope.launch { syncVoiceMode() }
+    }
+
+    private fun resetForSessionChange() {
+        chatJob?.cancel()
+        chatJob = null
+        voiceAssistantId = null
+        _state.value = ChatUiState(isPlaying = player.isPlaying.value)
+    }
+
+    private suspend fun syncVoiceMode() {
+        runCatching { repos.settings.getSettings() }
+            .onSuccess { settings ->
+                voice.voiceMode = settings.voiceMode?.takeIf { it.isNotBlank() } ?: VoiceTurnClient.MODE_REALTIME
+            }
     }
 
     // ---------------- 会话 ----------------
 
     fun refreshSessions() {
         viewModelScope.launch { loadSessions() }
+    }
+
+    private suspend fun loadSessionsAndRestoreLast() {
+        val list = runCatching { repos.sessions.listSessions(limit = 50) }.getOrNull() ?: return
+        _state.update { it.copy(sessions = list) }
+        if (_state.value.currentSessionId == null && _state.value.messages.isEmpty()) {
+            val savedId = runCatching { prefs.lastSessionId.first() }.getOrNull()
+            if (!savedId.isNullOrBlank() && list.any { it.sessionId == savedId }) {
+                openSession(savedId)
+            }
+        }
     }
 
     private suspend fun loadSessions() {
@@ -114,7 +170,7 @@ class ChatViewModel(private val container: XiaoyuanAppContainer) : ViewModel() {
 
     fun sendText(text: String) {
         val trimmed = text.trim()
-        if (trimmed.isEmpty()) return
+        if (trimmed.isEmpty() || _state.value.isSending) return
         addMessage(ChatMessage(id = UUID.randomUUID().toString(), role = ChatRole.USER, text = trimmed))
         val assistantId = UUID.randomUUID().toString()
         addMessage(ChatMessage(id = assistantId, role = ChatRole.ASSISTANT, streaming = true))
@@ -228,17 +284,37 @@ class ChatViewModel(private val container: XiaoyuanAppContainer) : ViewModel() {
         }
     }
 
-    /** 审批决策：严格调用 decideAndMaybeResume（批准/免问自动续发「确认执行」）。 */
+    /** 审批决策：拒绝真正上报后端；批准/免问严格调用 decideAndMaybeResume 自动续发「确认执行」。 */
     fun decideApproval(assistantMessageId: String, decision: String) {
         val message = _state.value.messages.firstOrNull { it.id == assistantMessageId } ?: return
         val approval = message.approval ?: return
+        if (approval.status != ApprovalStatus.PENDING) return
         val newStatus = when (decision) {
             ApprovalDecisionRequest.DENY -> ApprovalStatus.REJECTED
             ApprovalDecisionRequest.APPROVE_DESKTOP_LEASE -> ApprovalStatus.LEASE
             else -> ApprovalStatus.APPROVED
         }
         updateMessage(assistantMessageId) { it.copy(approval = it.approval?.copy(status = newStatus)) }
-        if (decision == ApprovalDecisionRequest.DENY) return
+        val sid = _state.value.currentSessionId
+        if (decision == ApprovalDecisionRequest.DENY) {
+            viewModelScope.launch {
+                runCatching {
+                    repos.chat.decideApproval(
+                        approval.approvalId,
+                        ApprovalDecisionRequest(decision = ApprovalDecisionRequest.DENY, sessionId = sid),
+                    )
+                }.onFailure { e ->
+                    updateMessage(assistantMessageId) { it.copy(approval = it.approval?.copy(status = ApprovalStatus.PENDING)) }
+                    _state.update { it.copy(error = friendly(e)) }
+                }
+            }
+            return
+        }
+
+        if (_state.value.isSending) {
+            chatJob?.cancel()
+            chatJob = null
+        }
 
         addMessage(
             ChatMessage(
@@ -253,7 +329,7 @@ class ChatViewModel(private val container: XiaoyuanAppContainer) : ViewModel() {
 
         chatJob = viewModelScope.launch {
             try {
-                repos.chat.decideAndMaybeResume(approval.approvalId, decision, _state.value.currentSessionId)
+                repos.chat.decideAndMaybeResume(approval.approvalId, decision, sid)
                     .collect { event -> handleChatEvent(event, assistantId) }
             } catch (e: CancellationException) {
                 throw e
@@ -325,6 +401,16 @@ class ChatViewModel(private val container: XiaoyuanAppContainer) : ViewModel() {
                 }
             }
 
+            is VoiceEvent.Tool -> {
+                var id = voiceAssistantId
+                if (id == null) {
+                    id = UUID.randomUUID().toString()
+                    voiceAssistantId = id
+                    addMessage(ChatMessage(id = id, role = ChatRole.ASSISTANT, streaming = true))
+                }
+                handleToolEvent(event.data, id)
+            }
+
             is VoiceEvent.Text -> {
                 var id = voiceAssistantId
                 if (id == null) {
@@ -336,16 +422,40 @@ class ChatViewModel(private val container: XiaoyuanAppContainer) : ViewModel() {
                 updateMessage(id) { msg -> msg.copy(text = mergeText(msg.text, incoming)) }
             }
 
+            is VoiceEvent.Notice -> {
+                val notice = event.text.trim()
+                if (notice.isNotEmpty()) {
+                    val id = voiceAssistantId
+                    if (id == null) {
+                        addMessage(ChatMessage(id = UUID.randomUUID().toString(), role = ChatRole.ASSISTANT, text = notice))
+                    } else {
+                        updateMessage(id) { msg ->
+                            if (msg.text.isBlank()) msg.copy(text = notice) else msg
+                        }
+                    }
+                }
+            }
+
             is VoiceEvent.Done -> {
                 voiceAssistantId?.let { id -> updateMessage(id) { it.copy(streaming = false) } }
                 voiceAssistantId = null
-                event.sessionId?.let { sid -> _state.update { it.copy(currentSessionId = sid) } }
+                _state.update { it.copy(isTaskRunning = false, currentSessionId = event.sessionId ?: it.currentSessionId) }
+                event.sessionId?.let { sid -> viewModelScope.launch { prefs.setLastSessionId(sid) } }
                 viewModelScope.launch { loadSessions() }
             }
 
-            is VoiceEvent.Interrupt -> {
+            is VoiceEvent.RotateSession -> {
+                val sid = event.sessionId
+                if (!sid.isNullOrBlank()) {
+                    _state.update { it.copy(currentSessionId = sid) }
+                    viewModelScope.launch { prefs.setLastSessionId(sid) }
+                }
+            }
+
+            is VoiceEvent.Interrupt, is VoiceEvent.Idle, is VoiceEvent.UpstreamClosed -> {
                 voiceAssistantId?.let { id -> updateMessage(id) { it.copy(streaming = false) } }
                 voiceAssistantId = null
+                _state.update { it.copy(isTaskRunning = false) }
             }
 
             is VoiceEvent.Error -> {
@@ -362,9 +472,10 @@ class ChatViewModel(private val container: XiaoyuanAppContainer) : ViewModel() {
                     )
                 }
                 voiceAssistantId = null
+                _state.update { it.copy(isTaskRunning = false) }
             }
 
-            is VoiceEvent.Thinking, is VoiceEvent.Activity, is VoiceEvent.Notice, is VoiceEvent.Idle -> Unit
+            is VoiceEvent.Thinking, is VoiceEvent.Activity -> Unit
         }
     }
 

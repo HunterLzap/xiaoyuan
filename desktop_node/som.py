@@ -321,6 +321,26 @@ def _ensure_macos_som_bin() -> Path | None:
     return bin_path
 
 
+def _load_pil_badge_font(image_font_mod):
+    font_candidates = (
+        "/System/Library/Fonts/Helvetica.ttc",
+        "/System/Library/Fonts/SFNS.ttf",
+        "C:/Windows/Fonts/segoeuib.ttf",
+        "C:/Windows/Fonts/arialbd.ttf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+    )
+    for path in font_candidates:
+        if os.path.isfile(path):
+            try:
+                return image_font_mod.truetype(path, 13)
+            except Exception:
+                continue
+    try:
+        return image_font_mod.load_default(size=13)
+    except TypeError:
+        return image_font_mod.load_default()
+
+
 def _annotate_pil(image_bytes: bytes, boxes: list[dict]) -> bytes | None:
     if importlib.util.find_spec("PIL") is None:
         return None
@@ -330,19 +350,45 @@ def _annotate_pil(image_bytes: bytes, boxes: list[dict]) -> bytes | None:
     with Image.open(BytesIO(image_bytes)) as img:
         rgb = img.convert("RGB")
         draw = ImageDraw.Draw(rgb)
-        font = ImageFont.load_default()
+        font = _load_pil_badge_font(ImageFont)
+        placed_badges: list[tuple[float, float, float, float]] = []
+
+        def _overlaps(cand: tuple[float, float, float, float]) -> bool:
+            cx0, cy0, cx1, cy1 = cand
+            for px0, py0, px1, py1 in placed_badges:
+                ix = min(cx1, px1) - max(cx0, px0)
+                iy = min(cy1, py1) - max(cy0, py0)
+                if ix > 6.0 and iy > 6.0:
+                    return True
+            return False
+
         for item in boxes:
             col = (int(item["r"]), int(item["g"]), int(item["b"]))
             x0, y0 = float(item["left"]), float(item["top"])
             x1, y1 = x0 + float(item["width"]), y0 + float(item["height"])
             draw.rectangle([x0, y0, x1, y1], outline=col, width=2)
             label = str(item["idx"])
-            bw = max(18, len(label) * 8 + 8)
-            bh = 16
-            bx = max(1.0, min(rgb.width - bw - 1.0, x0))
-            by = max(1.0, y0 - bh + 2.0)
+            try:
+                tb = draw.textbbox((0, 0), label, font=font)
+                tw, th = float(tb[2] - tb[0]), float(tb[3] - tb[1])
+            except Exception:
+                tw, th = float(len(label) * 8), 12.0
+            bw = max(20.0, tw + 8.0)
+            bh = max(17.0, th + 4.0)
+            candidates = (
+                (max(1.0, min(rgb.width - bw - 1.0, x0)), max(1.0, y0 - bh + 2.0)),
+                (max(1.0, min(rgb.width - bw - 1.0, x1 - bw)), max(1.0, y0 - bh + 2.0)),
+                (max(1.0, min(rgb.width - bw - 1.0, x0 + 2.0)), min(rgb.height - bh - 1.0, y0 + 2.0)),
+                (max(1.0, min(rgb.width - bw - 1.0, x0)), min(rgb.height - bh - 1.0, y1 - 2.0)),
+            )
+            bx, by = candidates[0]
+            for cand_x, cand_y in candidates:
+                if not _overlaps((cand_x, cand_y, cand_x + bw, cand_y + bh)):
+                    bx, by = cand_x, cand_y
+                    break
+            placed_badges.append((bx, by, bx + bw, by + bh))
             draw.rectangle([bx, by, bx + bw, by + bh], fill=col, outline=(255, 255, 255))
-            draw.text((bx + 4, by + 2), label, fill=(255, 255, 255), font=font)
+            draw.text((bx + (bw - tw) / 2.0, by + max(1.0, (bh - th) / 2.0 - 1.0)), label, fill=(255, 255, 255), font=font)
         buf = BytesIO()
         rgb.save(buf, format="JPEG", quality=82)
         return buf.getvalue()

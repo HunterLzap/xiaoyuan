@@ -1,6 +1,7 @@
 import os
 from pathlib import Path
 import re
+import signal
 import subprocess
 import sys
 import threading
@@ -34,6 +35,20 @@ def main():
     ]
     for reader in readers:
         reader.start()
+
+    def _forward_signal(signum, _frame):
+        if child.poll() is None:
+            try:
+                child.send_signal(signum)
+            except OSError:
+                pass
+
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        try:
+            signal.signal(sig, _forward_signal)
+        except (OSError, ValueError):
+            pass
+
     exit_code = child.wait()
     for reader in readers:
         reader.join()

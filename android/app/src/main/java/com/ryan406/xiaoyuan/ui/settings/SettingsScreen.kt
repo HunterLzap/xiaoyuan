@@ -25,9 +25,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -41,8 +43,6 @@ import com.ryan406.xiaoyuan.core.config.AppAppearance
 import com.ryan406.xiaoyuan.core.config.ThemeMode
 import com.ryan406.xiaoyuan.ui.components.XyBadgeTone
 import com.ryan406.xiaoyuan.ui.components.XyBand
-import com.ryan406.xiaoyuan.ui.components.XyCard
-import com.ryan406.xiaoyuan.ui.components.XyDottedTextButton
 import com.ryan406.xiaoyuan.ui.components.XyFeedbackDialog
 import com.ryan406.xiaoyuan.ui.components.XyIcons
 import com.ryan406.xiaoyuan.ui.components.XyPrimaryButton
@@ -56,7 +56,11 @@ import com.ryan406.xiaoyuan.ui.components.XyTextField
 import com.ryan406.xiaoyuan.ui.components.XyTopBar
 import com.ryan406.xiaoyuan.ui.theme.LocalXiaoyuanColors
 import com.ryan406.xiaoyuan.ui.theme.LocalXiaoyuanStyle
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.concurrent.atomic.AtomicReference
 
 /** 设置页：模型 / 人设与声音 / 能力与联网 / 连接与外观。 */
 @Composable
@@ -64,6 +68,16 @@ fun SettingsScreen(viewModel: SettingsViewModel, onBack: () -> Unit) {
     val colors = LocalXiaoyuanColors.current
     val state by viewModel.state.collectAsState()
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val previewPlayerRef = remember { AtomicReference<MediaPlayer?>(null) }
+    DisposableEffect(Unit) {
+        onDispose {
+            previewPlayerRef.getAndSet(null)?.let { mp ->
+                runCatching { mp.stop() }
+                runCatching { mp.release() }
+            }
+        }
+    }
     val settings = state.settings
     val appVersion = remember(context) {
         runCatching {
@@ -98,7 +112,13 @@ fun SettingsScreen(viewModel: SettingsViewModel, onBack: () -> Unit) {
                             overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    XyStatusTag("主线", XyTagTone.SUCCESS)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        XyStatusTag("主线", XyTagTone.SUCCESS)
+                        XySecondaryButton("测试", viewModel::testTextModel)
+                    }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Column(modifier = Modifier.weight(1f)) {
@@ -113,30 +133,6 @@ fun SettingsScreen(viewModel: SettingsViewModel, onBack: () -> Unit) {
                     }
                     XySecondaryButton("测试", viewModel::testDesktopModel)
                 }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text("高级设置", color = colors.textPrimary, fontSize = 13.sp, modifier = Modifier.weight(1f))
-                    XyDottedTextButton(
-                        text = if (state.advancedOpen) "收起" else "展开",
-                        onClick = { viewModel.toggleAdvanced() },
-                    )
-                }
-                if (state.advancedOpen) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("人声灵敏度阈值", color = colors.textPrimary, fontSize = 13.sp, modifier = Modifier.weight(1f))
-                        Text("—", color = colors.textMuted, fontSize = 12.5.sp)
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("按需发工具", color = colors.textPrimary, fontSize = 13.sp, modifier = Modifier.weight(1f))
-                        XySwitch(state.onDemandTools, viewModel::setOnDemandTools)
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("工具等待播报首响", color = colors.textPrimary, fontSize = 13.sp, modifier = Modifier.weight(1f))
-                        XySwitch(state.announceFirstResponse, viewModel::setAnnounceFirstResponse)
-                    }
-                }
             }
 
             // 人设与声音
@@ -144,7 +140,9 @@ fun SettingsScreen(viewModel: SettingsViewModel, onBack: () -> Unit) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text(viewModel.currentVoiceName(), color = colors.textPrimary, fontSize = 13.sp, modifier = Modifier.weight(1f))
                     XySecondaryButton("试听", {
-                        viewModel.previewVoice { bytes -> playWav(context, bytes) }
+                        viewModel.previewVoice { bytes ->
+                            scope.launch { playWavAsync(context, bytes, previewPlayerRef) }
+                        }
                     })
                 }
             }
@@ -153,10 +151,7 @@ fun SettingsScreen(viewModel: SettingsViewModel, onBack: () -> Unit) {
             XySectionCard(title = "能力与联网", icon = XyIcons.Link2, tone = XyBadgeTone.GREEN) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("联网搜索", color = colors.textPrimary, fontSize = 13.sp, modifier = Modifier.weight(1f))
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        XySecondaryButton("测试", viewModel::testWebSearch)
-                        XySwitch(settings?.webSearchEnabled ?: false, viewModel::setWebSearch)
-                    }
+                    XySwitch(settings?.webSearchEnabled ?: false, viewModel::setWebSearch)
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("个人电脑操控", color = colors.textPrimary, fontSize = 13.sp, modifier = Modifier.weight(1f))
@@ -429,16 +424,50 @@ private fun modeOfIndex(index: Int): ThemeMode = when (index) {
     else -> ThemeMode.SYSTEM
 }
 
-private fun playWav(context: Context, bytes: ByteArray) {
-    runCatching {
-        val file = File(context.cacheDir, "xiaoyuan_voice_preview.wav")
-        file.writeBytes(bytes)
-        MediaPlayer().apply {
-            setDataSource(file.absolutePath)
-            setOnCompletionListener { it.release() }
-            setOnErrorListener { player, _, _ -> player.release(); true }
-            prepare()
-            start()
+private suspend fun playWavAsync(
+    context: Context,
+    bytes: ByteArray,
+    playerRef: AtomicReference<MediaPlayer?>,
+) {
+    val file = withContext(Dispatchers.IO) {
+        runCatching {
+            File.createTempFile("xiaoyuan_voice_preview_", ".wav", context.cacheDir).apply {
+                writeBytes(bytes)
+            }
+        }.getOrNull()
+    } ?: return
+
+    val player = MediaPlayer()
+    var started = false
+    try {
+        withContext(Dispatchers.IO) {
+            player.setDataSource(file.absolutePath)
+            player.prepare()
+        }
+        player.setOnCompletionListener { mp ->
+            playerRef.compareAndSet(mp, null)
+            runCatching { mp.release() }
+            runCatching { file.delete() }
+        }
+        player.setOnErrorListener { mp, _, _ ->
+            playerRef.compareAndSet(mp, null)
+            runCatching { mp.release() }
+            runCatching { file.delete() }
+            true
+        }
+        playerRef.getAndSet(player)?.let { prev ->
+            runCatching { prev.stop() }
+            runCatching { prev.release() }
+        }
+        player.start()
+        started = true
+    } catch (_: Exception) {
+        // 清理失败的 MediaPlayer 与临时文件，防止句柄泄漏
+    } finally {
+        if (!started) {
+            playerRef.compareAndSet(player, null)
+            runCatching { player.release() }
+            runCatching { file.delete() }
         }
     }
 }

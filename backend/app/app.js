@@ -1,6 +1,17 @@
 "use strict";
 const _markDesktopShell = () => {
-  if (window.pywebview) document.documentElement.dataset.desktopShell = "1";
+  try {
+    const qs = new URLSearchParams(location.search);
+    const isShell = document.documentElement.dataset.desktopShell === "1"
+      || qs.get("desktop_shell") === "1"
+      || Boolean(window.pywebview)
+      || /XiaoyuanDesktop/i.test(navigator.userAgent || "")
+      || sessionStorage.getItem("xiaoyuan.desktopShell") === "1";
+    if (isShell) {
+      document.documentElement.dataset.desktopShell = "1";
+      sessionStorage.setItem("xiaoyuan.desktopShell", "1");
+    }
+  } catch { /* ignore */ }
 };
 _markDesktopShell();
 window.addEventListener("pywebviewready", _markDesktopShell, { once: true });
@@ -911,6 +922,18 @@ async function sendMessage(value, useKnowledge = state.useKnowledge) {
     }
   } finally { activeTurn = null; busy(false); el("message").focus(); }
 }
+window.xiaoyuanSubmitPrompt = (text) => {
+  const prompt = String(text || "").trim();
+  if (!prompt) return false;
+  if (state.view !== "chat") navigate("chat");
+  el("message").value = prompt;
+  fitComposer();
+  sendMessage(prompt);
+  return true;
+};
+window.addEventListener("xiaoyuan:quickbar-submit", (event) => {
+  if (event?.detail) window.xiaoyuanSubmitPrompt(event.detail);
+});
 function configPayload() {
   const draft = connectionPayload();
   for (const id of ["tts_base_url", "tts_api_key", "tts_use_text_connection"]) delete draft[id];
@@ -1638,7 +1661,10 @@ function closeSettings() {
   el("tts-result").textContent = ""; el("test-panel").hidden = true;
   el("api-workbench").hidden = true; el("tool-key").value = ""; el("tool-editor").hidden = true; notice();
   navigate("chat");
-  el(matchMedia("(max-width:700px)").matches ? "model-button" : "settings-button").focus();
+  const focusTarget = matchMedia("(max-width:700px)").matches
+    ? (el("open-sidebar") || el("message"))
+    : el("settings-button");
+  if (focusTarget && !focusTarget.hidden) focusTarget.focus();
 }
 el("assistant-reset").addEventListener("click", closeSettings);
 el("settings-close").addEventListener("click", closeSettings);
@@ -1959,11 +1985,12 @@ function setAppearance(name) {
   document.documentElement.dataset.uiMode = "light";
   document.documentElement.dataset.appearance = mode;
   remember("atoms3r.appearance", mode);
+  remember("xiaoyuan.appearance", mode);
   document.querySelectorAll("[data-appearance-choice]").forEach(btn => {
     btn.setAttribute("aria-pressed", String(btn.dataset.appearanceChoice === mode));
   });
 }
-setAppearance(recalled("atoms3r.appearance") || "classic");
+setAppearance(recalled("atoms3r.appearance") || recalled("xiaoyuan.appearance") || "classic");
 document.querySelectorAll("[data-appearance-choice]").forEach(btn => {
   btn.addEventListener("click", () => setAppearance(btn.dataset.appearanceChoice));
 });
@@ -1978,7 +2005,12 @@ document.addEventListener("keydown", event => {
     if (!el("settings-page").hidden) { event.preventDefault(); closeSettings(); return; }
     closeSidebar();
   }
-  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") { event.preventDefault(); openSidebar(); el("session-search").focus(); }
+  if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+    event.preventDefault();
+    const searchInput = el("session-search");
+    if (searchInput && !searchInput.closest("[hidden]")) { openSidebar(); searchInput.focus(); }
+    else if (state.view === "chat" && el("message") && !el("message").hidden) el("message").focus();
+  }
   if ((event.ctrlKey || event.metaKey) && event.altKey && event.key.toLowerCase() === "n") { event.preventDefault(); newConversation(); }
 });
 function capabilityNotice(text = "", error = false) {
@@ -3964,6 +3996,11 @@ let deviceBusy = false;
 let deviceDirty = false;
 function renderDevice(data, populate = false) {
   deviceData = data;
+  const fwBadge = el("device-fw-badge");
+  if (fwBadge) {
+    const fwVer = data.server_info?.version;
+    fwBadge.textContent = fwVer ? `固件版本 ${fwVer}` : "固件版本 —";
+  }
   el("device-state").textContent = data.ready ? "设备控制连接已建立" : data.connected ? "设备已连接，正在核对能力" : data.last_bootstrap ? "设备已取得连接配置，等待控制连接" : "设备尚未连接";
   el("device-state-detail").textContent = data.last_error || (data.server_info ? `${data.server_info.name || "设备"} · 固件 ${data.server_info.version || "未知"}` : "");
   el("device-state-detail").hidden = !el("device-state-detail").textContent;
@@ -3992,7 +4029,11 @@ function renderDevice(data, populate = false) {
   el("device-copy-original").disabled = deviceBusy || !data.setup?.original_ota_url;
   el("device-recovery-value").textContent = !data.setup ? "尚未保存原服务地址。" : data.setup.original_ota_url ? "已保存原服务地址。" : "已记录：原服务地址为空，恢复时在设备端清空该字段即可。";
   el("device-apply").disabled = deviceBusy || deviceDirty || !data.ready;
-  el("device-preferences-note").textContent = deviceDirty ? "有未保存修改，请先保存设置。" : "";
+  const prefNote = el("device-preferences-note");
+  if (prefNote) {
+    prefNote.textContent = deviceDirty ? "有未保存修改，请先保存设置。" : "";
+    prefNote.hidden = !deviceDirty;
+  }
   for (const button of document.querySelectorAll("#devices-view button[type=submit], #device-refresh")) button.disabled = deviceBusy;
   const area = el("device-application"); area.replaceChildren();
   if (!data.last_application) { area.append(node("p","small-note","尚无已保存设置的设备验证结果。")); return; }
@@ -4106,39 +4147,8 @@ function renderDesktopNodes(data) {
   }
 }
 let desktopPublicGuideOpen = false;
-function renderPublicDesktopStatus(health) {
-  desktopData = null;
-  const online = Number(health?.desktop_online_nodes || 0);
-  el("desktop-state").textContent = online > 0
-    ? `当前云端已连接 ${online} 台个人电脑`
-    : "个人电脑节点";
-  el("desktop-state-detail").hidden = true;
-  const setupBox = document.querySelector(".desktop-setup-box");
-  if (setupBox) setupBox.hidden = true;
-  const list = el("desktop-nodes");
-  desktopPublicGuideOpen = desktopPublicGuideOpen || Boolean(list.querySelector(".desktop-public-guide")?.open);
-  list.replaceChildren();
-  const nodes = Array.isArray(health?.desktop_nodes) ? health.desktop_nodes : [];
-  if (!nodes.length) {
-    list.append(node("p", "small-note desktop-public-empty", "暂无在线或已接入的个人电脑；展开下方「接入新电脑」查看启动命令。"));
-  } else {
-    for (const item of nodes) {
-      const card = node("div", `desktop-node-card${item.online ? " online" : ""}`);
-      const head = node("div", "desktop-node-head");
-      const titleWrap = node("div", "desktop-node-title");
-      titleWrap.append(node("strong", "", item.name || item.node_id || "个人电脑"));
-      titleWrap.append(node("span", "desktop-os-badge", item.os === "macos" ? "macOS" : item.os === "windows" ? "Windows" : (item.os || "desktop")));
-      if (item.is_default) titleWrap.append(node("span", "desktop-default-badge", "默认"));
-      head.append(titleWrap, node("span", `desktop-status-dot ${item.online ? "online" : "offline"}`, item.online ? "在线" : "离线"));
-      card.append(head);
-      const screenInfo = item.screen?.width ? `${item.screen.width}×${item.screen.height}` : "未知分辨率";
-      const timeInfo = item.online && item.connected_at
-        ? `已连接 ${insightTime(item.connected_at)}`
-        : (item.last_seen_at ? `上次在线 ${insightTime(item.last_seen_at)}` : "");
-      card.append(node("p", "small-note", [screenInfo, timeInfo].filter(Boolean).join(" · ")));
-      list.append(card);
-    }
-  }
+let desktopPublicFingerprint = "";
+function buildPublicDesktopGuide() {
   const details = node("details", "settings-advanced desktop-public-guide ui-card");
   details.open = desktopPublicGuideOpen;
   details.addEventListener("toggle", () => {
@@ -4167,7 +4177,61 @@ function renderPublicDesktopStatus(health) {
   addStep("3. 在 Windows PowerShell 进入项目根目录后运行", `.venv\\Scripts\\python.exe -m desktop_node --server "${wsUrl}" --token "替换为第1步令牌"`);
   body.append(node("p", "small-note", "Mac 首次使用请在系统设置中授予终端「辅助功能」与「录屏」权限。"));
   details.append(summary, body);
-  list.append(details);
+  return details;
+}
+function renderPublicDesktopStatus(health) {
+  desktopData = null;
+  const online = Number(health?.desktop_online_nodes || 0);
+  el("desktop-state").textContent = online > 0
+    ? `当前云端已连接 ${online} 台个人电脑`
+    : "个人电脑节点";
+  el("desktop-state-detail").hidden = true;
+  const setupBox = document.querySelector(".desktop-setup-box");
+  if (setupBox) setupBox.hidden = true;
+  const list = el("desktop-nodes");
+  const nodes = Array.isArray(health?.desktop_nodes) ? health.desktop_nodes : [];
+  const nextFp = JSON.stringify({
+    online,
+    nodes: nodes.map(item => [
+      item.node_id, item.name, item.os, Boolean(item.online), Boolean(item.is_default),
+      item.screen?.width || 0, item.screen?.height || 0,
+      item.connected_at || "", item.last_seen_at || "",
+    ]),
+  });
+  const existingGuide = list.querySelector(".desktop-public-guide");
+  if (existingGuide && nextFp === desktopPublicFingerprint) return;
+  desktopPublicFingerprint = nextFp;
+  const guide = existingGuide || buildPublicDesktopGuide();
+  if (existingGuide) desktopPublicGuideOpen = existingGuide.open;
+  for (const child of Array.from(list.children)) {
+    if (child !== guide) child.remove();
+  }
+  const frag = document.createDocumentFragment();
+  if (!nodes.length) {
+    frag.append(node("p", "small-note desktop-public-empty", "暂无在线或已接入的个人电脑；展开下方「接入新电脑」查看启动命令。"));
+  } else {
+    for (const item of nodes) {
+      const card = node("div", `desktop-node-card${item.online ? " online" : ""}`);
+      const head = node("div", "desktop-node-head");
+      const titleWrap = node("div", "desktop-node-title");
+      titleWrap.append(node("strong", "", item.name || item.node_id || "个人电脑"));
+      titleWrap.append(node("span", "desktop-os-badge", item.os === "macos" ? "macOS" : item.os === "windows" ? "Windows" : (item.os || "desktop")));
+      if (item.is_default) titleWrap.append(node("span", "desktop-default-badge", "默认"));
+      head.append(titleWrap, node("span", `desktop-status-dot ${item.online ? "online" : "offline"}`, item.online ? "在线" : "离线"));
+      card.append(head);
+      const screenInfo = item.screen?.width ? `${item.screen.width}×${item.screen.height}` : "未知分辨率";
+      const timeInfo = item.online && item.connected_at
+        ? `已连接 ${insightTime(item.connected_at)}`
+        : (item.last_seen_at ? `上次在线 ${insightTime(item.last_seen_at)}` : "");
+      card.append(node("p", "small-note", [screenInfo, timeInfo].filter(Boolean).join(" · ")));
+      frag.append(card);
+    }
+  }
+  if (!existingGuide) {
+    list.append(frag, guide);
+  } else {
+    list.insertBefore(frag, guide);
+  }
 }
 let desktopPublicReadOnly = false;
 async function loadDesktopNodes() {
@@ -4336,7 +4400,11 @@ async function applyDesktopControlMode(mode) {
   }
   try {
     const res = await request("/api/desktop/mode", "POST", { mode });
-    renderDesktopModeControl({ desktop_online_nodes: 1, desktop_control_mode: res.control_mode });
+    renderDesktopModeControl({
+      desktop_online_nodes: 1,
+      desktop_control_mode: res.control_mode,
+      desktop_paused: res.control_mode === "off" ? false : (res.paused ?? desktopRuntimePaused),
+    });
     notice(`电脑操控已切换为「${DESKTOP_MODE_LABELS[res.control_mode] || res.control_mode}」。`, "success");
   } catch (error) {
     notice(error.message, "error");
@@ -4409,7 +4477,7 @@ window.addEventListener("popstate", () => navigate(routeView(),false));
     try { applyTtsConfig(await request("/api/settings/tts")); ttsLoaded = true; refreshControls(); }
     catch (error) { el("tts-result").textContent = error.message; }
     await loadSessions();
-    await loadDevices(true);
+    try { await loadDevices(true); } catch { /* 硬件状态不可用时不阻断首屏会话恢复 */ }
     const active = recalled("atoms3r.active");
     if (active) {
       try {
@@ -4454,95 +4522,6 @@ window.addEventListener("popstate", () => navigate(routeView(),false));
     inp.addEventListener("change", function () { syncPct(inp); });
     syncPct(inp);
   });
-})();
-
-/* ---- 2.5D 鼠标追眼视差 + 自然随机眨眼（空态主形象 & 语音动态形象共享） ---- */
-(function () {
-  const reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  const targets = Array.from(document.querySelectorAll('[data-eye-track="true"]'));
-  if (!targets.length || reduced) return;
-
-  const states = targets.map(el => ({ el, gx: 0, gy: 0, tx: 0, ty: 0 }));
-  let pointerX = null;
-  let pointerY = null;
-  let rafId = 0;
-
-  function scheduleTick() {
-    if (!rafId) rafId = window.requestAnimationFrame(tick);
-  }
-
-  function tick() {
-    rafId = 0;
-    let moving = false;
-    for (const st of states) {
-      const rect = st.el.getBoundingClientRect();
-      if (rect.width === 0 || rect.height === 0) continue;
-      if (pointerX !== null && pointerY !== null) {
-        const cx = rect.left + rect.width / 2;
-        const cy = rect.top + rect.height / 2;
-        const dx = pointerX - cx;
-        const dy = pointerY - cy;
-        const radius = Math.max(220, Math.min(window.innerWidth, window.innerHeight) * 0.42);
-        st.tx = Math.max(-1, Math.min(1, dx / radius));
-        st.ty = Math.max(-1, Math.min(1, dy / radius));
-      } else {
-        st.tx = 0;
-        st.ty = 0;
-      }
-      st.gx += (st.tx - st.gx) * 0.16;
-      st.gy += (st.ty - st.gy) * 0.16;
-      if (Math.abs(st.tx - st.gx) > 0.004 || Math.abs(st.ty - st.gy) > 0.004) {
-        moving = true;
-      } else {
-        st.gx = st.tx;
-        st.gy = st.ty;
-      }
-      st.el.style.setProperty("--gx", st.gx.toFixed(4));
-      st.el.style.setProperty("--gy", st.gy.toFixed(4));
-    }
-    if (moving) scheduleTick();
-  }
-
-  window.addEventListener("pointermove", (e) => {
-    pointerX = e.clientX;
-    pointerY = e.clientY;
-    scheduleTick();
-  }, { passive: true });
-
-  const resetGaze = () => {
-    pointerX = null;
-    pointerY = null;
-    scheduleTick();
-  };
-  document.addEventListener("pointerleave", resetGaze);
-  window.addEventListener("blur", resetGaze);
-
-  // Natural randomized blink every 2.8s - 5.4s
-  function scheduleBlink() {
-    const delay = 2800 + Math.random() * 2600;
-    window.setTimeout(() => {
-      if (!document.hidden) {
-        for (const st of states) st.el.classList.add("is-blinking");
-        window.setTimeout(() => {
-          for (const st of states) st.el.classList.remove("is-blinking");
-        }, 145);
-      }
-      scheduleBlink();
-    }, delay);
-  }
-  scheduleBlink();
-
-  // Playful hop on click for interactive Xiaoyuan avatars
-  for (const el of document.querySelectorAll(".xy-live-avatar, .voice-orb-face")) {
-    el.addEventListener("click", () => {
-      el.classList.remove("is-hopping");
-      void el.offsetWidth;
-      el.classList.add("is-hopping");
-    });
-    el.addEventListener("animationend", (e) => {
-      if (e.animationName === "xy-hop") el.classList.remove("is-hopping");
-    });
-  }
 })();
 
 /* ---- @bot-avatar/core WebGL 2.5D 形象接入（自动检测 backend/app/assets/xiaoyuan-pack.json） ---- */
@@ -4601,32 +4580,146 @@ window.addEventListener("popstate", () => navigate(routeView(),false));
   let cycleIdx = 0;
 
   function createBotAvatar() {
-    const el = document.createElement("bot-avatar");
-    el.className = "xy-bot-avatar";
-    el.setAttribute("pack", packUrl);
-    el.setAttribute("track", "page");
-    el.setAttribute("fallback", fallbackUrl);
-    el.addEventListener("click", () => {
+    const avatar = document.createElement("bot-avatar");
+    avatar.className = "xy-bot-avatar";
+    avatar.setAttribute("pack", packUrl);
+    avatar.setAttribute("track", "page");
+    avatar.setAttribute("fallback", fallbackUrl);
+    avatar.addEventListener("click", () => {
       const act = playCycle[cycleIdx % playCycle.length];
       cycleIdx += 1;
-      if (typeof el.play === "function") el.play(act).catch(() => {});
+      if (typeof avatar.play === "function") avatar.play(act).catch(() => {});
     });
-    return el;
+    return avatar;
   }
 
-  // 1. Mount WebGL <bot-avatar> on Welcome empty state
+  // Mount WebGL <bot-avatar> only while welcome empty-state is visible & tab active
   const welcomeHost = document.getElementById("welcome-avatar-host");
+  const emptyState = document.getElementById("empty-state");
+  const settingsPage = document.getElementById("settings-page");
+  const voicePanel = document.getElementById("voice-panel");
   if (welcomeHost) {
     welcomeHost.classList.add("has-bot-avatar");
-    welcomeHost.append(createBotAvatar());
+    const botAvatarEl = createBotAvatar();
+    const shouldMount = () => !document.hidden
+      && (!emptyState || !emptyState.hidden)
+      && (!settingsPage || settingsPage.hidden)
+      && (!voicePanel || voicePanel.hidden);
+    const syncBotAvatarMount = () => {
+      if (shouldMount()) {
+        if (!botAvatarEl.isConnected) welcomeHost.append(botAvatarEl);
+      } else if (botAvatarEl.isConnected) {
+        botAvatarEl.remove();
+      }
+    };
+    const visObserver = new MutationObserver(syncBotAvatarMount);
+    for (const target of [emptyState, settingsPage, voicePanel]) {
+      if (target) visObserver.observe(target, { attributes: true, attributeFilter: ["hidden"] });
+    }
+    document.addEventListener("visibilitychange", syncBotAvatarMount);
+    syncBotAvatarMount();
   }
 })();
 
-/* ---- 语音模式：与 AtomS3R 硬件完全一致的 128×128 精灵表实时播放器（12.5 FPS） ---- */
+/* ---- 2.5D 鼠标追眼视差 + 自然随机眨眼（仅无 WebGL 形象回退时启用） ---- */
+(function () {
+  const welcomeHost = document.getElementById("welcome-avatar-host");
+  if (welcomeHost?.classList.contains("has-bot-avatar")) return;
+  const reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const targets = Array.from(document.querySelectorAll('[data-eye-track="true"]'));
+  if (!targets.length || reduced) return;
+
+  const emptyState = document.getElementById("empty-state");
+  const isVisible = () => !document.hidden && (!emptyState || !emptyState.hidden);
+  const states = targets.map(nodeEl => ({ el: nodeEl, gx: 0, gy: 0, tx: 0, ty: 0 }));
+  let pointerX = null;
+  let pointerY = null;
+  let rafId = 0;
+
+  function scheduleTick() {
+    if (!rafId && isVisible()) rafId = window.requestAnimationFrame(tick);
+  }
+
+  function tick() {
+    rafId = 0;
+    if (!isVisible()) return;
+    let moving = false;
+    for (const st of states) {
+      const rect = st.el.getBoundingClientRect();
+      if (rect.width === 0 || rect.height === 0) continue;
+      if (pointerX !== null && pointerY !== null) {
+        const cx = rect.left + rect.width / 2;
+        const cy = rect.top + rect.height / 2;
+        const dx = pointerX - cx;
+        const dy = pointerY - cy;
+        const radius = Math.max(220, Math.min(window.innerWidth, window.innerHeight) * 0.42);
+        st.tx = Math.max(-1, Math.min(1, dx / radius));
+        st.ty = Math.max(-1, Math.min(1, dy / radius));
+      } else {
+        st.tx = 0;
+        st.ty = 0;
+      }
+      st.gx += (st.tx - st.gx) * 0.16;
+      st.gy += (st.ty - st.gy) * 0.16;
+      if (Math.abs(st.tx - st.gx) > 0.004 || Math.abs(st.ty - st.gy) > 0.004) {
+        moving = true;
+      } else {
+        st.gx = st.tx;
+        st.gy = st.ty;
+      }
+      st.el.style.setProperty("--gx", st.gx.toFixed(4));
+      st.el.style.setProperty("--gy", st.gy.toFixed(4));
+    }
+    if (moving) scheduleTick();
+  }
+
+  window.addEventListener("pointermove", (e) => {
+    if (!isVisible()) return;
+    pointerX = e.clientX;
+    pointerY = e.clientY;
+    scheduleTick();
+  }, { passive: true });
+
+  const resetGaze = () => {
+    pointerX = null;
+    pointerY = null;
+    scheduleTick();
+  };
+  document.addEventListener("pointerleave", resetGaze);
+  window.addEventListener("blur", resetGaze);
+
+  function scheduleBlink() {
+    const delay = 2800 + Math.random() * 2600;
+    window.setTimeout(() => {
+      if (isVisible()) {
+        for (const st of states) st.el.classList.add("is-blinking");
+        window.setTimeout(() => {
+          for (const st of states) st.el.classList.remove("is-blinking");
+        }, 145);
+      }
+      scheduleBlink();
+    }, delay);
+  }
+  scheduleBlink();
+
+  for (const nodeEl of document.querySelectorAll(".xy-live-avatar, .voice-orb-face")) {
+    nodeEl.addEventListener("click", () => {
+      nodeEl.classList.remove("is-hopping");
+      void nodeEl.offsetWidth;
+      nodeEl.classList.add("is-hopping");
+    });
+    nodeEl.addEventListener("animationend", (e) => {
+      if (e.animationName === "xy-hop") nodeEl.classList.remove("is-hopping");
+    });
+  }
+})();
+
+/* ---- 语音模式：与 AtomS3R 硬件完全一致的 128×128 精灵表实时播放器（12.5 FPS，按需加载与启停） ---- */
 (function () {
   const voiceOrb = document.getElementById("voice-orb");
   const canvas = document.getElementById("voice-hw-canvas");
-  if (!voiceOrb || !canvas) return;
+  const voicePanel = document.getElementById("voice-panel");
+  if (!voiceOrb || !canvas || !voicePanel) return;
   const ctx = canvas.getContext("2d");
   if (!ctx) return;
 
@@ -4651,6 +4744,7 @@ window.addEventListener("popstate", () => navigate(routeView(),false));
   const cache = {};
   let activeKey = "idle";
   let frameIdx = 0;
+  let timer = 0;
 
   function loadSprite(key) {
     const info = SPEC[key] || SPEC.idle;
@@ -4662,21 +4756,8 @@ window.addEventListener("popstate", () => navigate(routeView(),false));
     return { img: cache[info.file], frames: info.frames };
   }
 
-  Object.keys(SPEC).forEach(k => loadSprite(k));
-
-  function syncState() {
-    const next = voiceOrb.dataset.state || "idle";
-    if (next !== activeKey) {
-      activeKey = next;
-      frameIdx = 0;
-    }
-  }
-  new MutationObserver(syncState).observe(voiceOrb, { attributes: true, attributeFilter: ["data-state"] });
-  syncState();
-
-  window.setInterval(() => {
-    const panel = document.getElementById("voice-panel");
-    if (panel && panel.hidden) return;
+  function drawFrame() {
+    if (voicePanel.hidden || document.hidden) return;
     const { img, frames } = loadSprite(activeKey);
     if (!img || !img.complete || img.naturalWidth === 0) return;
     const col = frameIdx % 4;
@@ -4684,5 +4765,31 @@ window.addEventListener("popstate", () => navigate(routeView(),false));
     ctx.clearRect(0, 0, 128, 128);
     ctx.drawImage(img, col * 128, row * 128, 128, 128, 0, 0, 128, 128);
     frameIdx = (frameIdx + 1) % frames;
-  }, 80);
+  }
+
+  function syncPlayerTimer() {
+    const active = !voicePanel.hidden && !document.hidden;
+    if (active && !timer) {
+      loadSprite(activeKey);
+      drawFrame();
+      timer = window.setInterval(drawFrame, 80);
+    } else if (!active && timer) {
+      window.clearInterval(timer);
+      timer = 0;
+    }
+  }
+
+  function syncState() {
+    const next = voiceOrb.dataset.state || "idle";
+    if (next !== activeKey) {
+      activeKey = next;
+      frameIdx = 0;
+      if (!voicePanel.hidden) loadSprite(activeKey);
+    }
+  }
+  new MutationObserver(syncState).observe(voiceOrb, { attributes: true, attributeFilter: ["data-state"] });
+  new MutationObserver(syncPlayerTimer).observe(voicePanel, { attributes: true, attributeFilter: ["hidden"] });
+  document.addEventListener("visibilitychange", syncPlayerTimer);
+  syncState();
+  syncPlayerTimer();
 })();

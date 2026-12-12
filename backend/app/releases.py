@@ -74,6 +74,10 @@ class SlidingWindowLimiter:
         now = time.monotonic()
         cutoff = now - self.window_seconds
         with self._lock:
+            if len(self._hits) > 256:
+                stale = [k for k, dq in self._hits.items() if not dq or dq[-1] < cutoff]
+                for k in stale:
+                    self._hits.pop(k, None)
             q = self._hits.setdefault(key, deque())
             while q and q[0] < cutoff:
                 q.popleft()
@@ -229,6 +233,79 @@ class ReleaseStore:
         data = self.list_all(base_path=base_path)
         return data["platforms"][platform]["latest"]
 
+    def validate_upload_meta(self, *, platform: str, version: str, filename: str) -> tuple[str, str]:
+        if platform not in SUPPORTED_PLATFORMS:
+            raise ValueError(f"不支持的平台：{platform}")
+        clean_ver = normalize_version(version)
+        clean_name = Path(filename or "").name.strip()
+        if not FILENAME_RE.match(clean_name):
+            raise ValueError("安装包文件名不合法。")
+        ext = Path(clean_name).suffix.lower()
+        if ext not in ALLOWED_EXTENSIONS[platform]:
+            allowed = ", ".join(sorted(ALLOWED_EXTENSIONS[platform]))
+            raise ValueError(f"{platform} 仅支持 {allowed} 安装包。")
+        return clean_ver, clean_name
+
+    def save_release_from_file(
+        self,
+        *,
+        platform: str,
+        version: str,
+        filename: str,
+        temp_path: Path,
+        size_bytes: int,
+        digest: str,
+        notes: str = "",
+        expected_sha256: str = "",
+        base_path: str = "",
+    ) -> dict[str, Any]:
+        clean_ver, clean_name = self.validate_upload_meta(platform=platform, version=version, filename=filename)
+        if size_bytes <= 0:
+            raise ValueError("安装包内容为空。")
+        if size_bytes > MAX_RELEASE_BYTES:
+            raise ValueError("安装包超出最大体积限制（180 MB）。")
+        exp = (expected_sha256 or "").strip().lower()
+        if exp and not secrets.compare_digest(digest, exp):
+            raise ValueError("安装包 SHA-256 校验不一致。")
+
+        with self._lock:
+            self.root.mkdir(parents=True, exist_ok=True)
+            root_resolved = self.root.resolve()
+            target_dir = (self.root / platform / clean_ver).resolve()
+            if not target_dir.is_relative_to(root_resolved):
+                raise ValueError("非法发布路径。")
+            target_dir.mkdir(parents=True, exist_ok=True)
+            dest = target_dir / clean_name
+            shutil.move(str(temp_path), str(dest))
+
+            manifest = self._read_manifest()
+            entry = manifest["platforms"][platform]
+            now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            record = {
+                "version": clean_ver,
+                "filename": clean_name,
+                "size_bytes": int(size_bytes),
+                "sha256": digest,
+                "notes": (notes or "").strip()[:4000],
+                "published_at": now_iso,
+            }
+            existing = [r for r in entry["releases"] if r.get("version") != clean_ver]
+            existing.insert(0, record)
+            kept = existing[: self.max_kept]
+            pruned = existing[self.max_kept :]
+            entry["releases"] = kept
+            entry["active"] = clean_ver
+            self._write_manifest(manifest)
+
+            for old in pruned:
+                old_ver = str(old.get("version") or "")
+                if old_ver and old_ver != clean_ver:
+                    old_dir = (self.root / platform / old_ver).resolve()
+                    if old_dir.is_relative_to(root_resolved) and old_dir.is_dir():
+                        shutil.rmtree(old_dir, ignore_errors=True)
+
+            return self._public_record(platform, record, base_path)
+
     def save_release(
         self,
         *,
@@ -240,16 +317,7 @@ class ReleaseStore:
         expected_sha256: str = "",
         base_path: str = "",
     ) -> dict[str, Any]:
-        if platform not in SUPPORTED_PLATFORMS:
-            raise ValueError(f"不支持的平台：{platform}")
-        clean_ver = normalize_version(version)
-        clean_name = Path(filename or "").name.strip()
-        if not FILENAME_RE.match(clean_name):
-            raise ValueError("安装包文件名不合法。")
-        ext = Path(clean_name).suffix.lower()
-        if ext not in ALLOWED_EXTENSIONS[platform]:
-            allowed = ", ".join(sorted(ALLOWED_EXTENSIONS[platform]))
-            raise ValueError(f"{platform} 仅支持 {allowed} 安装包。")
+        clean_ver, clean_name = self.validate_upload_meta(platform=platform, version=version, filename=filename)
         if not content:
             raise ValueError("安装包内容为空。")
         if len(content) > MAX_RELEASE_BYTES:

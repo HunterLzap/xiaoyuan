@@ -1638,7 +1638,7 @@ bot-avatar.xy-bot-avatar { display:block; width:100%; height:100%; background:tr
 .empty-state { margin:auto; padding:40px 24px 80px; max-width:680px; }
 
 /* 助手消息卡 */
-.message.assistant { display:block; }
+.message.assistant { display:block; background:transparent; border:0; border-radius:0; box-shadow:none; padding:0; max-width:none; }
 .msg-assistant-row { display:flex; gap:12px; align-items:flex-start; }
 .card-assistant { flex:1; min-width:0; max-width:84%; border:1.5px solid var(--line-soft); border-radius:14px; background:var(--surface); box-shadow:var(--shadow-card); overflow:hidden; }
 .card-assistant-head { background:var(--mint-band); border-bottom:1.5px solid var(--line-soft); padding:9px 14px; display:flex; align-items:center; justify-content:space-between; gap:10px; }

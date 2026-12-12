@@ -70,6 +70,24 @@ def _preview_arguments(arguments: Any, secrets=()) -> Any:
     return redacted
 
 
+_SENSITIVE_APP_FAMILIES: dict[str, str] = {
+    "wechat": "wechat", "微信": "wechat",
+    "dingtalk": "dingtalk", "钉钉": "dingtalk",
+    "feishu": "feishu", "lark": "feishu", "飞书": "feishu",
+    "alipay": "payment", "支付宝": "payment", "bank": "payment", "银行": "payment", "付款": "payment", "支付": "payment",
+    "1password": "credential", "keychain": "credential", "钥匙串": "credential",
+    "mail": "mail", "邮件": "mail", "outlook": "mail",
+    "system settings": "system_settings", "系统设置": "system_settings",
+}
+
+
+def _sensitive_family(tag: str) -> str:
+    clean = (tag or "").strip().lower()
+    if not clean:
+        return ""
+    return _SENSITIVE_APP_FAMILIES.get(clean, clean)
+
+
 @dataclass
 class _PendingAction:
     approval_id: str
@@ -84,6 +102,7 @@ class _PendingAction:
     created_at: float = field(default_factory=monotonic)
     expires_at: float = field(default_factory=lambda: monotonic() + 300.0)
     status: str = "pending"  # pending | approved | denied | expired | consumed | superseded
+    sensitive_tag: str = ""
 
     def to_public(self) -> dict:
         remaining = max(0, int(self.expires_at - monotonic()))
@@ -111,6 +130,7 @@ class _SessionConfirmationState:
     denied_for_turn: UUID | None = None
     denied_tool: str = ""
     desktop_lease_until: float = 0.0
+    sensitive_leases: dict[str, float] = field(default_factory=dict)
 
 
 DESKTOP_LEASE_TOOLS = frozenset({"desktop_open", "desktop_gui_action", "desktop_set_clipboard"})
@@ -166,9 +186,9 @@ class SideEffectConfirmationStore:
             state.confirmed_digest = pending.args_digest
             state.confirmed_summary = pending.summary
             state.confirmed_arguments = dict(pending.raw_arguments)
-            # Voice/text confirmation of an interactive desktop tool also grants the 10-minute
+            # Voice/text confirmation of a non-sensitive interactive desktop tool also grants the 10-minute
             # sliding idle window so multi-step GUI follow-ups don't prompt on every single click.
-            if was_pending and pending.tool_name in DESKTOP_LEASE_TOOLS:
+            if was_pending and not pending.sensitive_tag and pending.tool_name in DESKTOP_LEASE_TOOLS:
                 state.desktop_lease_until = monotonic() + DESKTOP_CONFIRM_WINDOW_SECONDS
             state.pending = None
             return
@@ -185,6 +205,8 @@ class SideEffectConfirmationStore:
         *,
         permission: str = "write",
         secrets=(),
+        bypass_lease: bool = False,
+        sensitive_tag: str = "",
     ) -> str:
         self._prune_approvals()
         state = self._sessions.setdefault(session_id, _SessionConfirmationState())
@@ -195,8 +217,16 @@ class SideEffectConfirmationStore:
             return "execute"
         if state.denied_for_turn == turn_id and state.denied_tool == tool_name:
             return "denied"
-        if tool_name in DESKTOP_LEASE_TOOLS and monotonic() < state.desktop_lease_until:
-            state.desktop_lease_until = monotonic() + DESKTOP_CONFIRM_WINDOW_SECONDS
+        now = monotonic()
+        family = _sensitive_family(sensitive_tag)
+        if family:
+            # General desktop_lease_until NEVER bypasses high-sensitivity apps; only an explicit
+            # approve_desktop_lease granted for THIS specific sensitive app family can authorize it.
+            if tool_name in DESKTOP_LEASE_TOOLS and now < state.sensitive_leases.get(family, 0.0):
+                state.sensitive_leases[family] = now + DESKTOP_CONFIRM_WINDOW_SECONDS
+                return "execute"
+        elif not bypass_lease and tool_name in DESKTOP_LEASE_TOOLS and now < state.desktop_lease_until:
+            state.desktop_lease_until = now + DESKTOP_CONFIRM_WINDOW_SECONDS
             return "execute"
         if state.pending is not None and state.pending.status == "pending":
             state.pending.status = "superseded"
@@ -215,6 +245,7 @@ class SideEffectConfirmationStore:
             arguments_preview=preview if isinstance(preview, dict) else {},
             raw_arguments=dict(arguments) if isinstance(arguments, dict) else {},
             expires_at=monotonic() + self.ttl_seconds,
+            sensitive_tag=family,
         )
         state.pending = action
         self._approvals[action.approval_id] = action
@@ -272,6 +303,7 @@ class SideEffectConfirmationStore:
         if decision == "deny":
             action.status = "denied"
             state.desktop_lease_until = 0.0
+            state.sensitive_leases.clear()
             if state.pending is action:
                 state.pending = None
         elif decision == "approve":
@@ -282,7 +314,11 @@ class SideEffectConfirmationStore:
                 raise ProviderError(422, "lease_not_allowed", "该操作风险较高，只允许逐次确认，不支持连续托管。")
             action.status = "approved"
             state.pending = action
-            state.desktop_lease_until = monotonic() + DESKTOP_CONFIRM_WINDOW_SECONDS
+            now = monotonic()
+            state.desktop_lease_until = now + DESKTOP_CONFIRM_WINDOW_SECONDS
+            if action.sensitive_tag:
+                # Scoped exclusively to this sensitive app family (never unlocks other sensitive apps).
+                state.sensitive_leases[action.sensitive_tag] = now + DESKTOP_CONFIRM_WINDOW_SECONDS
         else:
             raise ProviderError(422, "invalid_decision", "仅支持 approve、approve_desktop_lease 或 deny。")
         return action.to_public()
@@ -290,6 +326,7 @@ class SideEffectConfirmationStore:
     def revoke_all_desktop_leases(self) -> None:
         for state in self._sessions.values():
             state.desktop_lease_until = 0.0
+            state.sensitive_leases.clear()
             state.pending = None
 
     def clear_session(self, session_id: UUID) -> None:
@@ -387,21 +424,42 @@ class ToolGateway:
         if tool is None:
             raise ProviderError(403, "tool_not_allowed", "工具已被取消选用或停用，未执行。")
         confirmed = True
-        desktop_mode = self.desktop_mode_getter() if callable(self.desktop_mode_getter) else None
+        node_id = str(arguments.get("node_id") or "").strip() or None if isinstance(arguments, dict) else None
+        desktop_mode = None
+        if callable(self.desktop_mode_getter):
+            try:
+                desktop_mode = self.desktop_mode_getter(node_id)
+            except TypeError:
+                desktop_mode = self.desktop_mode_getter()
         if name in DESKTOP_LEASE_TOOLS or name == "desktop_run_command":
             if desktop_mode == "off":
                 raise ProviderError(409, "desktop_control_off", "电脑操控未开启，请先点击顶栏操控开关。")
         if tool.spec.permission in ("write", "paid"):
             guardrail_hit = ""
             if name in DESKTOP_LEASE_TOOLS and callable(self.sensitive_guardrail_checker):
-                target_arg = str(arguments.get("target") or "") if isinstance(arguments, dict) else ""
-                guardrail_hit = str(self.sensitive_guardrail_checker(target=target_arg) or "")
+                target_parts = []
+                if isinstance(arguments, dict):
+                    for key in ("target", "window", "app", "title", "url"):
+                        val = str(arguments.get(key) or "").strip()
+                        if val:
+                            target_parts.append(val)
+                    if name == "desktop_gui_action" and arguments.get("action") == "focus_window":
+                        val = str(arguments.get("text") or "").strip()
+                        if val:
+                            target_parts.append(val)
+                target_arg = " ".join(target_parts)
+                try:
+                    guardrail_hit = str(self.sensitive_guardrail_checker(target=target_arg, node_id=node_id) or "")
+                except TypeError:
+                    guardrail_hit = str(self.sensitive_guardrail_checker(target=target_arg) or "")
             if name in DESKTOP_LEASE_TOOLS and desktop_mode == "auto" and not guardrail_hit:
                 confirmed = True
             else:
                 decision = self.confirmations.authorize(
                     session_id, turn_id, name, arguments,
                     permission=tool.spec.permission, secrets=secrets,
+                    bypass_lease=bool(guardrail_hit),
+                    sensitive_tag=guardrail_hit,
                 )
                 if decision == "denied":
                     raise SideEffectConfirmationDenied(name)

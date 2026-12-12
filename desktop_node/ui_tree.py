@@ -155,14 +155,25 @@ if let data = try? JSONSerialization.data(withJSONObject: output, options: []),
 '''
 
 
+_MACOS_UITREE_BIN: Path | None = None
+_MACOS_UITREE_FAILED = False
+
+
 def _ensure_macos_uitree_binary() -> Path | None:
+    global _MACOS_UITREE_BIN, _MACOS_UITREE_FAILED
+    if _MACOS_UITREE_BIN is not None and _MACOS_UITREE_BIN.is_file():
+        return _MACOS_UITREE_BIN
+    if _MACOS_UITREE_FAILED:
+        return None
     swiftc = shutil.which("swiftc")
     if not swiftc:
+        _MACOS_UITREE_FAILED = True
         return None
     digest = hashlib.sha256(_MACOS_SWIFT_UITREE.encode("utf-8")).hexdigest()[:12]
     cache_dir = Path.home() / ".cache" / "xiaodan"
     binary = cache_dir / f"desktop-uitree-{digest}"
     if binary.exists() and binary.is_file():
+        _MACOS_UITREE_BIN = binary
         return binary
     cache_dir.mkdir(parents=True, exist_ok=True)
     src = cache_dir / f"desktop-uitree-{digest}.swift"
@@ -175,11 +186,14 @@ def _ensure_macos_uitree_binary() -> Path | None:
         )
         if proc.returncode != 0 or not tmp_bin.exists():
             logger.debug("swiftc uitree build failed: %s", proc.stderr.strip())
+            _MACOS_UITREE_FAILED = True
             return None
         tmp_bin.replace(binary)
+        _MACOS_UITREE_BIN = binary
         return binary
     except (OSError, subprocess.SubprocessError) as error:
         logger.debug("macos uitree build error: %s", error)
+        _MACOS_UITREE_FAILED = True
         return None
     finally:
         src.unlink(missing_ok=True)
@@ -220,6 +234,10 @@ def _inspect_windows_ui(*, focus_only: bool = False, max_elements: int = 70) -> 
     focus_flag = "$true" if focus_only else "$false"
     ps = f'''
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
+try {{
+    Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class XyUiDpi {{ [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr v); [DllImport("user32.dll")] public static extern bool SetProcessDPIAware(); }}' -ErrorAction SilentlyContinue
+    if (-not [XyUiDpi]::SetProcessDpiAwarenessContext([IntPtr](-4))) {{ [void][XyUiDpi]::SetProcessDPIAware() }}
+}} catch {{}}
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 $ErrorActionPreference = 'SilentlyContinue'
 $focusedObj = $null

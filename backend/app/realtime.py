@@ -32,7 +32,7 @@ from .tool_dialogue import (
     ToolConversation,
     combine_usage,
     context_is_desktop_turn,
-    desktop_is_offline,
+    desktop_unavailable_reason,
     is_readonly_tool,
     turn_limits,
 )
@@ -191,6 +191,8 @@ class RealtimeTurn:
         self.control_continuation = False
         self.control_notice = ""
         self._delegating_desktop = False
+        self._delegated_cancelled_response = False
+        self._suppress_late_response = False
         self._compatible_ga = False
         self._last_session_config_hash: str | None = None
 
@@ -460,7 +462,9 @@ class RealtimeTurn:
                 or (max_secs > 0 and monotonic() - self.ws_opened_at >= max_secs))
 
     def _session_busy(self) -> bool:
-        return (self.session.lock.locked() or self.session.active_task is not None
+        active = self.session.active_task
+        return (self.session.lock.locked()
+                or (active is not None and not active.done())
                 or self.service.sessions.get(self.sid) is not self.session)
 
     async def open(self):
@@ -582,6 +586,7 @@ class RealtimeTurn:
         self._response_text = ""
         self.held_text = False
         await self.audio.close()
+        await self.emit("interrupt", {})
         await self.emit("user", self.user)
         status = await self.server_execute_explicit()
         self.tool_context.mark_sent([call["call_id"] for call in self.tool_context.calls])
@@ -605,6 +610,8 @@ class RealtimeTurn:
         self._awaiting_session_update_turn_id = None
         self._voice_tool_selection = None
         self._delegating_desktop = False
+        self._delegated_cancelled_response = False
+        self._suppress_late_response = False
         self.pending_tools.clear()
         if self.active_response:
             self.ignore_responses.add(self.active_response)
@@ -645,6 +652,7 @@ class RealtimeTurn:
             return False
         self._awaiting_session_update_turn_id = None
         self._voice_tool_selection = None
+        self._suppress_late_response = False
         if self.begun and self.continuous:
             await self.audio.close()
             self._delegating_desktop = False
@@ -681,7 +689,7 @@ class RealtimeTurn:
                 rid = event.get("response_id") or (event.get("response") or {}).get("id")
                 if (rid and rid in self.ignore_responses) or (self.previous_item and event.get("item_id")==self.previous_item):
                     continue
-                if getattr(self, "_delegating_desktop", False) and kind and (kind.startswith("response.") or kind == "rate_limits.updated"):
+                if (getattr(self, "_delegating_desktop", False) or getattr(self, "_suppress_late_response", False)) and kind and (kind.startswith("response.") or kind == "rate_limits.updated"):
                     await self._discard_delegated_response(kind, rid)
                     continue
                 if kind == "response.created":
@@ -727,22 +735,30 @@ class RealtimeTurn:
                         await self._abort_running_tasks()
                         if self.active_response:
                             self.ignore_responses.add(self.active_response)
+                            self.active_response = None
                             with suppress(ConnectionClosed, OSError, RuntimeError):
                                 await self.send("response.cancel")
                         self.pending_tools.clear()
                         self.pending_audio.clear()
                         self.reply = ""
+                        self._response_text = ""
                         self.saved = True
+                        self._suppress_late_response = True
                         await self.audio.close()
+                        await self.emit("interrupt", {})
                         await self.emit("notice", "好的，已停止操作")
                         if self.continuous:
                             continue
                         await self.emit("idle", {"reason": "abort_task"})
                         return
 
+                    interrupted_delegation = False
+                    had_cancelled_auto_resp = False
                     if getattr(self, "_delegating_desktop", False) and self.tool_task is not None and not self.tool_task.done():
                         if len(transcript.strip()) <= 2:
                             continue
+                        interrupted_delegation = True
+                        had_cancelled_auto_resp = bool(getattr(self, "_delegated_cancelled_response", False))
                         await self._abort_running_tasks()
                         await self._begin_new_turn(item_id=event.get("item_id"), emit_next=True, refresh=False)
                     elif self.saved and self.continuous:
@@ -778,6 +794,15 @@ class RealtimeTurn:
                         await self.refresh_tools(response_turn_id=self.turn_id)
                     else:
                         await self.refresh_tools()
+                        if (
+                            interrupted_delegation
+                            and had_cancelled_auto_resp
+                            and self.active_response is None
+                            and not self.saved
+                            and not self.response_done
+                        ):
+                            with suppress(ConnectionClosed, OSError, RuntimeError):
+                                await self.send("response.create")
                     await self.emit("user",self.user)
                     await self.release_output()
                 elif kind == "session.updated":
@@ -992,6 +1017,8 @@ class RealtimeTurn:
 
     async def _discard_delegated_response(self, kind: str, rid: str | None) -> None:
         if kind == "response.created":
+            if getattr(self, "_delegating_desktop", False):
+                self._delegated_cancelled_response = True
             if rid:
                 self.ignore_responses.add(rid)
             with suppress(ConnectionClosed, OSError, RuntimeError):
@@ -1012,12 +1039,14 @@ class RealtimeTurn:
         await self.audio.close()
         await self.emit("interrupt", {})
         await self.emit("user", self.user)
-        if desktop_is_offline(getattr(self.service, "desktop", None), self.user):
-            offline_msg = "当前没有在线的电脑节点，请先在电脑上启动连接端。"
-            self.control_failure = "desktop_offline"
+        unavailable = desktop_unavailable_reason(getattr(self.service, "desktop", None), self.user)
+        if unavailable is not None:
+            err_code, offline_msg = unavailable
+            self.control_failure = err_code
             if not await self.continue_in_session(offline_msg):
                 await self.finish_notice_as_text()
             return
+        self._delegated_cancelled_response = False
         self._delegating_desktop = True
         self.tool_task = asyncio.create_task(
             self._run_desktop_planner_turn(self.user, self.turn_id)

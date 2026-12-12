@@ -5,6 +5,7 @@ from collections.abc import Callable
 import logging
 from pathlib import Path
 import platform
+import threading
 
 from .version import APP_VERSION
 
@@ -119,12 +120,24 @@ class TrayController:
                 pass
             self._pystray_icon = None
         if self._mac_status_item is not None:
+            item = self._mac_status_item
+            self._mac_status_item = None
             try:
                 import AppKit
-                AppKit.NSStatusBar.systemStatusBar().removeStatusItem_(self._mac_status_item)
+                from PyObjCTools import AppHelper
+
+                def _remove() -> None:
+                    try:
+                        AppKit.NSStatusBar.systemStatusBar().removeStatusItem_(item)
+                    except Exception:
+                        pass
+
+                if threading.current_thread() is threading.main_thread():
+                    _remove()
+                else:
+                    AppHelper.callAfter(_remove)
             except Exception:
                 pass
-            self._mac_status_item = None
 
     def _status_text(self, connected: bool, mode: str) -> str:
         if not connected:

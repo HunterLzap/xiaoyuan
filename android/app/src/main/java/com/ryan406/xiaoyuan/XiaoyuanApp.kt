@@ -22,6 +22,7 @@ import com.ryan406.xiaoyuan.data.repository.BaseUrlProvider
 import com.ryan406.xiaoyuan.data.repository.HttpSupport
 import com.ryan406.xiaoyuan.data.repository.SessionAuthCheck
 import com.ryan406.xiaoyuan.ui.auth.AuthCheckingScreen
+import com.ryan406.xiaoyuan.ui.auth.AuthOfflineScreen
 import com.ryan406.xiaoyuan.ui.auth.PasscodeGateScreen
 import com.ryan406.xiaoyuan.ui.chat.ChatViewModel
 import com.ryan406.xiaoyuan.ui.navigation.AppRoot
@@ -40,6 +41,7 @@ import okhttp3.OkHttpClient
 /** 启动与运行期口令鉴权状态。 */
 enum class AuthGateState {
     CHECKING,
+    OFFLINE,
     LOCKED,
     AUTHENTICATED,
 }
@@ -63,14 +65,12 @@ class XiaoyuanAppContainer(context: Context) {
     private val _authError = MutableStateFlow<String?>(null)
     val authError: StateFlow<String?> = _authError.asStateFlow()
 
+    private val _sessionEpoch = MutableStateFlow(0)
+    val sessionEpoch: StateFlow<Int> = _sessionEpoch.asStateFlow()
+
     val httpClient: OkHttpClient = ApiClientFactory.createClient(
         cookieJar = cookieJar,
-        onAuthRequired = {
-            if (_authState.value == AuthGateState.AUTHENTICATED) {
-                _authError.value = "访问口令已失效，请重新验证。"
-                _authState.value = AuthGateState.LOCKED
-            }
-        },
+        onAuthRequired = { handleAuthRequired() },
     )
 
     private val baseUrlProvider: BaseUrlProvider = object : BaseUrlProvider {
@@ -97,6 +97,15 @@ class XiaoyuanAppContainer(context: Context) {
         bindStopRequestHandler()
     }
 
+    private fun handleAuthRequired() {
+        if (_authState.value == AuthGateState.AUTHENTICATED) {
+            voice.interruptAndStop()
+            _authError.value = "访问口令已失效，请重新验证。"
+            _authState.value = AuthGateState.LOCKED
+            _sessionEpoch.value += 1
+        }
+    }
+
     /** 启动或切服时校验当前会话 Cookie 是否有效。 */
     suspend fun checkAuthSession() {
         _authState.value = AuthGateState.CHECKING
@@ -105,23 +114,42 @@ class XiaoyuanAppContainer(context: Context) {
             SessionAuthCheck.Authenticated -> _authState.value = AuthGateState.AUTHENTICATED
             SessionAuthCheck.PasscodeRequired -> _authState.value = AuthGateState.LOCKED
             is SessionAuthCheck.NetworkError -> {
+                // 网络异常/超时不清空本地 30 天 Cookie，进入可重试离线页
                 _authError.value = result.message
-                _authState.value = AuthGateState.LOCKED
+                _authState.value = AuthGateState.OFFLINE
             }
         }
     }
 
+    /** 从离线重试页主动切换到口令/服务器配置页。 */
+    fun enterPasscodeGate() {
+        _authError.value = null
+        _authState.value = AuthGateState.LOCKED
+    }
+
+    /**
+     * 更新服务器地址；若地址确实变化，立即停语音、清空旧服 Cookie 与上次会话并递增会话代数。
+     * @return 是否发生了地址切换。
+     */
+    suspend fun updateServerUrl(rawUrl: String): Boolean {
+        val currentUrl = preferences.serverUrl.first()
+        val normalized = AppPreferences.normalizeServerUrl(rawUrl)
+        if (normalized == currentUrl) return false
+        voice.interruptAndStop()
+        cookieJar.clear()
+        preferences.setLastSessionId(null)
+        preferences.setServerUrl(normalized)
+        _sessionEpoch.value += 1
+        return true
+    }
+
     /** 提交访问口令；成功即放行进入主界面。 */
     suspend fun verifyPasscode(passcode: String, serverUrl: String) {
-        val currentUrl = preferences.serverUrl.first()
-        val normalized = AppPreferences.normalizeServerUrl(serverUrl)
-        if (normalized != currentUrl) {
-            cookieJar.clear()
-            preferences.setServerUrl(normalized)
-        }
+        updateServerUrl(serverUrl)
         _authError.value = null
         try {
             repositories.auth.login(passcode)
+            _sessionEpoch.value += 1
             _authState.value = AuthGateState.AUTHENTICATED
         } catch (e: ApiException) {
             _authError.value = e.message ?: "口令验证失败（HTTP ${e.status}）"
@@ -130,12 +158,15 @@ class XiaoyuanAppContainer(context: Context) {
         }
     }
 
-    /** 主动退出登录：通知服务端、清空本地 Cookie 并回到口令校验页。 */
+    /** 主动退出登录：立即停语音、通知服务端、清空本地 Cookie 与会话状态并回到口令校验页。 */
     suspend fun logout() {
+        voice.interruptAndStop()
         repositories.auth.logout()
         cookieJar.clear()
+        preferences.setLastSessionId(null)
         _authError.value = null
         _authState.value = AuthGateState.LOCKED
+        _sessionEpoch.value += 1
     }
 
     companion object {
@@ -178,6 +209,16 @@ fun XiaoyuanApp(container: XiaoyuanAppContainer) {
     XiaoyuanTheme(darkTheme = darkTheme, appearance = appearance) {
         when (authState) {
             AuthGateState.CHECKING -> AuthCheckingScreen()
+            AuthGateState.OFFLINE -> AuthOfflineScreen(
+                serverUrl = serverUrl,
+                error = authError,
+                onRetry = {
+                    scope.launch { container.checkAuthSession() }
+                },
+                onSwitchToPasscode = {
+                    container.enterPasscodeGate()
+                },
+            )
             AuthGateState.LOCKED -> PasscodeGateScreen(
                 serverUrl = serverUrl,
                 submitting = submitting,

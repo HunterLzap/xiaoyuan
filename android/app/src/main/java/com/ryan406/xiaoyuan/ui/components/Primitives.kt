@@ -680,6 +680,79 @@ fun XyTopBar(
     }
 }
 
+/** 按当前外观构建弹窗容器修饰符（经典硬投影、悬浮岛轻阴影、瑞士网格锐利边框无阴影）。 */
+@Composable
+private fun xyDialogModifier(
+    colors: XiaoyuanColors,
+    style: XiaoyuanStyle,
+    shape: Shape,
+): Modifier = when (style.appearance) {
+    AppAppearance.CLASSIC -> Modifier.xyStickerSurface(
+        shape = shape,
+        backgroundColor = colors.surface,
+        borderColor = colors.inkBorder,
+        borderWidth = 2.dp,
+        shadowColor = colors.hardShadow,
+        shadowOffset = 3.dp,
+    )
+    AppAppearance.ISLAND -> Modifier.xySoftSurface(
+        shape = shape,
+        backgroundColor = colors.surface,
+        borderColor = colors.lineSoft,
+        borderWidth = style.borderWidth,
+        softElevation = 14.dp,
+    )
+    AppAppearance.SWISS -> Modifier.xySoftSurface(
+        shape = shape,
+        backgroundColor = colors.surface,
+        borderColor = colors.inkBorder,
+        borderWidth = style.borderWidth,
+    )
+}
+
+/** 随当前外观（经典 / 悬浮岛 / 瑞士网格）联动的通用居中弹窗。 */
+@Composable
+fun XyThemedDialog(
+    title: String,
+    onDismiss: () -> Unit,
+    confirmButton: @Composable () -> Unit,
+    dismissButton: (@Composable () -> Unit)? = null,
+    content: @Composable ColumnScope.() -> Unit,
+) {
+    val colors = LocalXiaoyuanColors.current
+    val style = LocalXiaoyuanStyle.current
+    val shape = RoundedCornerShape(style.cardRadius)
+
+    Dialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .then(xyDialogModifier(colors, style, shape))
+                .padding(horizontal = 20.dp, vertical = 18.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            Text(
+                text = title,
+                color = colors.ink,
+                fontFamily = if (style.useSerifHeadings) FontFamily.Serif else FontFamily.SansSerif,
+                fontSize = 16.5.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            content()
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                if (dismissButton != null) dismissButton()
+                confirmButton()
+            }
+        }
+    }
+}
+
 /** 随当前外观（经典 / 悬浮岛 / 瑞士网格）联动的居中反馈弹窗。 */
 @Composable
 fun XyFeedbackDialog(
@@ -691,38 +764,12 @@ fun XyFeedbackDialog(
     val colors = LocalXiaoyuanColors.current
     val style = LocalXiaoyuanStyle.current
     val shape = RoundedCornerShape(style.cardRadius)
-    val borderColor = if (style.appearance == AppAppearance.SWISS) colors.inkBorder else colors.lineSoft
-    val dialogModifier = when (style.appearance) {
-        AppAppearance.CLASSIC -> Modifier.xyStickerSurface(
-            shape = shape,
-            backgroundColor = colors.surface,
-            borderColor = colors.inkBorder,
-            borderWidth = 2.dp,
-            shadowColor = colors.hardShadow,
-            shadowOffset = 3.dp,
-        )
-        AppAppearance.ISLAND -> Modifier.xySoftSurface(
-            shape = shape,
-            backgroundColor = colors.surface,
-            borderColor = colors.lineSoft,
-            borderWidth = style.borderWidth,
-            softElevation = 14.dp,
-        )
-        AppAppearance.SWISS -> Modifier.xyStickerSurface(
-            shape = shape,
-            backgroundColor = colors.surface,
-            borderColor = borderColor,
-            borderWidth = 1.5.dp,
-            shadowColor = colors.inkBorder,
-            shadowOffset = 4.dp,
-        )
-    }
 
     Dialog(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .then(dialogModifier)
+                .then(xyDialogModifier(colors, style, shape))
                 .padding(horizontal = 20.dp, vertical = 18.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {

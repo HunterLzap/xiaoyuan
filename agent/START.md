@@ -1,14 +1,14 @@
 # 当前工作入口
 
-更新：2026-12-11。本文只维护当前状态快照与操作边界；历史演进与原始实跑记录见 [progress](docs/progress.md)。
+更新：2026-12-13。本文只维护当前状态快照与操作边界；历史演进与原始实跑记录见 [progress](docs/progress.md)。
 
 ## 1. 版本与环境位置
 
 | 对象 | 当前状态 | 说明 |
 | --- | --- | --- |
-| 代码基线（`main`） | Mac 开发（双推 Gitee + GitHub，含 Phase 1 + Phase 2A/2B + 全端视觉形象统一替换） | 已完成 3 档电脑操控模式、纯浅色 3 套外观系统（`appearance.css`）、轻量桌面壳 `desktop_app/`、悬浮条/暂停接管/高敏应用护栏、全端新形象统一替换与文档同步（待云端部署上线） |
-| 云端生产 | `47.112.16.195`（`https://ryan406.online/xiaoyuan/`） | `/opt/xiaodan/current` 挂载 `/opt/xiaodan/shared/{.env,data,logs}`，通过 `deploy/release_from_git.sh` 从只读镜像仓原子更新 |
-| Windows 端 | `E:\xiaodan`（`main` 跟踪 GitHub `origin/main`） | 保留本机 `.env`、`data/` 与虚拟环境，负责本地语音/Windows 节点与真机联调 |
+| 代码基线（`main` 工作树） | Mac 开发（双推 Gitee + GitHub，客户端目标版本 `v0.1.7` 待提交发版） | 在 `v0.1.6`（含 Phase 1/2A/2B、全端视觉形象统一、30 天口令与三端发版）基础上，已完成全端第一阶段 P0/P1 安全、稳定性与跨端契约修复（待提交推送、云端部署与打 `v0.1.7` 标签触发 Actions 构建） |
+| 云端生产 | `47.112.16.195`（`https://ryan406.online/xiaoyuan/`） | `/opt/xiaodan/current` 挂载 `/opt/xiaodan/shared/{.env,data,logs,models}`，通过 `deploy/release_from_git.sh` 从只读镜像仓原子更新（已上线 `v0.1.6` 客户端分发与口令门禁，`v0.1.7` 后端与前端待推云发布） |
+| Windows 端 | `E:\xiaodan`（`main` 跟踪 `origin/main`） | 保留本机 `.env`、`data/` 与虚拟环境，负责本地音频、Windows 节点与真机联调 |
 | 硬件设备 | AtomS3R + Echo Base（已配对并接云） | 沿用现有固件（2.2.6 / `5ccb283` 基线），本阶段未修改或重刷固件 |
 
 ## 2. 已实现与已上线能力（2026-12-10）
@@ -32,16 +32,16 @@
    - **网页语音模式动态形象**：接入与 AtomS3R 硬件 100% 同源的 15 态纯透明无框精灵表播放器（`backend/app/assets/hw_sprites/*.png`，12.5 FPS），说话保持稳定笑眼 + 小嘴平滑开合，异常改为柔和眨眼 + 闪烁 `!`，底部 `#voice-stage` 实时展示各状态文字。
    - **全端静态图标统一**：浏览器 Favicon、侧栏/语音左上角、对话消息头像、桌面壳配对页/悬浮条/macOS 菜单栏模板图标/Windows 托盘/Mac `.icns` & Win `.ico` 统一为极简圆润猫猫头胶囊眼单色剪影（纯透明无外框底板）。
    - **硬件素材规范留底**：AtomS3R 21 态情绪与 15 态 4 列精灵表归档至 `firmware/assets/xiaoyuan_v2/`（全部 ≤ 4.63 KB、全帧严格位于 `y=20..102` 安全区，仅留底不编译不刷机）。
-6. **30 天访问口令、云端版本管理器与三端自动发版（已上线，最新客户端标签 `v0.1.6`）**：
-   - 云端已启用 `AI_WEB_ACCESS_PASSCODE`（30 天 `HttpOnly` Cookie 保护整个工作台与下载）及 `AI_RELEASE_UPLOAD_TOKEN`（保护版本上传与回滚），右上角「获取应用」进入 `/download` 下载页（Mac / Windows / Android APK 扫码）。
+6. **30 天访问口令、云端版本管理器、Android 客户端与三端自动发版（云端已上线 `v0.1.6`，工作树准备 `v0.1.7`）**：
+   - 云端已启用 `AI_WEB_ACCESS_PASSCODE`（30 天 `HttpOnly` Cookie + 5 分钟签名下载票据，覆盖工作台、下载与 `/api/voice/realtime` WS）及 `AI_RELEASE_UPLOAD_TOKEN`（保护版本上传与回滚），右上角「获取应用」进入 `/download` 下载页（Mac / Windows / Android APK 扫码）。
+   - `v0.1.7` 工作树已完成全端 P0/P1 安全与稳定性集中修复：补齐实时语音 WS 口令门禁与 `/devices` 保护、修复高敏应用护栏被租约绕过与暂停切 `off` 死锁、修复桌面托盘绑定/macOS 悬浮条死锁/Cookie 持久化/CSP 与 Windows `--onefile` HUD/注入漏洞、修复 Android `/sessions` 冷启动免登与知识库弹窗死锁等（本地 101 项回归与增量 Lint 全绿，详见 [progress](docs/progress.md)）。
    - **后续更新与发版规则（详见 [operations.md](docs/operations.md) 第 8 节）**：仅改网页/后端只需推 `main` + 云端跑 `release_from_git.sh`；改了 `desktop_app/`、`desktop_node/` 或 `android/` 时，同步更新 `desktop_app/version.py`、推 `main` 并打 `v*` 标签推送即可自动触发 GitHub Actions 三端编译上传云端与各端自更新。
 
 ## 3. 待实机 / 待落地与暂缓事项
 
 - **下一步近期事项（见 [roadmap](docs/roadmap.md)）**：
-  - **云端发布与联调验收**：将最新 `main`（含 Phase 1 + Phase 2A/2B + 全端新形象）通过 `deploy/release_from_git.sh` 发布至云端，桌面壳直连云端验收新版界面、悬浮条与暂停接管。
-  - **桌面客户端打包（可选）**：将 `desktop_app/` 打包为双击运行的 Mac `.app` / Windows `.exe`（已备齐 `desktop_app/assets/app.icns` 与 `app.ico`）。
-- **待云端部署与真机实测**：语音与网页跨通道即时打断电脑操控、AtomS3R 硬件真机在新实时模型下的连续对话与打断听感、云端每日独立自动备份与恢复校验。
+  - **提交推送、云端发布与打 `v0.1.7` 标签**：将当前 `v0.1.7` 全端修复提交推送至双端仓库，云端执行 `deploy/release_from_git.sh`（验证带 `X-Assistant-Admin` 的 `/health` 探活与 `models/` 软链），并推送 `v0.1.7` 标签触发 GitHub Actions 编译三端安装包（Android Gradle 单测 + APK、macOS/Windows zip）。
+  - **三端真机验收**：复验桌面端重启保留 30 天 Cookie / Quick Bar / 托盘实时状态 / Windows DPI 与 HUD、Android 端冷启动免登录 / 审批拒绝 / 语音尾音与键盘适配、语音与网页跨通道即时打断电脑操控、AtomS3R 硬件真机连续对话，以及云端每日独立自动备份定时任务与恢复校验。
 - **用户明确暂缓**：云端语音回复整段随机卡顿暂不排查；固件新表情/动画实验暂不接入与重刷。
 
 ## 4. 接手操作边界

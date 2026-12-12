@@ -27,7 +27,7 @@ from .tool_dialogue import (
     TurnTools,
     combine_usage,
     context_is_desktop_turn,
-    desktop_is_offline,
+    desktop_unavailable_reason,
 )
 from .tool_gateway import ToolGateway, TurnTraceSummary
 from .prompt_builder import build_system_prompt, build_turn_ephemeral_note
@@ -86,6 +86,25 @@ class ChatService:
         key = (planner_cfg.base_url, planner_cfg.model, self._api_key_hash(planner_cfg.api_key))
         planner = self._desktop_planners.get(key)
         if planner is None:
+            if len(self._desktop_planners) >= 4:
+                for old_key, old_planner in list(self._desktop_planners.items()):
+                    if self.provider_users.get(id(old_planner), 0) == 0:
+                        old_id = id(old_planner)
+                        self._desktop_planners.pop(old_key, None)
+                        self.retired_providers[old_id] = old_planner
+                        try:
+                            loop = asyncio.get_running_loop()
+                        except RuntimeError:
+                            loop = None
+                        if loop is not None:
+                            async def _close_evicted(target=old_planner, target_id=old_id):
+                                self.retired_providers.pop(target_id, None)
+                                with suppress(Exception):
+                                    await target.close()
+                            task = loop.create_task(_close_evicted())
+                            self.audit_tasks.add(task)
+                            task.add_done_callback(self._audit_done)
+                        break
             planner = OpenAICompatibleProvider(planner_cfg)
             self._desktop_planners[key] = planner
         return planner, False
@@ -384,7 +403,15 @@ class ChatService:
             session.history, turns, self.settings.context_history_chars)
 
     def list_sessions(self, limit: int | None = None, offset: int = 0, q: str = "") -> list[SessionSummary]:
-        cached = [self.summary(sid) for sid, session in self.sessions.items() if session.history]
+        cached = [
+            SessionSummary(
+                session_id=sid, title=session.title, created_at=session.created_at,
+                updated_at=session.updated_at, message_count=len(session.history),
+                history_persisted=session.history_persisted,
+            )
+            for sid, session in list(self.sessions.items())
+            if session.history
+        ]
         if self.history_store is not None:
             return self.history_store.summaries(limit=limit, offset=offset, q=q, overrides=cached)
         needle = q.strip().lower()
@@ -614,8 +641,12 @@ class ChatService:
                 if pure_plan and any(action["tool"] == "set_device_volume" and action["kind"] == "relative" for action in pure_plan):
                     needed_tools.add("get_device_status")
                 control_plan_to_run = pure_plan if (pure_plan and needed_tools <= tool_context.allowed) else None
-                run_offline_fastfail = bool(control_plan_to_run is None and is_desktop and desktop_is_offline(self.desktop, request.message))
-                if control_plan_to_run is not None or run_offline_fastfail:
+                desktop_unavail = (
+                    desktop_unavailable_reason(self.desktop, request.message)
+                    if (control_plan_to_run is None and is_desktop)
+                    else None
+                )
+                if control_plan_to_run is not None or desktop_unavail is not None:
                     started = perf_counter()
                     typed_source = cast(Literal["text", "web_voice", "device_voice"], source)
                     question = TranscriptMessage(role="user", content=request.message, source=typed_source, turn_id=identity)
@@ -631,8 +662,8 @@ class ChatService:
                         tool_context.mark_sent([call["call_id"] for call in tool_context.calls])
                         fast_error = None
                     else:
-                        fast_reply = "当前没有在线的电脑节点，请先在电脑上启动连接端。"
-                        fast_error = "desktop_offline"
+                        assert desktop_unavail is not None
+                        fast_error, fast_reply = desktop_unavail
                     elapsed_ms = int((perf_counter() - started) * 1000)
                     use_rt_meta = config.effective_text_mode == "realtime"
                     model_name = config.rt_model if use_rt_meta else config.model
@@ -931,3 +962,12 @@ class ChatService:
                 except (sqlite3.Error, OSError):
                     raise ProviderError(500, "history_delete_failed", "无法删除本机会话记录；请检查文件权限后重试。") from None
             del self.sessions[session_id]
+            self.tool_gateway.confirmations.clear_session(session_id)
+            from inspect import isawaitable
+            for prov in (self.provider, *self._channel_providers.values()):
+                evict = getattr(prov, "evict_session", None)
+                if callable(evict):
+                    with suppress(Exception):
+                        res = evict(str(session_id))
+                        if isawaitable(res):
+                            await res

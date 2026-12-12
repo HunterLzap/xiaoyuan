@@ -11,6 +11,7 @@ APP_USER="${APP_USER:-voice-assistant}"
 APP_GROUP="${APP_GROUP:-voice-assistant}"
 REF="${REF:-main}"
 KEEP_RELEASES="${KEEP_RELEASES:-2}"
+ACCESS_ENV_FILE="${ACCESS_ENV_FILE:-/etc/xiaodan/access.env}"
 PIP_SYNC="auto"
 ROLLBACK_TARGET=""
 NO_FETCH=0
@@ -65,8 +66,78 @@ VENV_DIR="${BASE_DIR}/.venv"
 CACHE_DIR="${BASE_DIR}/.cache"
 CURRENT_LINK="${BASE_DIR}/current"
 
+read_env_value() {
+  local file="$1"
+  local key="$2"
+  [[ -r "$file" ]] || return 1
+  local line
+  line="$(grep -E "^[[:space:]]*(export[[:space:]]+)?${key}=" "$file" 2>/dev/null | tail -n 1 || true)"
+  [[ -n "$line" ]] || return 1
+  local val="${line#*=}"
+  val="${val%$'\r'}"
+  # Strip optional matching surrounding single or double quotes
+  if [[ "$val" == \"*\" && "$val" == *\" ]]; then
+    val="${val#\"}"
+    val="${val%\"}"
+  elif [[ "$val" == \'*\' && "$val" == *\' ]]; then
+    val="${val#\'}"
+    val="${val%\'}"
+  fi
+  printf '%s' "$val"
+}
+
+wait_for_health() {
+  local attempts=15
+  local i=1
+  if ! command -v curl >/dev/null 2>&1; then
+    sleep 1
+    systemctl is-active "${SERVICE_NAME}.service"
+    return $?
+  fi
+  local port="${AI_ADMIN_PORT:-}"
+  local token="${AI_ADMIN_PROXY_TOKEN:-}"
+  local env_file
+  # Load .env first, then /etc/xiaodan/access.env (systemd EnvironmentFile takes precedence over .env).
+  for env_file in "${SHARED_DIR}/.env" "${ACCESS_ENV_FILE}"; do
+    if [[ -r "$env_file" ]]; then
+      local v
+      v="$(read_env_value "$env_file" "AI_ADMIN_PORT" || true)"
+      [[ -n "$v" ]] && port="$v"
+      v="$(read_env_value "$env_file" "AI_ADMIN_PROXY_TOKEN" || true)"
+      [[ -n "$v" ]] && token="$v"
+    fi
+  done
+  # Caller-exported env vars still win if explicitly provided
+  [[ -n "${AI_ADMIN_PORT:-}" ]] && port="${AI_ADMIN_PORT}"
+  [[ -n "${AI_ADMIN_PROXY_TOKEN:-}" ]] && token="${AI_ADMIN_PROXY_TOKEN}"
+  port="${port:-8000}"
+
+  while [[ $i -le $attempts ]]; do
+    if systemctl is-active --quiet "${SERVICE_NAME}.service"; then
+      if [[ -n "$token" ]]; then
+        if printf 'header = "X-Assistant-Admin: %s"\n' "$token" \
+          | curl -fsS --max-time 2 -K - "http://127.0.0.1:${port}/health" >/dev/null 2>&1; then
+          return 0
+        fi
+      else
+        if curl -fsS --max-time 2 "http://127.0.0.1:${port}/health" >/dev/null 2>&1; then
+          return 0
+        fi
+      fi
+    fi
+    sleep 1
+    i=$((i + 1))
+  done
+  return 1
+}
+
 switch_and_restart() {
   local target_dir="$1"
+  local allow_rollback="${2:-1}"
+  local prev_dir=""
+  if [[ -L "$CURRENT_LINK" ]]; then
+    prev_dir="$(readlink -f "$CURRENT_LINK" || true)"
+  fi
   local tmp_link="${BASE_DIR}/.current.next.$$"
   if [[ "$DRY_RUN" -eq 1 ]]; then
     log "[dry-run] switch ${CURRENT_LINK} -> ${target_dir} and restart ${SERVICE_NAME}"
@@ -77,9 +148,16 @@ switch_and_restart() {
   log "current -> $(readlink -f "$CURRENT_LINK")"
   if command -v systemctl >/dev/null 2>&1 && systemctl list-unit-files "${SERVICE_NAME}.service" --no-legend 2>/dev/null | grep -q "${SERVICE_NAME}"; then
     systemctl restart "${SERVICE_NAME}.service"
-    sleep 1
-    systemctl is-active "${SERVICE_NAME}.service"
-    log "Restarted ${SERVICE_NAME}.service cleanly."
+    if wait_for_health; then
+      log "Restarted ${SERVICE_NAME}.service cleanly (health OK)."
+    else
+      log "ERROR: ${SERVICE_NAME}.service failed health check after restart!"
+      if [[ "$allow_rollback" -eq 1 && -n "$prev_dir" && -d "$prev_dir" && "$prev_dir" != "$target_dir" ]]; then
+        log "Auto-rolling back to previous release: ${prev_dir}"
+        switch_and_restart "$prev_dir" 0 || true
+      fi
+      exit 1
+    fi
   else
     log "WARN: ${SERVICE_NAME}.service not found under systemd; restart service manually."
   fi
@@ -106,7 +184,7 @@ if [[ ! -f "${SHARED_DIR}/.env" ]]; then
   fi
 fi
 if [[ "$DRY_RUN" -eq 0 ]]; then
-  mkdir -p "${RELEASES_DIR}" "${SHARED_DIR}/data" "${SHARED_DIR}/logs" "${CACHE_DIR}"
+  mkdir -p "${RELEASES_DIR}" "${SHARED_DIR}/data" "${SHARED_DIR}/logs" "${SHARED_DIR}/models" "${CACHE_DIR}"
 fi
 
 if [[ ! -d "${REPO_DIR}/.git" && ! -f "${REPO_DIR}/HEAD" ]]; then
@@ -176,6 +254,7 @@ if [[ "$DRY_RUN" -eq 0 ]]; then
   ln -sfn "${SHARED_DIR}/.env" "${RELEASE_DIR}/.env"
   ln -sfn "${SHARED_DIR}/data" "${RELEASE_DIR}/data"
   ln -sfn "${SHARED_DIR}/logs" "${RELEASE_DIR}/logs"
+  ln -sfn "${SHARED_DIR}/models" "${RELEASE_DIR}/models"
   ln -sfn "${CACHE_DIR}" "${RELEASE_DIR}/.cache"
 
   cat >"${RELEASE_DIR}/release.json" <<EOF
@@ -190,7 +269,7 @@ EOF
 
   chown -R "${APP_USER}:${APP_GROUP}" "${RELEASE_DIR}"
   chown -h "${APP_USER}:${APP_GROUP}" \
-    "${RELEASE_DIR}/.env" "${RELEASE_DIR}/data" "${RELEASE_DIR}/logs" "${RELEASE_DIR}/.cache"
+    "${RELEASE_DIR}/.env" "${RELEASE_DIR}/data" "${RELEASE_DIR}/logs" "${RELEASE_DIR}/models" "${RELEASE_DIR}/.cache"
 fi
 
 need_pip=0

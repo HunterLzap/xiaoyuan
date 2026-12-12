@@ -268,6 +268,19 @@
 }
 :root[data-appearance="island"] input[type="range"] {
   accent-color: #1D1D1F;
+  height: 8px !important;
+  border: 0 !important;
+  border-radius: 999px !important;
+  background: linear-gradient(90deg, #1D1D1F 0%, #1D1D1F var(--pct, 50%), #E2E2E8 var(--pct, 50%), #E2E2E8 100%) !important;
+}
+:root[data-appearance="island"] input[type="range"]::-webkit-slider-thumb {
+  border-radius: 50% !important;
+  border: 1.5px solid rgba(0, 0, 0, .18) !important;
+  box-shadow: var(--shadow-2) !important;
+  margin-top: -6.5px;
+}
+:root[data-appearance="island"] input[type="checkbox"] {
+  accent-color: #1D1D1F;
 }
 :root[data-appearance="island"] .btn-sticker.red,
 :root[data-appearance="island"] .danger-button {
@@ -299,12 +312,24 @@
 :root[data-appearance="island"] .select-box,
 :root[data-appearance="island"] .settings-row select,
 :root[data-appearance="island"] .device-url-row input,
-:root[data-appearance="island"] .assistant-content input,
+:root[data-appearance="island"] .assistant-content input:not([type="range"]):not([type="checkbox"]):not([type="radio"]),
 :root[data-appearance="island"] .assistant-content select,
 :root[data-appearance="island"] .assistant-content textarea {
   border-radius: 14px !important;
   border: 1px solid var(--input-border) !important;
   background: var(--surface-alt) !important;
+}
+:root[data-appearance="island"] .desktop-cmd-block .device-url-row {
+  border-radius: 14px !important;
+  border: 1px solid rgba(0, 0, 0, .14) !important;
+  background: #1C1B18 !important;
+}
+:root[data-appearance="island"] .desktop-cmd-block .device-url-row input {
+  background: transparent !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  color: #F2F0E8 !important;
+  -webkit-text-fill-color: #F2F0E8 !important;
 }
 :root[data-appearance="island"] .session-item {
   border-radius: 999px !important;
@@ -327,11 +352,18 @@
 }
 :root[data-appearance="island"] .settings-nav button.active,
 :root[data-appearance="island"] .insight-tab.active,
-:root[data-appearance="island"] .device-tabbar button.active {
+:root[data-appearance="island"] .insight-tab[aria-selected="true"],
+:root[data-appearance="island"] .device-tabbar button.active,
+:root[data-appearance="island"] .device-tabbar button[aria-selected="true"] {
   background: var(--surface) !important;
   color: var(--ink) !important;
   box-shadow: var(--shadow-2) !important;
   border: 0 !important;
+}
+:root[data-appearance="island"] .insight-tab[aria-selected="true"] .insight-tab-icon,
+:root[data-appearance="island"] .device-tabbar button[aria-selected="true"] .insight-tab-icon {
+  background: var(--surface-alt) !important;
+  color: var(--ink) !important;
 }
 
 /* ==========================================================================
@@ -498,6 +530,17 @@
 }
 :root[data-appearance="swiss"] input[type="range"] {
   accent-color: #FF4D00;
+  border-radius: 2px !important;
+  border: 1px solid #111111 !important;
+  background: linear-gradient(90deg, #FF4D00 0%, #FF4D00 var(--pct, 50%), #EAEAE4 var(--pct, 50%), #EAEAE4 100%) !important;
+}
+:root[data-appearance="swiss"] input[type="range"]::-webkit-slider-thumb {
+  border-radius: 2px !important;
+  border: 1.5px solid #111111 !important;
+  box-shadow: none !important;
+}
+:root[data-appearance="swiss"] input[type="checkbox"] {
+  accent-color: #FF4D00;
 }
 :root[data-appearance="swiss"] .btn-sticker.red,
 :root[data-appearance="swiss"] .btn-sticker.green,
@@ -513,13 +556,25 @@
 :root[data-appearance="swiss"] .select-box,
 :root[data-appearance="swiss"] .settings-row select,
 :root[data-appearance="swiss"] .device-url-row input,
-:root[data-appearance="swiss"] .assistant-content input,
+:root[data-appearance="swiss"] .assistant-content input:not([type="range"]):not([type="checkbox"]):not([type="radio"]),
 :root[data-appearance="swiss"] .assistant-content select,
 :root[data-appearance="swiss"] .assistant-content textarea {
   border-radius: 2px !important;
   border: 1px solid #111111 !important;
   background: var(--surface) !important;
   box-shadow: none !important;
+}
+:root[data-appearance="swiss"] .desktop-cmd-block .device-url-row {
+  border-radius: 2px !important;
+  border: 1px solid #111111 !important;
+  background: #1C1B18 !important;
+}
+:root[data-appearance="swiss"] .desktop-cmd-block .device-url-row input {
+  background: transparent !important;
+  border: 0 !important;
+  border-radius: 0 !important;
+  color: #F2F0E8 !important;
+  -webkit-text-fill-color: #F2F0E8 !important;
 }
 :root[data-appearance="swiss"] .session-item {
   border-radius: 0 !important;
@@ -545,11 +600,19 @@
 }
 :root[data-appearance="swiss"] .settings-nav button.active,
 :root[data-appearance="swiss"] .insight-tab.active,
-:root[data-appearance="swiss"] .device-tabbar button.active {
+:root[data-appearance="swiss"] .insight-tab[aria-selected="true"],
+:root[data-appearance="swiss"] .device-tabbar button.active,
+:root[data-appearance="swiss"] .device-tabbar button[aria-selected="true"] {
   background: #111111 !important;
   color: #FFFFFF !important;
   border-color: #111111 !important;
+  box-shadow: none !important;
 }
-:root[data-appearance="swiss"] .settings-nav button.active svg {
+:root[data-appearance="swiss"] .settings-nav button.active svg,
+:root[data-appearance="swiss"] .insight-tab[aria-selected="true"] svg,
+:root[data-appearance="swiss"] .insight-tab[aria-selected="true"] .insight-tab-icon,
+:root[data-appearance="swiss"] .device-tabbar button[aria-selected="true"] svg,
+:root[data-appearance="swiss"] .device-tabbar button[aria-selected="true"] .insight-tab-icon {
   color: #FFFFFF !important;
+  background: transparent !important;
 }
