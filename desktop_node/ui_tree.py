@@ -1,14 +1,17 @@
 """Cross-platform OS accessibility UI tree inspection & post-action focus read-back."""
 from __future__ import annotations
 
+import atexit
 import hashlib
 import json
 import logging
 import os
 from pathlib import Path
 import platform
+import queue
 import shutil
 import subprocess
+import threading
 
 logger = logging.getLogger("desktop_node.ui_tree")
 
@@ -226,11 +229,232 @@ def _inspect_macos_ui(*, focus_only: bool = False, max_elements: int = 70) -> di
     return empty
 
 
+_WINDOWS_PERSISTENT_UI_PS = r'''
+[Console]::InputEncoding = [Text.Encoding]::UTF8
+[Console]::OutputEncoding = [Text.Encoding]::UTF8
+try {
+    Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class XyUiDpi { [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr v); [DllImport("user32.dll")] public static extern bool SetProcessDPIAware(); }' -ErrorAction SilentlyContinue
+    if (-not [XyUiDpi]::SetProcessDpiAwarenessContext([IntPtr](-4))) { [void][XyUiDpi]::SetProcessDPIAware() }
+} catch {}
+Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
+$ErrorActionPreference = 'SilentlyContinue'
+while ($null -ne ($line = [Console]::In.ReadLine())) {
+    if ([string]::IsNullOrWhiteSpace($line)) { continue }
+    $req = $null
+    try { $req = $line | ConvertFrom-Json } catch { continue }
+    if ($req.cmd -eq 'quit') { break }
+    $focusOnly = [bool]$req.focus_only
+    $maxN = 70
+    if ($req.max_elements) { $maxN = [Math]::Max(10, [Math]::Min([int]$req.max_elements, 150)) }
+    $focusedObj = $null
+    $el = [System.Windows.Automation.AutomationElement]::FocusedElement
+    if ($el) {
+        $valText = ""
+        $vp = $null
+        if ($el.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp)) {
+            $valText = [string]$vp.Current.Value
+        }
+        $fr = $el.Current.BoundingRectangle
+        $focusedObj = @{
+            role = [string]$el.Current.ControlType.ProgrammaticName
+            name = ([string]$el.Current.Name).Substring(0, [Math]::Min(60, ([string]$el.Current.Name).Length))
+            value = $valText.Substring(0, [Math]::Min(120, $valText.Length))
+        }
+        if (-not [double]::IsInfinity($fr.Width) -and $fr.Width -gt 0) {
+            $focusedObj.x = [int][Math]::Round($fr.Left + $fr.Width / 2)
+            $focusedObj.y = [int][Math]::Round($fr.Top + $fr.Height / 2)
+        }
+    }
+    $items = New-Object System.Collections.ArrayList
+    $appName = ""
+    if (-not $focusOnly -and $el) {
+        $walker = [System.Windows.Automation.TreeWalker]::ControlViewWalker
+        $win = $el
+        while ($win) {
+            $parent = $walker.GetParent($win)
+            if (-not $parent -or $parent -eq [System.Windows.Automation.AutomationElement]::RootElement) { break }
+            $win = $parent
+        }
+        if ($win) {
+            $appName = [string]$win.Current.Name
+            $q = New-Object System.Collections.Queue
+            $q.Enqueue(@{ el = $win; depth = 0 })
+            $visited = 0
+            $seen = New-Object System.Collections.Generic.HashSet[string]
+            while ($q.Count -gt 0 -and $visited -lt 600 -and $items.Count -lt $maxN) {
+                $node = $q.Dequeue()
+                $cur = $node.el; $depth = $node.depth
+                $visited++
+                $c = $cur.Current
+                $rect = $c.BoundingRectangle
+                if (-not $c.IsOffscreen -and -not [double]::IsInfinity($rect.Width) -and $rect.Width -ge 6 -and $rect.Height -ge 6 -and $rect.Width -lt 1800) {
+                    $role = [string]$c.ControlType.ProgrammaticName
+                    $name = ([string]$c.Name) -replace "[\r\n]+", " "
+                    $isInput = ($role -like "*Edit*" -or $role -like "*Document*" -or $role -like "*ComboBox*")
+                    $valTxt = ""
+                    if ($isInput) {
+                        $vp2 = $null
+                        if ($cur.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp2)) {
+                            $valTxt = [string]$vp2.Current.Value
+                        }
+                    }
+                    if (($name.Length -gt 0 -or $isInput) -and ($role -match "Button|Edit|Document|Text|ListItem|TreeItem|MenuItem|Hyperlink|TabItem|ComboBox|CheckBox")) {
+                        $cx = [int][Math]::Round($rect.Left + $rect.Width / 2)
+                        $cy = [int][Math]::Round($rect.Top + $rect.Height / 2)
+                        $sn = $name.Substring(0, [Math]::Min(64, $name.Length))
+                        $key = "$role|$sn|$([int]($cx/8))|$([int]($cy/8))"
+                        if ($seen.Add($key)) {
+                            [void]$items.Add(@{
+                                index = $items.Count
+                                role = $role
+                                name = $sn
+                                value = $valTxt.Substring(0, [Math]::Min(80, $valTxt.Length))
+                                x = $cx
+                                y = $cy
+                                width = [int][Math]::Round($rect.Width)
+                                height = [int][Math]::Round($rect.Height)
+                                focused = ($el -and $cur -eq $el)
+                            })
+                        }
+                    }
+                }
+                if ($depth -lt 10) {
+                    $child = $walker.GetFirstChild($cur)
+                    $cnt = 0
+                    while ($child -and $cnt -lt 40) {
+                        $q.Enqueue(@{ el = $child; depth = ($depth + 1) })
+                        $child = $walker.GetNextSibling($child)
+                        $cnt++
+                    }
+                }
+            }
+        }
+    }
+    $out = @{ app = $appName; focused = $focusedObj; elements = $items } | ConvertTo-Json -Depth 4 -Compress
+    [Console]::Out.WriteLine($out)
+    [Console]::Out.Flush()
+}
+'''
+
+
+class _WindowsUIWorker:
+    """Lazy persistent PowerShell UIA worker to avoid ~900ms .NET cold starts per step."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._proc: subprocess.Popen[str] | None = None
+        self._lines: queue.Queue[str | None] | None = None
+
+    def _spawn_locked(self) -> bool:
+        self._close_locked()
+        popen_kwargs: dict = {
+            "stdin": subprocess.PIPE,
+            "stdout": subprocess.PIPE,
+            "stderr": subprocess.DEVNULL,
+            "text": True,
+            "encoding": "utf-8",
+            "errors": "replace",
+        }
+        if os.name == "nt":
+            popen_kwargs["creationflags"] = 0x08000000  # CREATE_NO_WINDOW
+        try:
+            proc = subprocess.Popen(
+                ["powershell", "-NoProfile", "-NonInteractive", "-Command", _WINDOWS_PERSISTENT_UI_PS],
+                **popen_kwargs,
+            )
+        except OSError as error:
+            logger.debug("windows persistent uitree spawn error: %s", error)
+            return False
+        lines: queue.Queue[str | None] = queue.Queue()
+
+        def _reader(stream) -> None:
+            try:
+                for raw in stream:
+                    lines.put(raw)
+            except OSError:
+                pass
+            finally:
+                lines.put(None)
+
+        threading.Thread(target=_reader, args=(proc.stdout,), name="xiaoyuan-win-uia", daemon=True).start()
+        self._proc = proc
+        self._lines = lines
+        return True
+
+    def _close_locked(self) -> None:
+        proc = self._proc
+        self._proc = None
+        self._lines = None
+        if proc is None:
+            return
+        try:
+            if proc.stdin is not None:
+                proc.stdin.write('{"cmd":"quit"}\n')
+                proc.stdin.flush()
+                proc.stdin.close()
+        except OSError:
+            pass
+        try:
+            proc.wait(timeout=1.0)
+        except subprocess.SubprocessError:
+            proc.kill()
+
+    def close(self) -> None:
+        with self._lock:
+            self._close_locked()
+
+    def query(self, *, focus_only: bool, max_elements: int, timeout: float = 6.0) -> dict | None:
+        req = json.dumps({"focus_only": bool(focus_only), "max_elements": int(max_elements)}) + "\n"
+        with self._lock:
+            if self._proc is None or self._proc.poll() is not None or self._lines is None:
+                if not self._spawn_locked():
+                    return None
+            proc = self._proc
+            lines = self._lines
+            if proc is None or proc.stdin is None or lines is None:
+                return None
+            # Drain any stale buffered output before sending a new request.
+            while True:
+                try:
+                    lines.get_nowait()
+                except queue.Empty:
+                    break
+            try:
+                proc.stdin.write(req)
+                proc.stdin.flush()
+                raw = lines.get(timeout=timeout)
+            except (OSError, queue.Empty):
+                self._close_locked()
+                return None
+            if raw is None or not raw.strip():
+                self._close_locked()
+                return None
+            try:
+                data = json.loads(raw.strip())
+            except ValueError:
+                self._close_locked()
+                return None
+            if isinstance(data, dict):
+                return {
+                    "app": str(data.get("app") or ""),
+                    "focused": data.get("focused") if isinstance(data.get("focused"), dict) else None,
+                    "elements": data.get("elements") if isinstance(data.get("elements"), list) else [],
+                }
+            return None
+
+
+_WINDOWS_UI_WORKER = _WindowsUIWorker()
+atexit.register(_WINDOWS_UI_WORKER.close)
+
+
 def _inspect_windows_ui(*, focus_only: bool = False, max_elements: int = 70) -> dict:
     empty = {"app": "", "focused": None, "elements": []}
     if os.environ.get("PYTEST_CURRENT_TEST"):
         return empty
     max_n = max(10, min(int(max_elements), 150))
+    cached = _WINDOWS_UI_WORKER.query(focus_only=focus_only, max_elements=max_n, timeout=6.0)
+    if cached is not None:
+        return cached
     focus_flag = "$true" if focus_only else "$false"
     ps = f'''
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
@@ -327,9 +551,18 @@ if (-not {focus_flag} -and $el) {{
 @{{ app = $appName; focused = $focusedObj; elements = $items }} | ConvertTo-Json -Depth 4 -Compress
 '''
     try:
+        run_kwargs: dict = {
+            "capture_output": True,
+            "text": True,
+            "encoding": "utf-8",
+            "errors": "replace",
+            "timeout": 6,
+        }
+        if os.name == "nt":
+            run_kwargs["creationflags"] = 0x08000000
         proc = subprocess.run(
             ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=6,
+            **run_kwargs,
         )
         if proc.returncode != 0 or not proc.stdout.strip():
             return empty

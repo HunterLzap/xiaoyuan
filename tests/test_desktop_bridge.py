@@ -2296,3 +2296,175 @@ def test_sensitive_guardrail_not_bypassed_by_lease_and_pause_off_no_deadlock(tmp
         assert abort_err.value.code == "desktop_aborted"
 
     asyncio.run(_check_pause_off_and_abort())
+
+
+def test_desktop_node_phase2b2_low_latency_paths(monkeypatch):
+    from PIL import Image
+    from desktop_node import platform_macos, platform_windows, ui_tree
+    from desktop_node.client import _capture_som_screenshot
+
+    # 1. macOS capture_screenshot uses Pillow in-memory resize with 0 sips calls,
+    #    and _capture_som_screenshot consumes _pil_image cleanly without leaking it to JSON.
+    mac = MacOSDesktopAdapter()
+    monkeypatch.setattr(mac, "_has_screen_recording_access", lambda: True)
+    monkeypatch.setattr(mac, "screen_size", lambda: {"width": 1440, "height": 900})
+    monkeypatch.setattr(mac, "active_window", lambda: {"app": "Notes", "title": "Draft"})
+    monkeypatch.setattr(mac, "ui_tree", lambda: {
+        "focused": {"role": "AXTextArea", "name": "Body"},
+        "elements": [{"index": 0, "role": "AXButton", "name": "Save", "x": 120, "y": 80, "width": 60, "height": 28}],
+    })
+    mac_cmds: list[list[str]] = []
+
+    def _fake_mac_run(cmd, **kwargs):
+        mac_cmds.append(list(cmd))
+        if cmd[0] == "screencapture":
+            Image.new("RGB", (2880, 1800), (240, 240, 240)).save(cmd[-1], format="JPEG", quality=85)
+            return SimpleNamespace(returncode=0, stdout="", stderr="")
+        raise AssertionError(f"Unexpected subprocess (sips must be avoided): {cmd}")
+
+    monkeypatch.setattr(platform_macos.subprocess, "run", _fake_mac_run)
+    som_shot = _capture_som_screenshot(mac, {"max_width": 1024, "max_height": 640, "quality": 65, "som": True})
+    assert len(mac_cmds) == 1 and mac_cmds[0][0] == "screencapture"
+    assert som_shot["image_width"] == 1024 and som_shot["image_height"] == 640
+    assert som_shot["som_annotated"] is True
+    assert "_pil_image" not in som_shot
+    json.dumps(som_shot)  # must remain 100% JSON serializable
+
+    # 2. execute_rpc("gui_action") skips redundant post_action_readback when capture_after=True,
+    #    and falls back to post_action_readback if after_screenshot fails.
+    readback_flags: list[bool] = []
+    post_readbacks = 0
+
+    class _ReadbackTrackingAdapter(DesktopAdapter):
+        os_name = "macos"
+
+        def __init__(self, fail_shot: bool = False):
+            self.fail_shot = fail_shot
+
+        def screen_size(self):
+            return {"width": 1000, "height": 800}
+
+        def active_window(self):
+            return {"app": "Notes", "title": "Draft"}
+
+        def capture_screenshot(self, max_width=1280, max_height=800, quality=80):
+            if self.fail_shot:
+                raise DesktopRpcError("screen_capture_denied", "denied")
+            return {"image_base64": "", "image_width": 1000, "image_height": 800}
+
+        def clipboard_get(self):
+            return {"text": ""}
+
+        def clipboard_set(self, text):
+            return {"ok": True}
+
+        def open_target(self, target, kind="auto"):
+            return {"ok": True}
+
+        def post_action_readback(self):
+            nonlocal post_readbacks
+            post_readbacks += 1
+            return {"active_window": {"app": "Notes", "title": "Fallback"}, "focused_element": None}
+
+        def gui_action(self, action, *, x=None, y=None, text=None, keys=None, scroll_y=0, submit=False, wait_seconds=1.5, _readback=True):
+            readback_flags.append(_readback)
+            return {"ok": True, "action": action}
+
+    monkeypatch.setattr("desktop_node.client.time.sleep", lambda _s: None)
+    ok_out = execute_rpc(_ReadbackTrackingAdapter(fail_shot=False), "gui_action", {"action": "click", "x": 10, "y": 20, "capture_after": True})
+    assert readback_flags == [False] and post_readbacks == 0 and "after_screenshot" in ok_out
+    fb_out = execute_rpc(_ReadbackTrackingAdapter(fail_shot=True), "gui_action", {"action": "click", "x": 10, "y": 20, "capture_after": True})
+    assert readback_flags == [False, False] and post_readbacks == 1 and fb_out["active_window"]["title"] == "Fallback"
+
+    # 3. Windows clipboard & screenshot prefer in-process Win32 ctypes / ImageGrab (0 powershell spawns).
+    win = WindowsDesktopAdapter.__new__(WindowsDesktopAdapter)
+    monkeypatch.setattr(win, "screen_size", lambda: {"width": 1920, "height": 1080})
+    monkeypatch.setattr(win, "active_window", lambda: {"app": "WeChat", "title": "Chat"})
+    monkeypatch.setattr(win, "ui_tree", lambda: {"focused": None, "elements": []})
+    monkeypatch.setattr(platform_windows, "_win32_clipboard_get", lambda: "hello-win32")
+    monkeypatch.setattr(platform_windows, "_win32_clipboard_set", lambda text: text == "new-text")
+    monkeypatch.setattr(
+        platform_windows,
+        "_capture_pil_imagegrab",
+        lambda max_w, max_h, q: (b"\xff\xd8FAKE", 1024, 576, Image.new("RGB", (1024, 576), (255, 255, 255))),
+    )
+    monkeypatch.setattr(
+        platform_windows.subprocess,
+        "run",
+        lambda *a, **kw: (_ for _ in ()).throw(AssertionError("PowerShell must not run on fast path")),
+    )
+    assert win.clipboard_get() == {"text": "hello-win32", "truncated": "false"}
+    assert win.clipboard_set("new-text") == {"ok": True, "length": 8}
+    win_shot = _capture_som_screenshot(win, {"max_width": 1024, "max_height": 640, "quality": 65, "som": False})
+    assert win_shot["image_width"] == 1024 and win_shot["image_height"] == 576 and "_pil_image" not in win_shot
+
+    # 4. Persistent _WindowsUIWorker reuses one process across multiple queries and cleans up cleanly.
+    spawned = 0
+
+    class _FakePipeIn:
+        def __init__(self, out_q):
+            self.out_q = out_q
+            self.closed = False
+
+        def write(self, data):
+            req = json.loads(data)
+            if req.get("cmd") == "quit":
+                self.out_q.put(None)
+            else:
+                self.out_q.put(json.dumps({
+                    "app": "Notepad",
+                    "focused": {"role": "ControlType.Edit", "name": "Editor"},
+                    "elements": [] if req.get("focus_only") else [{"index": 0, "role": "ControlType.Button", "name": "OK", "x": 50, "y": 50}],
+                }) + "\n")
+
+        def flush(self):
+            pass
+
+        def close(self):
+            self.closed = True
+
+    class _FakeStdoutIter:
+        def __init__(self, out_q):
+            self.out_q = out_q
+
+        def __iter__(self):
+            while True:
+                item = self.out_q.get()
+                if item is None:
+                    break
+                yield item
+
+    class _FakeProc:
+        def __init__(self):
+            import queue as _q
+            self._q: _q.Queue[str | None] = _q.Queue()
+            self.stdin = _FakePipeIn(self._q)
+            self.stdout = _FakeStdoutIter(self._q)
+            self._dead = False
+
+        def poll(self):
+            return 0 if self._dead else None
+
+        def wait(self, timeout=None):
+            self._dead = True
+            return 0
+
+        def kill(self):
+            self._dead = True
+            self._q.put(None)
+
+    def _fake_popen(*args, **kwargs):
+        nonlocal spawned
+        spawned += 1
+        return _FakeProc()
+
+    monkeypatch.setattr(ui_tree.subprocess, "Popen", _fake_popen)
+    worker = ui_tree._WindowsUIWorker()
+    try:
+        r1 = worker.query(focus_only=True, max_elements=50, timeout=2.0)
+        r2 = worker.query(focus_only=False, max_elements=50, timeout=2.0)
+        assert spawned == 1
+        assert r1 is not None and r1["app"] == "Notepad" and r1["elements"] == []
+        assert r2 is not None and len(r2["elements"]) == 1 and r2["elements"][0]["name"] == "OK"
+    finally:
+        worker.close()

@@ -1,8 +1,10 @@
 """Windows desktop control & screenshot adapter using built-in Win32 ctypes and PowerShell/.NET."""
 from __future__ import annotations
 
+import base64
 import ctypes
 from ctypes import wintypes
+from io import BytesIO
 import json
 import os
 from pathlib import Path
@@ -66,6 +68,9 @@ _MOUSEEVENTF_LEFTUP = 0x0004
 _MOUSEEVENTF_RIGHTDOWN = 0x0008
 _MOUSEEVENTF_RIGHTUP = 0x0010
 _MOUSEEVENTF_WHEEL = 0x0800
+_CF_UNICODETEXT = 13
+_GMEM_MOVEABLE = 0x0002
+_CREATE_NO_WINDOW = 0x08000000
 
 
 def _ensure_dpi_aware() -> None:
@@ -77,6 +82,129 @@ def _ensure_dpi_aware() -> None:
             user32.SetProcessDPIAware()
     except (AttributeError, OSError):
         pass
+
+
+def _win32_open_clipboard(user32, retries: int = 5) -> bool:
+    for attempt in range(retries):
+        if user32.OpenClipboard(None):
+            return True
+        if attempt + 1 < retries:
+            time.sleep(0.015)
+    return False
+
+
+def _win32_clipboard_get() -> str | None:
+    """In-process Win32 ctypes clipboard read (avoids powershell.exe cold start)."""
+    try:
+        user32 = ctypes.windll.user32
+        kernel32 = ctypes.windll.kernel32
+        user32.OpenClipboard.argtypes = [wintypes.HWND]
+        user32.OpenClipboard.restype = wintypes.BOOL
+        user32.CloseClipboard.argtypes = []
+        user32.CloseClipboard.restype = wintypes.BOOL
+        user32.IsClipboardFormatAvailable.argtypes = [wintypes.UINT]
+        user32.IsClipboardFormatAvailable.restype = wintypes.BOOL
+        user32.GetClipboardData.argtypes = [wintypes.UINT]
+        user32.GetClipboardData.restype = ctypes.c_void_p
+        kernel32.GlobalLock.argtypes = [ctypes.c_void_p]
+        kernel32.GlobalLock.restype = ctypes.c_void_p
+        kernel32.GlobalUnlock.argtypes = [ctypes.c_void_p]
+        kernel32.GlobalUnlock.restype = wintypes.BOOL
+
+        if not _win32_open_clipboard(user32):
+            return None
+        try:
+            if not user32.IsClipboardFormatAvailable(_CF_UNICODETEXT):
+                return ""
+            handle = user32.GetClipboardData(_CF_UNICODETEXT)
+            if not handle:
+                return ""
+            ptr = kernel32.GlobalLock(handle)
+            if not ptr:
+                return None
+            try:
+                return ctypes.wstring_at(ptr)
+            finally:
+                kernel32.GlobalUnlock(handle)
+        finally:
+            user32.CloseClipboard()
+    except (AttributeError, OSError, TypeError, ValueError):
+        return None
+
+
+def _win32_clipboard_set(text: str) -> bool:
+    """In-process Win32 ctypes clipboard write (avoids powershell.exe cold start)."""
+    try:
+        user32 = ctypes.windll.user32
+        kernel32 = ctypes.windll.kernel32
+        user32.OpenClipboard.argtypes = [wintypes.HWND]
+        user32.OpenClipboard.restype = wintypes.BOOL
+        user32.CloseClipboard.argtypes = []
+        user32.CloseClipboard.restype = wintypes.BOOL
+        user32.EmptyClipboard.argtypes = []
+        user32.EmptyClipboard.restype = wintypes.BOOL
+        user32.SetClipboardData.argtypes = [wintypes.UINT, ctypes.c_void_p]
+        user32.SetClipboardData.restype = ctypes.c_void_p
+        kernel32.GlobalAlloc.argtypes = [wintypes.UINT, ctypes.c_size_t]
+        kernel32.GlobalAlloc.restype = ctypes.c_void_p
+        kernel32.GlobalLock.argtypes = [ctypes.c_void_p]
+        kernel32.GlobalLock.restype = ctypes.c_void_p
+        kernel32.GlobalUnlock.argtypes = [ctypes.c_void_p]
+        kernel32.GlobalUnlock.restype = wintypes.BOOL
+        kernel32.GlobalFree.argtypes = [ctypes.c_void_p]
+        kernel32.GlobalFree.restype = ctypes.c_void_p
+
+        raw = text.encode("utf-16-le") + b"\x00\x00"
+        hmem = kernel32.GlobalAlloc(_GMEM_MOVEABLE, len(raw))
+        if not hmem:
+            return False
+        ptr = kernel32.GlobalLock(hmem)
+        if not ptr:
+            kernel32.GlobalFree(hmem)
+            return False
+        try:
+            ctypes.memmove(ptr, raw, len(raw))
+        finally:
+            kernel32.GlobalUnlock(hmem)
+
+        if not _win32_open_clipboard(user32):
+            kernel32.GlobalFree(hmem)
+            return False
+        try:
+            user32.EmptyClipboard()
+            if not user32.SetClipboardData(_CF_UNICODETEXT, hmem):
+                kernel32.GlobalFree(hmem)
+                return False
+            return True
+        finally:
+            user32.CloseClipboard()
+    except (AttributeError, OSError, TypeError, ValueError):
+        return False
+
+
+def _capture_pil_imagegrab(
+    max_w: int, max_h: int, quality: int,
+) -> tuple[bytes, int, int, Any] | None:
+    """In-process GDI screen capture via Pillow ImageGrab (zero powershell.exe cold start)."""
+    try:
+        from PIL import Image, ImageGrab
+    except ImportError:
+        return None
+    try:
+        img = ImageGrab.grab()
+        rgb = img.convert("RGB")
+        w, h = rgb.size
+        if w > max_w or h > max_h:
+            ratio = min(max_w / max(w, 1), max_h / max(h, 1))
+            target_w = max(1, round(w * ratio))
+            target_h = max(1, round(h * ratio))
+            rgb = rgb.resize((target_w, target_h), Image.Resampling.LANCZOS)
+            w, h = rgb.size
+        buf = BytesIO()
+        rgb.save(buf, format="JPEG", quality=quality)
+        return buf.getvalue(), w, h, rgb
+    except Exception:
+        return None
 
 
 class _MOUSEINPUT(ctypes.Structure):
@@ -160,6 +288,24 @@ class WindowsDesktopAdapter(DesktopAdapter):
         max_w = max(320, min(int(max_width), 1920))
         max_h = max(240, min(int(max_height), 1200))
         q = max(40, min(int(quality), 95))
+
+        grabbed = _capture_pil_imagegrab(max_w, max_h, q)
+        if grabbed is not None:
+            raw_bytes, img_w, img_h, pil_image = grabbed
+            ui = self.ui_tree()
+            return {
+                "image_base64": base64.b64encode(raw_bytes).decode("ascii"),
+                "mime_type": "image/jpeg",
+                "image_width": img_w,
+                "image_height": img_h,
+                "screen_width": screen["width"],
+                "screen_height": screen["height"],
+                "active_window": active,
+                "focused_element": ui.get("focused"),
+                "ui_elements": ui.get("elements") or [],
+                "_pil_image": pil_image,
+            }
+
         ps = (
             "try {"
             "  Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class XyDpi { [DllImport(\"user32.dll\")] public static extern bool SetProcessDpiAwarenessContext(IntPtr v); [DllImport(\"user32.dll\")] public static extern bool SetProcessDPIAware(); }' -ErrorAction SilentlyContinue;"
@@ -193,10 +339,16 @@ class WindowsDesktopAdapter(DesktopAdapter):
             "$ms.Dispose();"
             "$out | ConvertTo-Json -Compress"
         )
-        proc = subprocess.run(
-            ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15,
-        )
+        run_kwargs: dict[str, Any] = {
+            "capture_output": True,
+            "text": True,
+            "encoding": "utf-8",
+            "errors": "replace",
+            "timeout": 15,
+        }
+        if os.name == "nt":
+            run_kwargs["creationflags"] = _CREATE_NO_WINDOW
+        proc = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", ps], **run_kwargs)
         if proc.returncode != 0 or not proc.stdout.strip():
             raise DesktopRpcError("screen_capture_failed", proc.stderr.strip() or "Windows 截屏失败。")
         data = json.loads(proc.stdout.strip())
@@ -214,22 +366,39 @@ class WindowsDesktopAdapter(DesktopAdapter):
         }
 
     def clipboard_get(self) -> dict[str, str]:
+        native = _win32_clipboard_get()
+        if native is not None:
+            return {"text": native[:10000], "truncated": str(len(native) > 10000).lower()}
         ps = "[Console]::OutputEncoding = [Text.Encoding]::UTF8; Get-Clipboard -Raw"
-        proc = subprocess.run(
-            ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=5,
-        )
+        run_kwargs: dict[str, Any] = {
+            "capture_output": True,
+            "text": True,
+            "encoding": "utf-8",
+            "errors": "replace",
+            "timeout": 5,
+        }
+        if os.name == "nt":
+            run_kwargs["creationflags"] = _CREATE_NO_WINDOW
+        proc = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", ps], **run_kwargs)
         if proc.returncode != 0:
             raise DesktopRpcError("clipboard_failed", proc.stderr.strip() or "读取剪贴板失败。")
         text = proc.stdout.rstrip("\r\n")
         return {"text": text[:10000], "truncated": str(len(text) > 10000).lower()}
 
     def clipboard_set(self, text: str) -> dict[str, Any]:
+        if _win32_clipboard_set(text):
+            return {"ok": True, "length": len(text)}
         ps = "[Console]::InputEncoding = [Text.Encoding]::UTF8; $t = [Console]::In.ReadToEnd(); Set-Clipboard -Value $t"
-        proc = subprocess.run(
-            ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps],
-            input=text, capture_output=True, text=True, encoding="utf-8", timeout=5,
-        )
+        run_kwargs: dict[str, Any] = {
+            "input": text,
+            "capture_output": True,
+            "text": True,
+            "encoding": "utf-8",
+            "timeout": 5,
+        }
+        if os.name == "nt":
+            run_kwargs["creationflags"] = _CREATE_NO_WINDOW
+        proc = subprocess.run(["powershell", "-NoProfile", "-NonInteractive", "-Command", ps], **run_kwargs)
         if proc.returncode != 0:
             raise DesktopRpcError("clipboard_failed", proc.stderr.strip() or "写入剪贴板失败。")
         return {"ok": True, "length": len(text)}

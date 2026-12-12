@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import base64
+import inspect
 import json
 import logging
 import os
@@ -43,9 +44,10 @@ def _capture_som_screenshot(adapter: DesktopAdapter, params: dict | None = None)
         max_height=int(opts.get("max_height") or 640),
         quality=int(opts.get("quality") or 65),
     )
-    if opts.get("som", True) and shot.get("image_base64") and shot.get("ui_elements"):
+    pil_image = shot.pop("_pil_image", None) if isinstance(shot, dict) else None
+    if opts.get("som", True) and (shot.get("image_base64") or pil_image is not None) and shot.get("ui_elements"):
         try:
-            raw_bytes = base64.b64decode(shot["image_base64"])
+            raw_bytes = b"" if pil_image is not None else base64.b64decode(shot["image_base64"])
             som_bytes, annotated = annotate_screenshot_som(
                 raw_bytes,
                 shot["ui_elements"],
@@ -53,6 +55,7 @@ def _capture_som_screenshot(adapter: DesktopAdapter, params: dict | None = None)
                 image_height=int(shot.get("image_height") or shot.get("height") or 0),
                 screen_width=int(shot.get("screen_width") or 0),
                 screen_height=int(shot.get("screen_height") or 0),
+                pil_image=pil_image,
             )
             if annotated:
                 shot["som_image_base64"] = base64.b64encode(som_bytes).decode("ascii")
@@ -119,18 +122,34 @@ def execute_rpc(
         if not allow_gui:
             raise DesktopRpcError("gui_disabled", "该桌面节点已启动 --no-gui，禁止鼠标与键盘自动化。")
         gui_action = str(params.get("action") or "")
-        res = adapter.gui_action(
-            gui_action,
-            x=params.get("x"),
-            y=params.get("y"),
-            text=params.get("text"),
-            keys=params.get("keys"),
-            scroll_y=int(params.get("scroll_y") or 0),
-            submit=bool(params.get("submit")),
-            **({"wait_seconds": params.get("wait_seconds", 1.5)} if gui_action == "wait" else {}),
-        )
+        capture_after = bool(params.get("capture_after", True))
+        gui_kwargs: dict = {
+            "x": params.get("x"),
+            "y": params.get("y"),
+            "text": params.get("text"),
+            "keys": params.get("keys"),
+            "scroll_y": int(params.get("scroll_y") or 0),
+            "submit": bool(params.get("submit")),
+        }
+        if gui_action == "wait":
+            gui_kwargs["wait_seconds"] = params.get("wait_seconds", 1.5)
+        skipped_readback = False
+        if capture_after and gui_action not in {"focus_window", "wait"}:
+            try:
+                if "_readback" in inspect.signature(adapter.gui_action).parameters:
+                    gui_kwargs["_readback"] = False
+                    skipped_readback = True
+            except (TypeError, ValueError):
+                pass
+        res = adapter.gui_action(gui_action, **gui_kwargs)
         settle = 0.0 if gui_action == "wait" else 0.45
-        return _attach_after_screenshot(adapter, res, params, settle)
+        out = _attach_after_screenshot(adapter, res, params, settle)
+        if skipped_readback and "after_screenshot" not in out:
+            try:
+                out = {**out, **adapter.post_action_readback()}
+            except Exception:
+                pass
+        return out
     if action == "run_command":
         if not allow_shell:
             raise DesktopRpcError("shell_disabled", "该桌面节点已启动 --no-shell，禁止执行终端命令。")

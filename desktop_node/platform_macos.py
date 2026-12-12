@@ -4,6 +4,7 @@ from __future__ import annotations
 import base64
 import ctypes
 import ctypes.util
+from io import BytesIO
 import os
 from pathlib import Path
 import plistlib
@@ -195,6 +196,9 @@ class MacOSDesktopAdapter(DesktopAdapter):
             )
         screen = self.screen_size()
         active = self.active_window()
+        max_w = max(320, min(int(max_width), 1920))
+        max_h = max(240, min(int(max_height), 1200))
+        q = max(40, min(int(quality), 95))
         tmp_path: Path | None = None
         try:
             with tempfile.NamedTemporaryFile(prefix="xd-shot-", suffix=".jpg", delete=False) as handle:
@@ -205,22 +209,25 @@ class MacOSDesktopAdapter(DesktopAdapter):
             )
             if proc.returncode != 0 or not tmp_path.exists() or tmp_path.stat().st_size == 0:
                 raise DesktopRpcError("screen_capture_denied", "macOS 截屏失败：请在 系统设置 -> 隐私与安全性 -> 录屏 中授权。")
-            w, h = self._sips_size(tmp_path)
-            max_w = max(320, min(int(max_width), 1920))
-            max_h = max(240, min(int(max_height), 1200))
-            if w > max_w or h > max_h:
-                ratio = min(max_w / max(w, 1), max_h / max(h, 1))
-                target_w = max(1, round(w * ratio))
-                target_h = max(1, round(h * ratio))
-                subprocess.run(
-                    ["sips", "--resampleHeightWidth", str(target_h), str(target_w),
-                     "-s", "formatOptions", str(max(40, min(int(quality), 95))), str(tmp_path)],
-                    capture_output=True, text=True, timeout=10,
-                )
+            pil_result = self._encode_with_pillow(tmp_path, max_w, max_h, q)
+            pil_image = None
+            if pil_result is not None:
+                raw, w, h, pil_image = pil_result
+            else:
                 w, h = self._sips_size(tmp_path)
-            raw = tmp_path.read_bytes()
+                if w > max_w or h > max_h:
+                    ratio = min(max_w / max(w, 1), max_h / max(h, 1))
+                    target_w = max(1, round(w * ratio))
+                    target_h = max(1, round(h * ratio))
+                    subprocess.run(
+                        ["sips", "--resampleHeightWidth", str(target_h), str(target_w),
+                         "-s", "formatOptions", str(q), str(tmp_path)],
+                        capture_output=True, text=True, timeout=10,
+                    )
+                    w, h = self._sips_size(tmp_path)
+                raw = tmp_path.read_bytes()
             ui = self.ui_tree()
-            return {
+            result: dict[str, Any] = {
                 "image_base64": base64.b64encode(raw).decode("ascii"),
                 "mime_type": "image/jpeg",
                 "image_width": w,
@@ -231,9 +238,36 @@ class MacOSDesktopAdapter(DesktopAdapter):
                 "focused_element": ui.get("focused"),
                 "ui_elements": ui.get("elements") or [],
             }
+            if pil_image is not None:
+                result["_pil_image"] = pil_image
+            return result
         finally:
             if tmp_path is not None:
                 tmp_path.unlink(missing_ok=True)
+
+    @staticmethod
+    def _encode_with_pillow(
+        path: Path, max_w: int, max_h: int, quality: int,
+    ) -> tuple[bytes, int, int, Any] | None:
+        try:
+            from PIL import Image
+        except ImportError:
+            return None
+        try:
+            with Image.open(path) as img:
+                rgb = img.convert("RGB")
+            w, h = rgb.size
+            if w > max_w or h > max_h:
+                ratio = min(max_w / max(w, 1), max_h / max(h, 1))
+                target_w = max(1, round(w * ratio))
+                target_h = max(1, round(h * ratio))
+                rgb = rgb.resize((target_w, target_h), Image.Resampling.LANCZOS)
+                w, h = rgb.size
+            buf = BytesIO()
+            rgb.save(buf, format="JPEG", quality=quality)
+            return buf.getvalue(), w, h, rgb
+        except Exception:
+            return None
 
     @staticmethod
     def _sips_size(path: Path) -> tuple[int, int]:

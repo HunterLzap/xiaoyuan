@@ -341,57 +341,60 @@ def _load_pil_badge_font(image_font_mod):
         return image_font_mod.load_default()
 
 
-def _annotate_pil(image_bytes: bytes, boxes: list[dict]) -> bytes | None:
+def _annotate_pil(image_bytes: bytes, boxes: list[dict], *, pil_image=None) -> bytes | None:
     if importlib.util.find_spec("PIL") is None:
         return None
     from io import BytesIO
     from PIL import Image, ImageDraw, ImageFont
 
-    with Image.open(BytesIO(image_bytes)) as img:
-        rgb = img.convert("RGB")
-        draw = ImageDraw.Draw(rgb)
-        font = _load_pil_badge_font(ImageFont)
-        placed_badges: list[tuple[float, float, float, float]] = []
+    if pil_image is not None:
+        rgb = pil_image.copy() if pil_image.mode == "RGB" else pil_image.convert("RGB")
+    else:
+        with Image.open(BytesIO(image_bytes)) as img:
+            rgb = img.convert("RGB")
+    draw = ImageDraw.Draw(rgb)
+    font = _load_pil_badge_font(ImageFont)
+    placed_badges: list[tuple[float, float, float, float]] = []
 
-        def _overlaps(cand: tuple[float, float, float, float]) -> bool:
-            cx0, cy0, cx1, cy1 = cand
-            for px0, py0, px1, py1 in placed_badges:
-                ix = min(cx1, px1) - max(cx0, px0)
-                iy = min(cy1, py1) - max(cy0, py0)
-                if ix > 6.0 and iy > 6.0:
-                    return True
-            return False
+    def _overlaps(cand: tuple[float, float, float, float]) -> bool:
+        cx0, cy0, cx1, cy1 = cand
+        for px0, py0, px1, py1 in placed_badges:
+            ix = min(cx1, px1) - max(cx0, px0)
+            iy = min(cy1, py1) - max(cy0, py0)
+            if ix > 6.0 and iy > 6.0:
+                return True
+        return False
 
-        for item in boxes:
-            col = (int(item["r"]), int(item["g"]), int(item["b"]))
-            x0, y0 = float(item["left"]), float(item["top"])
-            x1, y1 = x0 + float(item["width"]), y0 + float(item["height"])
-            draw.rectangle([x0, y0, x1, y1], outline=col, width=2)
-            label = str(item["idx"])
-            try:
-                tb = draw.textbbox((0, 0), label, font=font)
-                tw, th = float(tb[2] - tb[0]), float(tb[3] - tb[1])
-            except Exception:
-                tw, th = float(len(label) * 8), 12.0
-            bw = max(20.0, tw + 8.0)
-            bh = max(17.0, th + 4.0)
-            candidates = (
-                (max(1.0, min(rgb.width - bw - 1.0, x0)), max(1.0, y0 - bh + 2.0)),
-                (max(1.0, min(rgb.width - bw - 1.0, x1 - bw)), max(1.0, y0 - bh + 2.0)),
-                (max(1.0, min(rgb.width - bw - 1.0, x0 + 2.0)), min(rgb.height - bh - 1.0, y0 + 2.0)),
-                (max(1.0, min(rgb.width - bw - 1.0, x0)), min(rgb.height - bh - 1.0, y1 - 2.0)),
-            )
-            bx, by = candidates[0]
-            for cand_x, cand_y in candidates:
-                if not _overlaps((cand_x, cand_y, cand_x + bw, cand_y + bh)):
-                    bx, by = cand_x, cand_y
-                    break
-            placed_badges.append((bx, by, bx + bw, by + bh))
-            draw.rectangle([bx, by, bx + bw, by + bh], fill=col, outline=(255, 255, 255))
-            draw.text((bx + (bw - tw) / 2.0, by + max(1.0, (bh - th) / 2.0 - 1.0)), label, fill=(255, 255, 255), font=font)
-        buf = BytesIO()
-        rgb.save(buf, format="JPEG", quality=82)
-        return buf.getvalue()
+    for item in boxes:
+        col = (int(item["r"]), int(item["g"]), int(item["b"]))
+        x0, y0 = float(item["left"]), float(item["top"])
+        x1, y1 = x0 + float(item["width"]), y0 + float(item["height"])
+        draw.rectangle([x0, y0, x1, y1], outline=col, width=2)
+        label = str(item["idx"])
+        try:
+            tb = draw.textbbox((0, 0), label, font=font)
+            tw, th = float(tb[2] - tb[0]), float(tb[3] - tb[1])
+        except Exception:
+            tw, th = float(len(label) * 8), 12.0
+        bw = max(20.0, tw + 8.0)
+        bh = max(17.0, th + 4.0)
+        candidates = (
+            (max(1.0, min(rgb.width - bw - 1.0, x0)), max(1.0, y0 - bh + 2.0)),
+            (max(1.0, min(rgb.width - bw - 1.0, x1 - bw)), max(1.0, y0 - bh + 2.0)),
+            (max(1.0, min(rgb.width - bw - 1.0, x0 + 2.0)), min(rgb.height - bh - 1.0, y0 + 2.0)),
+            (max(1.0, min(rgb.width - bw - 1.0, x0)), min(rgb.height - bh - 1.0, y1 - 2.0)),
+        )
+        bx, by = candidates[0]
+        for cand_x, cand_y in candidates:
+            if not _overlaps((cand_x, cand_y, cand_x + bw, cand_y + bh)):
+                bx, by = cand_x, cand_y
+                break
+        placed_badges.append((bx, by, bx + bw, by + bh))
+        draw.rectangle([bx, by, bx + bw, by + bh], fill=col, outline=(255, 255, 255))
+        draw.text((bx + (bw - tw) / 2.0, by + max(1.0, (bh - th) / 2.0 - 1.0)), label, fill=(255, 255, 255), font=font)
+    buf = BytesIO()
+    rgb.save(buf, format="JPEG", quality=82)
+    return buf.getvalue()
 
 
 def _run_external_annotator(cmd_builder, image_bytes: bytes, boxes: list[dict]) -> bytes | None:
@@ -427,13 +430,14 @@ def annotate_screenshot_som(
     image_height: int,
     screen_width: int,
     screen_height: int,
+    pil_image=None,
 ) -> tuple[bytes, bool]:
     """Draw Set-of-Mark numbered bounding boxes matching ui_elements indices.
 
     Returns `(annotated_jpeg_bytes, True)` on success, or `(image_bytes, False)`
     if there are no drawable boxes or no local renderer is available.
     """
-    if not image_bytes:
+    if not image_bytes and pil_image is None:
         return image_bytes, False
     boxes = build_som_boxes(
         elements,
@@ -445,7 +449,7 @@ def annotate_screenshot_som(
     if not boxes:
         return image_bytes, False
 
-    pil_out = _annotate_pil(image_bytes, boxes)
+    pil_out = _annotate_pil(image_bytes, boxes, pil_image=pil_image)
     if pil_out:
         return pil_out, True
 
