@@ -223,9 +223,10 @@ fun XiaoyuanWebView(
                     userAgentString = "$userAgentString XiaoyuanAndroid/${BuildConfig.VERSION_NAME}"
                 }
 
+                val webViewInstance = this
                 CookieManager.getInstance().apply {
                     setAcceptCookie(true)
-                    setAcceptThirdPartyCookies(this@apply, true)
+                    setAcceptThirdPartyCookies(webViewInstance, true)
                 }
 
                 val bridge = XiaoyuanWebBridge(

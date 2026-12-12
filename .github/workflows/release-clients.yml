@@ -46,7 +46,14 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: desktop_tauri/src-tauri
-      - uses: taiki-e/install-action@cargo-tauri
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-binstall
+      - name: Install Tauri CLI v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: cargo binstall tauri-cli --version "^2" --no-confirm
       - name: Resolve version
         id: meta
         shell: bash
@@ -113,7 +120,14 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: desktop_tauri/src-tauri
-      - uses: taiki-e/install-action@cargo-tauri
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-binstall
+      - name: Install Tauri CLI v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: cargo binstall tauri-cli --version "^2" --no-confirm
       - name: Resolve version
         id: meta
         shell: bash
