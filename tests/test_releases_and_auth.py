@@ -197,6 +197,11 @@ def test_passcode_gate_ws_devices_health_desktop_shell_and_cache(tmp_path: Path)
         assert r_shell_q.status_code == 200
         assert '<html data-desktop-shell="1"' in r_shell_q.text
 
+        r_android_ua = client.get("/", headers={"User-Agent": "Mozilla/5.0 XiaoyuanAndroid/0.1.7"})
+        assert r_android_ua.status_code == 200
+        assert '<html data-android-shell="1"' in r_android_ua.text
+        assert "'unsafe-eval'" not in r_android_ua.headers.get("content-security-policy", "")
+
         r_asset = client.get("/assets/avatar-small.svg")
         assert r_asset.status_code == 200
         assert "max-age=86400" in r_asset.headers.get("cache-control", "")

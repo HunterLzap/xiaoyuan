@@ -57,18 +57,18 @@ SQLite & 文件持久化：聊天历史与消息轨迹 / 多库知识 / desktop_
   - `GET /api/insights/sessions`、`GET /api/insights/sessions/{session_id}`、`DELETE /api/insights/sessions/{session_id}` 按会话归并聊天轮次、工具调用树与每步耗时/Token/等待耗时（`first_response_ms`），支撑网页「记录 → 对话历史」左树右详「Agent 执行轨迹」视图；「记录 → 知识库」按 `kb_only=true` 过滤仅展示纯检索记录；系统错误统一脱敏存入 `system_errors`（上限 300 条）。
   - `GET /health` 暴露只读无密钥 `desktop_nodes` 列表（`node_id / display_name / platform / online / screen`），支撑公网「设备 → 电脑」只读节点状态展示；真实配对令牌管理与截屏预览仅允许本机回环访问，配置公网代理时返回 403。
 
-## 5. 多端客户端、口令门禁与发版体系（已实现）
+## 5. “一源多薄壳”客户端、口令门禁与发版体系（已实现，`v0.2.0`）
 
-- **轻量桌面伴侣壳（`desktop_app/`，Mac / Windows）**：单进程内嵌 `desktop_node` 与系统托盘 3 档开关/急停，主窗口直连云端工作台（`private_mode=False` 持久化 Cookie、`XiaoyuanDesktop` UA + `?desktop_shell=1` 无闪烁隐藏「获取应用」按钮、`run_js` 兼容严格 CSP），内置全局快捷键悬浮条（`⌥+Space` / `Alt+Space` Quick Bar）、操控中「暂停接管 / 继续操控」（`POST /api/desktop/pause`）、高敏应用家族隔离护栏（普通 10 分钟租约不绕过高敏应用）、系统权限自检、开机自启与 SHA-256 校验自更新器。
-- **Android 原生客户端（`android/`，Kotlin + Jetpack Compose）**：原生实现对话/SSE、按住说话实时语音（OkHttp WS + `PcmRecorder`/`PcmStreamPlayer` + `VoicePlaybackService` 前台续播）、30 天持久化 Cookie 门禁与离线重试页、审批卡片（10 分钟免问）、知识库/设备/记录/设置及云端版本检查。
-- **30 天访问口令与三端自动发版（`releases.py` + `main.py` + `.github/workflows/release-clients.yml`）**：`PasscodeGate` 以 30 天 `HttpOnly` HMAC Cookie 保护工作台、API、`/api/voice/realtime` WS 与下载页，并为移动下载器签发 5 分钟下载票据；`ReleaseStore` 支持流式上传校验、每平台保留最近 3 版与回滚；推 `v*` 标签由 GitHub Actions 自动构建 Mac / Windows / Android 安装包并上传至云端。
+- **Tauri v2 桌面伴侣壳 + 独立无头 Sidecar（`desktop_tauri/` + `desktop_node/sidecar.py`，Mac / Windows）**：Rust 薄壳提供原生系统托盘（3 档开关/暂停接管/急停/自启/检查更新）、全局快捷键悬浮条（macOS `⌥+Space` / Windows `Alt+Shift+Space` Quick Bar，原生 `WebviewWindow::eval` 直调 `window.xiaoyuanSubmitPrompt` 不受 CSP 限制）、持久 `webview_storage`（保留 30 天 Cookie）、`XiaoyuanDesktop` UA + `?desktop_shell=1` 零闪烁隐藏「获取应用」与本地 `setup`/`quickbar` 最小 IPC 能力隔离；通过 stdin/stdout NDJSON 管理独立无头 `xiaoyuan-node` 进程（仅依赖 `websockets` + `pillow`，EOF 优雅退出杜绝孤儿进程，旧版 `desktop_app/` 保留兼容参考）。
+- **Android WebView 薄壳 + 原生语音保活（`android/`，Kotlin + Jetpack Compose）**：全屏 WebView 直接承载云端工作台（UA 含 `XiaoyuanAndroid` 配合后端首屏注入 `data-android-shell="1"` 零闪烁隐藏「获取应用」），与 `PersistentCookieJar` 按基路径双向同步 30 天 `HttpOnly` Cookie；通过 `window.XiaoyuanAndroid` 桥接原生 `voice/`（16k/24k `PcmRecorder`/`PcmStreamPlayer`/`VoiceTurnClient`/`VoicePlaybackService` 锁屏续播 + `PttHoldButton` + `BackHandler`）与端内检查更新，回合完成自动调用 `window.xiaoyuanRefreshSession`。
+- **30 天访问口令与三端自动发版（`releases.py` + `main.py` + `.github/workflows/release-clients.yml`）**：`PasscodeGate` 以 30 天 `HttpOnly` HMAC Cookie 保护工作台、API、`/api/voice/realtime` WS 与下载页，并为移动下载器签发 5 分钟下载票据；`ReleaseStore` 支持流式上传校验、每平台保留最近 3 版与回滚；GitHub Actions 支持 `workflow_dispatch(upload=false)` 干跑验证与 `v*` 标签自动构建 Mac / Windows (Tauri v2 + sidecar) / Android 安装包并上传云端。
 - **纯浅色 3 套外观与全端形象**：`appearance.css` 提供经典 / 悬浮岛 / 瑞士网格 3 套纯浅色外观；工作台空态集成零依赖 WebGL 2.5D `bot-avatar`，语音模式接入与硬件同源的 15 态透明精灵表（均随隐藏/后台自动暂停省电）。
 
 ## 6. 保留机制与后续演进（尚未实施）
 
 - **转写后选工具模式**：`AI_RT_DEFER_RESPONSE_UNTIL_TRANSCRIPT=true`（非手动实时语音等待完整转写并校验 `session.updated` 后再发 `response.create`）保留为可选项，默认维持原 `server_vad` 自动响应以保证首声速度；实机复杂音频环境验证仍待后续完成。
 - **固件动画与设备声音链**：新表情/动画实验代码留在 Git 工作树固件目录，不并入稳定服务发布；稳定链保留 60ms Opus、播放参考/AEC、`stream_epoch` 迟到隔离。
-- **中长期架构演进方向（规划中，未实施）**：桌面壳评估迁移至 Tauri v2 + 进程内原生控制守护进程；Android 评估收敛为 WebView 薄壳 + 保留原生 `voice/` 音频保活桥接以降低单人多端维护成本。
+- **后续可选优化（尚未实施）**：将 `desktop_node` 截屏/控件树从子进程迁为进程内原生 API（压低单步操控延迟至 <150ms）；将 `backend/app/main.py` 拆分为领域 `APIRouter`、前端 `app.js` 拆分为原生 ES Modules 或 Vite+Preact。
 
 ## 7. 参考资料
 

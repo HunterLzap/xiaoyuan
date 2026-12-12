@@ -2,6 +2,21 @@
 
 更新时间：2026-12-13。**本文件是实跑/测试结果的唯一索引，不是当前执行清单**；当前版本、任务与暂停事项只看 [START](../START.md)。下方按时间保留过程，不删除早期失败，也不把旧“当前/下一步/未部署”当现行要求。
 
+## 阶段 2A/2B：“一源多薄壳”重构（Android WebView 薄壳 + Tauri v2 桌面薄壳与无头 Sidecar，2026-12-13，目标版本 `v0.2.0`，待提交与 CI 干跑）
+
+- **阶段 2A（Android WebView 薄壳 + 原生语音保活 + Web/后端零闪烁契约）**：
+  - **后端与 Web 端（`backend/app/main.py`、`paths.js`、`app.js`、`app.css`）**：`app_page()` 对 `XiaoyuanAndroid` UA 首屏注入 `data-android-shell="1"`（不放宽 CSP）；前端检测 `window.XiaoyuanAndroid` / UA 隐藏 `#get-app-link`；捕获阶段拦截 `#voice-toggle` 调 `window.XiaoyuanAndroid.openNativeVoice(state.active)` 并暴露 `window.xiaoyuanRefreshSession(sessionId)` / `window.xiaoyuanGetCurrentSessionId()`。
+  - **Android 端（`android/**`）**：删除 38 个重复页面/ViewModel/DTO/旧单测文件（净删减 ~8,100+ 行，剩余 22 主源码 + 7 单测）；落地全屏 `XiaoyuanWebView`（`buildConfig=true`、`XiaoyuanAndroid/<ver>` UA、文件上传、下载外跳、离线兜底）、与 `PersistentCookieJar` 按基路径双向同步 30 天 `HttpOnly` Cookie（含 RFC 6265 最前优先与写入前去重）、`XiaoyuanWebBridge`、`NativeVoiceSheet`（含 `BackHandler`）及保留完整原生 `voice/` 音频与锁屏保活链。
+- **阶段 2B（Tauri v2 Rust 薄壳 + 极简无头 Sidecar + CI 干跑开关）**：
+  - **无头 Sidecar（`desktop_node/sidecar.py`、`build_sidecar.py`、`requirements-node.txt`、`overlay.py`）**：剥离后端与 `pywebview` 依赖（仅 `websockets`、`pillow`）；实现 stdin/stdout NDJSON 双向状态/命令协议与 EOF 优雅退出；修复 Windows sidecar 移除 `--noconsole` 以保管道读写可靠（由 `sidecar.rs` 与 `overlay.py` 统一用 `CREATE_NO_WINDOW=0x08000000` 隐藏窗口）。
+  - **Tauri v2 薄壳（`desktop_tauri/`，`desktop_app/version.py` 升至 `0.2.0`）**：纯静态 `ui/{setup,quickbar}.html` + Rust `src-tauri/src/{main,lib,config,permissions,sidecar,tray,updater}.rs`（无缝读取 `~/.xiaoyuan/desktop_client.json`、持久 `webview_storage`、原生系统托盘、macOS `⌥+Space` / Win `Alt+Shift+Space` 全局热键 Quick Bar、原生 `eval` 绕开 CSP、仅对本地 `setup`/`quickbar` 开放 IPC、`Info.plist` 权限说明与双端 SHA-256 自更新）；配套 `desktop_tauri/package_release.py`（版本同步与嵌 sidecar 打包/ad-hoc 重签）。
+  - **CI 升级（`.github/workflows/release-clients.yml`）**：macOS/Windows 接入 Rust stable + `rust-cache` + `cargo-tauri` v2 编译与 `build_sidecar.py` / `package_release.py` 打包；新增 `workflow_dispatch` `upload` 布尔开关支持 `upload=false` 干跑留存 artifact。
+- **Mac 本机最终验证结果（Darwin `.venv` Python 3.12.13）**：
+  - `.venv/bin/python scripts/lint_incremental.py`：通过（`ruff=8, pyright=118, baseline=146, new=0`）。
+  - `.venv/bin/pytest tests/test_releases_and_auth.py tests/test_desktop_app.py tests/test_desktop_bridge.py tests/test_realtime_failures.py -q`：**68 passed, 8 subtests passed**。
+  - `node --check backend/app/{paths,app}.js`、`python -m py_compile desktop_node/*.py desktop_tauri/package_release.py backend/app/main.py`、`ruby -ryaml` 解析 `.github/workflows/release-clients.yml`、`desktop_node.sidecar` 真实子进程 NDJSON/EOF 测试、Android 29 份 Kotlin 文件静态导入/语法复核及 Tauri v2 Rust 源码全量人工+官方文档 API 核验：全部通过。
+- **尚未验证（需后续执行）**：GitHub Actions 干跑编译验证（macOS ARM64 / Windows x64 `cargo tauri build` + Android `./gradlew testDebugUnitTest assembleDebug`）、云端部署最新 `main`、以及三端真机实测。
+
 ## 全端 P0/P1 安全、稳定性与跨端契约修复（2026-12-13，目标版本 `v0.1.7`，本地验证通过、待提交与上云）
 
 - **跨端与安全核心修复（继 `48d029c`→`03e9696` 引入口令门禁、三端发版与 Android 客户端后的首轮全端审计与集中修复）**：

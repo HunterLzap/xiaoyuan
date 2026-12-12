@@ -1,0 +1,9 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Local setup and quickbar IPC permissions for Xiaoyuan Desktop",
+  "windows": ["setup", "quickbar"],
+  "permissions": [
+    "core:default"
+  ]
+}

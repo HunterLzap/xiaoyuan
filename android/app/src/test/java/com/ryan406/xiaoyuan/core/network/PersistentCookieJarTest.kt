@@ -58,4 +58,38 @@ class PersistentCookieJarTest {
         jar.clear()
         assertTrue(jar.loadForRequest(apiUrl).isEmpty())
     }
+
+    @Test
+    fun `imports WebView cookie header for OkHttp with base path, HttpOnly, and first-wins precedence`() {
+        val store = InMemoryCookieStore()
+        val baseUrl = "https://ryan406.online/xiaoyuan".toHttpUrl()
+        val wsUrl = "https://ryan406.online/xiaoyuan/api/voice/realtime".toHttpUrl()
+
+        val jar = PersistentCookieJar(store)
+        // RFC 6265：更长路径（最新 Cookie）排在前面，同名旧值在后不得覆盖新值
+        jar.importFromWebViewCookieHeader(baseUrl, "xy_access=new-token-456; xy_access=old-token-123; theme=light")
+
+        val wsCookies = jar.loadForRequest(wsUrl)
+        assertEquals(2, wsCookies.size)
+        val accessCookie = wsCookies.first { it.name == "xy_access" }
+        assertEquals("new-token-456", accessCookie.value)
+        assertEquals("/xiaoyuan", accessCookie.path)
+        assertTrue(accessCookie.httpOnly)
+        assertTrue(accessCookie.secure)
+
+        val exported = jar.exportCookieHeadersFor(baseUrl)
+        assertEquals(2, exported.size)
+        assertTrue(
+            exported.any { header ->
+                val lower = header.lowercase()
+                header.startsWith("xy_access=new-token-456") &&
+                    lower.contains("path=/xiaoyuan") &&
+                    lower.contains("httponly")
+            },
+        )
+
+        // 模拟网页端退出登录（CookieManager 返回空）
+        jar.importFromWebViewCookieHeader(baseUrl, "")
+        assertTrue(jar.loadForRequest(wsUrl).isEmpty())
+    }
 }

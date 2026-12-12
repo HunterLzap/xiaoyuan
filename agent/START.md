@@ -6,7 +6,7 @@
 
 | 对象 | 当前状态 | 说明 |
 | --- | --- | --- |
-| 代码基线（`main` 工作树） | Mac 开发（双推 Gitee + GitHub，客户端目标版本 `v0.1.7` 待提交发版） | 在 `v0.1.6`（含 Phase 1/2A/2B、全端视觉形象统一、30 天口令与三端发版）基础上，已完成全端第一阶段 P0/P1 安全、稳定性与跨端契约修复（待提交推送、云端部署与打 `v0.1.7` 标签触发 Actions 构建） |
+| 代码基线（`main` 工作树） | Mac 开发（双推 Gitee + GitHub，阶段 2A/2B 目标版本 `v0.2.0` 待提交与 CI 干跑） | 已完成“一源多薄壳”重构：Android 收敛为全屏 WebView 工作台 + 原生 16k/24k 语音与锁屏保活（净删 ~8,100+ 行）；桌面端落地 Tauri v2 (Rust) 薄壳 `desktop_tauri/` + 极简无头 `desktop_node/sidecar.py`（CI 已切至 Tauri v2 + `upload` 干跑开关），待提交推送、云端部署与 Actions 干跑/打 `v0.2.0` 发版 |
 | 云端生产 | `47.112.16.195`（`https://ryan406.online/xiaoyuan/`） | `/opt/xiaodan/current` 挂载 `/opt/xiaodan/shared/{.env,data,logs,models}`，通过 `deploy/release_from_git.sh` 从只读镜像仓原子更新（已上线 `v0.1.6` 客户端分发与口令门禁，`v0.1.7` 后端与前端待推云发布） |
 | Windows 端 | `E:\xiaodan`（`main` 跟踪 `origin/main`） | 保留本机 `.env`、`data/` 与虚拟环境，负责本地音频、Windows 节点与真机联调 |
 | 硬件设备 | AtomS3R + Echo Base（已配对并接云） | 沿用现有固件（2.2.6 / `5ccb283` 基线），本阶段未修改或重刷固件 |
@@ -32,16 +32,16 @@
    - **网页语音模式动态形象**：接入与 AtomS3R 硬件 100% 同源的 15 态纯透明无框精灵表播放器（`backend/app/assets/hw_sprites/*.png`，12.5 FPS），说话保持稳定笑眼 + 小嘴平滑开合，异常改为柔和眨眼 + 闪烁 `!`，底部 `#voice-stage` 实时展示各状态文字。
    - **全端静态图标统一**：浏览器 Favicon、侧栏/语音左上角、对话消息头像、桌面壳配对页/悬浮条/macOS 菜单栏模板图标/Windows 托盘/Mac `.icns` & Win `.ico` 统一为极简圆润猫猫头胶囊眼单色剪影（纯透明无外框底板）。
    - **硬件素材规范留底**：AtomS3R 21 态情绪与 15 态 4 列精灵表归档至 `firmware/assets/xiaoyuan_v2/`（全部 ≤ 4.63 KB、全帧严格位于 `y=20..102` 安全区，仅留底不编译不刷机）。
-6. **30 天访问口令、云端版本管理器、Android 客户端与三端自动发版（云端已上线 `v0.1.6`，工作树准备 `v0.1.7`）**：
-   - 云端已启用 `AI_WEB_ACCESS_PASSCODE`（30 天 `HttpOnly` Cookie + 5 分钟签名下载票据，覆盖工作台、下载与 `/api/voice/realtime` WS）及 `AI_RELEASE_UPLOAD_TOKEN`（保护版本上传与回滚），右上角「获取应用」进入 `/download` 下载页（Mac / Windows / Android APK 扫码）。
-   - `v0.1.7` 工作树已完成全端 P0/P1 安全与稳定性集中修复：补齐实时语音 WS 口令门禁与 `/devices` 保护、修复高敏应用护栏被租约绕过与暂停切 `off` 死锁、修复桌面托盘绑定/macOS 悬浮条死锁/Cookie 持久化/CSP 与 Windows `--onefile` HUD/注入漏洞、修复 Android `/sessions` 冷启动免登与知识库弹窗死锁等（本地 101 项回归与增量 Lint 全绿，详见 [progress](docs/progress.md)）。
-   - **后续更新与发版规则（详见 [operations.md](docs/operations.md) 第 8 节）**：仅改网页/后端只需推 `main` + 云端跑 `release_from_git.sh`；改了 `desktop_app/`、`desktop_node/` 或 `android/` 时，同步更新 `desktop_app/version.py`、推 `main` 并打 `v*` 标签推送即可自动触发 GitHub Actions 三端编译上传云端与各端自更新。
+6. **30 天访问口令、云端版本管理器与“一源多薄壳”多端架构（云端已上线 `v0.1.6`/`v0.1.7`，工作树准备 `v0.2.0`）**：
+   - 云端启用 `AI_WEB_ACCESS_PASSCODE`（30 天 `HttpOnly` Cookie + 5 分钟签名下载票据，覆盖工作台、下载与 `/api/voice/realtime` WS）及 `AI_RELEASE_UPLOAD_TOKEN`（保护版本上传与回滚），右上角「获取应用」进入 `/download` 下载页（Mac / Windows / Android APK 扫码）。
+   - `v0.2.0` 工作树落地阶段 2A/2B：① **Android（`android/`）** 收敛为全屏 WebView 承载云端工作台 + 保留原生 `voice/`（16k/24k 音频流与锁屏前台保活）+ 30 天 Cookie 双向同步 + `window.XiaoyuanAndroid` 原生桥 + 端内检查更新（净删 ~8,100+ 行）；② **桌面端（`desktop_tauri/` + `desktop_node/sidecar.py`）** 迁移至 Tauri v2 Rust 薄壳（持久 `webview_storage`、原生系统托盘、全局快捷键 Quick Bar、原生更新对话框与 SHA-256 自更新）+ 独立无头 `xiaoyuan-node` sidecar（彻底剥离后端与 `pywebview` 依赖）；③ **CI（`.github/workflows/release-clients.yml`）** 切至 Tauri v2 构建并新增 `upload=false` 干跑开关。
+   - **后续更新与发版规则（详见 [operations.md](docs/operations.md) 第 8 节）**：仅改网页/后端只需推 `main` + 云端跑 `release_from_git.sh`；改了桌面端或 `android/` 时，推 `main` 后可先用 `workflow_dispatch`（`upload=false`）干跑验证三端编译，再打 `v*` 标签推送自动构建并上传云端。
 
 ## 3. 待实机 / 待落地与暂缓事项
 
 - **下一步近期事项（见 [roadmap](docs/roadmap.md)）**：
-  - **提交推送、云端发布与打 `v0.1.7` 标签**：将当前 `v0.1.7` 全端修复提交推送至双端仓库，云端执行 `deploy/release_from_git.sh`（验证带 `X-Assistant-Admin` 的 `/health` 探活与 `models/` 软链），并推送 `v0.1.7` 标签触发 GitHub Actions 编译三端安装包（Android Gradle 单测 + APK、macOS/Windows zip）。
-  - **三端真机验收**：复验桌面端重启保留 30 天 Cookie / Quick Bar / 托盘实时状态 / Windows DPI 与 HUD、Android 端冷启动免登录 / 审批拒绝 / 语音尾音与键盘适配、语音与网页跨通道即时打断电脑操控、AtomS3R 硬件真机连续对话，以及云端每日独立自动备份定时任务与恢复校验。
+  - **提交推送、Actions 干跑验证与云端发布**：提交 `v0.2.0` 阶段 2A/2B 代码并双推 `main`，先以 `workflow_dispatch(upload=false)` 干跑验证 GitHub Actions 三端（macOS ARM64 Tauri v2 + sidecar、Windows x64 Tauri v2 + sidecar、Android Gradle 单测 + APK）100% 编绿，随后云端跑 `release_from_git.sh` 并打 `v0.2.0` 标签正式发版。
+  - **三端真机验收**：复验 Tauri v2 桌面端重启保留 30 天 Cookie / Quick Bar / 托盘实时状态 / sidecar NDJSON 联动 / Windows 无黑框与自更新、Android WebView 零闪烁隐藏按钮 / Cookie 双向同步 / 原生语音面板与物理返回键 / 会话自动刷新、AtomS3R 硬件真机连续对话，以及云端每日独立自动备份定时任务与恢复校验。
 - **用户明确暂缓**：云端语音回复整段随机卡顿暂不排查；固件新表情/动画实验暂不接入与重刷。
 
 ## 4. 接手操作边界

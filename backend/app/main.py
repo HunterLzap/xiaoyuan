@@ -288,8 +288,13 @@ def create_app(settings: Settings | None = None, provider: ChatProvider | None =
         )
         if request is not None:
             ua = request.headers.get("user-agent") or ""
+            attrs = []
             if "XiaoyuanDesktop" in ua or request.query_params.get("desktop_shell") == "1":
-                html = html.replace("<html ", '<html data-desktop-shell="1" ', 1)
+                attrs.append('data-desktop-shell="1"')
+            if "XiaoyuanAndroid" in ua:
+                attrs.append('data-android-shell="1"')
+            if attrs:
+                html = html.replace("<html ", f"<html {' '.join(attrs)} ", 1)
         return HTMLResponse(html, headers={"Cache-Control": "no-cache"})
     allowed_hosts = ["localhost", "127.0.0.1", "[::1]"]
     if startup_config.public_origin:

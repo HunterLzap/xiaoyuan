@@ -11,6 +11,14 @@ const _markDesktopShell = () => {
       document.documentElement.dataset.desktopShell = "1";
       sessionStorage.setItem("xiaoyuan.desktopShell", "1");
     }
+    const isAndroid = document.documentElement.dataset.androidShell === "1"
+      || Boolean(window.XiaoyuanAndroid)
+      || /XiaoyuanAndroid/i.test(navigator.userAgent || "")
+      || sessionStorage.getItem("xiaoyuan.androidShell") === "1";
+    if (isAndroid) {
+      document.documentElement.dataset.androidShell = "1";
+      sessionStorage.setItem("xiaoyuan.androidShell", "1");
+    }
   } catch { /* ignore */ }
 };
 _markDesktopShell();
@@ -934,6 +942,39 @@ window.xiaoyuanSubmitPrompt = (text) => {
 window.addEventListener("xiaoyuan:quickbar-submit", (event) => {
   if (event?.detail) window.xiaoyuanSubmitPrompt(event.detail);
 });
+window.xiaoyuanGetCurrentSessionId = function () {
+  return String(state.active || "");
+};
+window.xiaoyuanRefreshSession = async function (sessionId) {
+  if (state.busy) return false;
+  const requested = typeof sessionId === "string" ? sessionId.trim() : "";
+  try {
+    await loadSessions();
+    const targetId = requested || state.active || state.sessions[0]?.session_id || "";
+    if (targetId && (!requested || !state.active || requested === state.active || !state.detail)) {
+      const detail = await request(`/sessions/${encodeURIComponent(targetId)}`);
+      state.active = targetId;
+      state.detail = detail;
+      remember("atoms3r.active", targetId);
+      if (state.view === "chat") {
+        el("view-title").textContent = state.detail?.title || "小圆";
+        document.title = `${state.detail?.title || "小圆"} · 小圆`;
+      }
+      renderSessions();
+      renderMessages();
+    }
+    return true;
+  } catch {
+    return false;
+  }
+};
+el("voice-toggle")?.addEventListener("click", (event) => {
+  if (window.XiaoyuanAndroid && typeof window.XiaoyuanAndroid.openNativeVoice === "function") {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    window.XiaoyuanAndroid.openNativeVoice(String(state.active || ""));
+  }
+}, true);
 function configPayload() {
   const draft = connectionPayload();
   for (const id of ["tts_base_url", "tts_api_key", "tts_use_text_connection"]) delete draft[id];

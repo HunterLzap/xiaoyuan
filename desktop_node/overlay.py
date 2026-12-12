@@ -357,14 +357,16 @@ class ScreenOverlayHUD:
             self._failed = True
             return None
         try:
-            self._proc = subprocess.Popen(
-                cmd,
-                stdin=subprocess.PIPE,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                text=True,
-                encoding="utf-8",
-            )
+            popen_kwargs: dict = {
+                "stdin": subprocess.PIPE,
+                "stdout": subprocess.DEVNULL,
+                "stderr": subprocess.DEVNULL,
+                "text": True,
+                "encoding": "utf-8",
+            }
+            if platform.system().lower() == "windows":
+                popen_kwargs["creationflags"] = 0x08000000  # CREATE_NO_WINDOW
+            self._proc = subprocess.Popen(cmd, **popen_kwargs)
             return self._proc
         except OSError as error:
             logger.debug("HUD launch failed: %s", error)

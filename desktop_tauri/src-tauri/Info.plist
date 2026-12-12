@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>NSMicrophoneUsageDescription</key>
+  <string>小圆需要访问麦克风以进行实时语音对话。</string>
+  <key>NSScreenCaptureUsageDescription</key>
+  <string>小圆需要屏幕录制权限以查看当前窗口并辅助完成桌面任务。</string>
+  <key>NSAccessibilityUsageDescription</key>
+  <string>小圆需要辅助功能权限以识别界面控件并执行授权后的鼠标键盘操作。</string>
+  <key>NSAppleEventsUsageDescription</key>
+  <string>小圆需要自动化权限以切换并读取当前前台应用窗口。</string>
+</dict>
+</plist>

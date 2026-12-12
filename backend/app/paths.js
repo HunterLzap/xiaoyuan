@@ -14,6 +14,14 @@
         document.documentElement.dataset.desktopShell = "1";
         sessionStorage.setItem("xiaoyuan.desktopShell", "1");
       }
+      const isAndroid = document.documentElement.dataset.androidShell === "1"
+        || Boolean(window.XiaoyuanAndroid)
+        || /XiaoyuanAndroid/i.test(navigator.userAgent || "")
+        || sessionStorage.getItem("xiaoyuan.androidShell") === "1";
+      if (isAndroid) {
+        document.documentElement.dataset.androidShell = "1";
+        sessionStorage.setItem("xiaoyuan.androidShell", "1");
+      }
     } catch { /* ignore */ }
   }
   markDesktopShell();

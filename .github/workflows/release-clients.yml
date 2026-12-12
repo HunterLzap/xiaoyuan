@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version (e.g. 0.1.0)"
+        description: "Release version (e.g. 0.2.0)"
         required: true
-        default: "0.1.0"
+        default: "0.2.0"
       notes:
         description: "Release notes shown in updater and /download"
         required: false
@@ -24,6 +24,11 @@ on:
           - macos
           - windows
           - android
+      upload:
+        description: "Upload built artifacts to Xiaoyuan Cloud Release Manager (set false for dry-run CI verification)"
+        required: false
+        default: true
+        type: boolean
 
 env:
   RELEASE_BASE_URL: ${{ vars.RELEASE_BASE_URL || 'https://ryan406.online/xiaoyuan' }}
@@ -37,6 +42,11 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop_tauri/src-tauri
+      - uses: taiki-e/install-action@cargo-tauri
       - name: Resolve version
         id: meta
         shell: bash
@@ -44,14 +54,37 @@ jobs:
           VER="${{ github.event.inputs.version || github.ref_name }}"
           VER="${VER#v}"
           echo "version=${VER}" >> "$GITHUB_OUTPUT"
-      - name: Install dependencies
+      - name: Install minimal sidecar dependencies
+        shell: bash
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt -r desktop_app/requirements-app.txt pyinstaller
-      - name: Build macOS ARM64 app zip
+          pip install -r desktop_node/requirements-node.txt pyinstaller
+      - name: Build headless xiaoyuan-node sidecar
+        shell: bash
         run: |
-          python desktop_app/build.py --version "${{ steps.meta.outputs.version }}" --out-dir dist_release
+          python desktop_node/build_sidecar.py --out-dir desktop_tauri/sidecar_dist
+      - name: Sync Tauri & version metadata
+        shell: bash
+        run: |
+          python desktop_tauri/package_release.py --sync-version "${{ steps.meta.outputs.version }}"
+      - name: Build Tauri v2 macOS ARM64 app
+        working-directory: desktop_tauri/src-tauri
+        shell: bash
+        run: |
+          cargo tauri build --bundles app
+      - name: Pack macOS ARM64 zip with sidecar & ad-hoc re-sign
+        shell: bash
+        run: |
+          python desktop_tauri/package_release.py --pack --version "${{ steps.meta.outputs.version }}" --sidecar-dir desktop_tauri/sidecar_dist --out-dir dist_release
+      - name: Retain artifact (dry-run mode)
+        if: github.event_name == 'workflow_dispatch' && inputs.upload == false
+        uses: actions/upload-artifact@v4
+        with:
+          name: xiaoyuan-${{ steps.meta.outputs.version }}-macos-arm64
+          path: dist_release/xiaoyuan-*-macos-arm64.zip
+          retention-days: 7
       - name: Upload to Xiaoyuan Cloud Release Manager
+        if: github.event_name == 'push' || inputs.upload != false
         env:
           UPLOAD_TOKEN: ${{ secrets.RELEASE_UPLOAD_TOKEN }}
           NOTES: ${{ github.event.inputs.notes }}
@@ -76,6 +109,11 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: desktop_tauri/src-tauri
+      - uses: taiki-e/install-action@cargo-tauri
       - name: Resolve version
         id: meta
         shell: bash
@@ -83,14 +121,37 @@ jobs:
           VER="${{ github.event.inputs.version || github.ref_name }}"
           VER="${VER#v}"
           echo "version=${VER}" >> "$GITHUB_OUTPUT"
-      - name: Install dependencies
+      - name: Install minimal sidecar dependencies
+        shell: bash
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt -r desktop_app/requirements-app.txt pyinstaller
-      - name: Build Windows x64 exe zip
+          pip install -r desktop_node/requirements-node.txt pyinstaller
+      - name: Build headless xiaoyuan-node sidecar
+        shell: bash
         run: |
-          python desktop_app/build.py --version "${{ steps.meta.outputs.version }}" --out-dir dist_release
+          python desktop_node/build_sidecar.py --out-dir desktop_tauri/sidecar_dist
+      - name: Sync Tauri & version metadata
+        shell: bash
+        run: |
+          python desktop_tauri/package_release.py --sync-version "${{ steps.meta.outputs.version }}"
+      - name: Build Tauri v2 Windows x64 binary
+        working-directory: desktop_tauri/src-tauri
+        shell: bash
+        run: |
+          cargo tauri build --no-bundle
+      - name: Pack Windows x64 zip with sidecar
+        shell: bash
+        run: |
+          python desktop_tauri/package_release.py --pack --version "${{ steps.meta.outputs.version }}" --sidecar-dir desktop_tauri/sidecar_dist --out-dir dist_release
+      - name: Retain artifact (dry-run mode)
+        if: github.event_name == 'workflow_dispatch' && inputs.upload == false
+        uses: actions/upload-artifact@v4
+        with:
+          name: xiaoyuan-${{ steps.meta.outputs.version }}-windows-x64
+          path: dist_release/xiaoyuan-*-windows-x64.zip
+          retention-days: 7
       - name: Upload to Xiaoyuan Cloud Release Manager
+        if: github.event_name == 'push' || inputs.upload != false
         env:
           UPLOAD_TOKEN: ${{ secrets.RELEASE_UPLOAD_TOKEN }}
           NOTES: ${{ github.event.inputs.notes }}
@@ -140,7 +201,15 @@ jobs:
         run: |
           chmod +x gradlew
           ./gradlew testDebugUnitTest assembleDebug -PappVersionName="${{ steps.meta.outputs.version }}"
+      - name: Retain artifact (dry-run mode)
+        if: github.event_name == 'workflow_dispatch' && inputs.upload == false
+        uses: actions/upload-artifact@v4
+        with:
+          name: xiaoyuan-${{ steps.meta.outputs.version }}-android
+          path: android/app/build/outputs/apk/**/*.apk
+          retention-days: 7
       - name: Upload to Xiaoyuan Cloud Release Manager
+        if: github.event_name == 'push' || inputs.upload != false
         env:
           UPLOAD_TOKEN: ${{ secrets.RELEASE_UPLOAD_TOKEN }}
           NOTES: ${{ github.event.inputs.notes }}
