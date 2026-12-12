@@ -50,7 +50,6 @@ jobs:
           pip install -r requirements.txt -r desktop_app/requirements-app.txt pyinstaller
       - name: Build macOS ARM64 app zip
         run: |
-          python -c "from pathlib import Path; Path('desktop_app/version.py').write_text('\"\"\"Single source of truth for Xiaoyuan desktop & client release version.\"\"\"\n\nAPP_VERSION = \"${{ steps.meta.outputs.version }}\"\n', encoding='utf-8')"
           python desktop_app/build.py --version "${{ steps.meta.outputs.version }}" --out-dir dist_release
       - name: Upload to Xiaoyuan Cloud Release Manager
         env:
@@ -62,7 +61,7 @@ jobs:
           FNAME=$(basename "$FILE")
           SHA=$(shasum -a 256 "$FILE" | awk '{print $1}')
           NOTES_ENC=$(python3 -c "import os, urllib.parse; print(urllib.parse.quote(os.environ.get('NOTES', '')))")
-          curl -fsS -X POST \
+          curl -fsS --connect-timeout 30 --max-time 600 --speed-limit 1024 --speed-time 60 --retry 2 --retry-delay 5 -X POST \
             -H "Authorization: Bearer ${UPLOAD_TOKEN}" \
             -H "X-Release-Sha256: ${SHA}" \
             -H "X-Release-Notes: ${NOTES_ENC}" \
@@ -90,7 +89,6 @@ jobs:
           pip install -r requirements.txt -r desktop_app/requirements-app.txt pyinstaller
       - name: Build Windows x64 exe zip
         run: |
-          python -c "from pathlib import Path; Path('desktop_app/version.py').write_text('\"\"\"Single source of truth for Xiaoyuan desktop & client release version.\"\"\"\n\nAPP_VERSION = \"${{ steps.meta.outputs.version }}\"\n', encoding='utf-8')"
           python desktop_app/build.py --version "${{ steps.meta.outputs.version }}" --out-dir dist_release
       - name: Upload to Xiaoyuan Cloud Release Manager
         env:
@@ -102,7 +100,7 @@ jobs:
           FNAME=$(basename "$FILE")
           SHA=$(sha256sum "$FILE" | awk '{print $1}')
           NOTES_ENC=$(python -c "import os, urllib.parse; print(urllib.parse.quote(os.environ.get('NOTES', '')))")
-          curl -fsS -X POST \
+          curl -fsS --connect-timeout 30 --max-time 600 --speed-limit 1024 --speed-time 60 --retry 2 --retry-delay 5 -X POST \
             -H "Authorization: Bearer ${UPLOAD_TOKEN}" \
             -H "X-Release-Sha256: ${SHA}" \
             -H "X-Release-Notes: ${NOTES_ENC}" \
@@ -152,7 +150,7 @@ jobs:
           FNAME="xiaoyuan-${{ steps.meta.outputs.version }}-android.apk"
           SHA=$(sha256sum "$APK" | awk '{print $1}')
           NOTES_ENC=$(python3 -c "import os, urllib.parse; print(urllib.parse.quote(os.environ.get('NOTES', '')))")
-          curl -fsS -X POST \
+          curl -fsS --connect-timeout 30 --max-time 600 --speed-limit 1024 --speed-time 60 --retry 2 --retry-delay 5 -X POST \
             -H "Authorization: Bearer ${UPLOAD_TOKEN}" \
             -H "X-Release-Sha256: ${SHA}" \
             -H "X-Release-Notes: ${NOTES_ENC}" \
