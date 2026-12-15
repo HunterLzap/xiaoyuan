@@ -3537,6 +3537,10 @@ function renderSessionTraceDetail(data) {
   const area = el("insights-detail"); area.replaceChildren();
   const sourceLabels = {text:"网页文字",voice:"网页语音",web_voice:"网页语音",device:"硬件设备",device_voice:"硬件设备"};
   el("insights-detail-meta").textContent = `${insightTime(data.started_at)} ~ ${insightTime(data.ts)} · 共 ${data.turn_count || 0} 轮`;
+  const firstTurn = Array.isArray(data.turns) && data.turns.length ? data.turns[0] : null;
+  window.__xiaoyuanLastInsightPrompt = firstTurn ? String(firstTurn.question || firstTurn.user_text || "").trim() : "";
+  const saveEvalBtn = el("insights-save-eval-btn");
+  if (saveEvalBtn) saveEvalBtn.hidden = !window.__xiaoyuanLastInsightPrompt;
   const head = node("div","insight-detail-head");
   head.append(node("h2","",data.title || "完整对话记录"));
   const meta = node("div","insight-detail-tags");
@@ -3803,7 +3807,7 @@ function insightDetailTab(key) {
   for (const button of el("insights-detail").querySelectorAll(".insight-tabs button")) button.setAttribute("aria-pressed",String(button.dataset.tab === key));
   for (const panel of el("insights-detail").querySelectorAll(".insight-tab-panel")) panel.hidden = panel.dataset.panel !== key;
 }
-el("insights-detail-back").addEventListener("click",() => {hideInsightTooltip(); el("insights-detail-view").hidden = true; el("insights-list-view").hidden = false;});
+el("insights-detail-back").addEventListener("click",() => {hideInsightTooltip(); window.__xiaoyuanLastInsightPrompt = ""; if (el("insights-save-eval-btn")) el("insights-save-eval-btn").hidden = true; el("insights-detail-view").hidden = true; el("insights-list-view").hidden = false;});
 function insightFilterValues(kind) {
   const values = {}, q = el(`insights-${kind}-q`).value.trim();
   if (q) values.q = q;
@@ -3853,17 +3857,30 @@ for (const kind of ["kb","tools","traces","errors"]) {
   el(`insights-${kind}-next`).addEventListener("click",() => loadInsightRecords(kind,insightState[kind].offset + INSIGHT_PAGE));
 }
 el("insights-refresh").addEventListener("click",loadInsights);
-let insightActiveTab = "traces", insightTipTimer = null;
+let insightActiveTab = "traces", insightLastLogTab = "traces", insightTipTimer = null;
 function showInsightTab(tab) {
-  insightActiveTab = ["traces","kb","tools","errors"].includes(tab) ? tab : "traces";
-  for (const key of ["traces","kb","tools","errors"]) {
+  insightActiveTab = ["traces","kb","tools","errors","eval"].includes(tab) ? tab : "traces";
+  if (insightActiveTab !== "eval") insightLastLogTab = insightActiveTab;
+  const isEval = insightActiveTab === "eval";
+  const logsGroup = el("insights-group-logs");
+  const logSubbar = el("insights-log-subbar");
+  if (logsGroup) logsGroup.setAttribute("aria-selected", String(!isEval));
+  if (logSubbar) logSubbar.hidden = isEval;
+  for (const key of ["traces","kb","tools","errors","eval"]) {
     const active = insightActiveTab === key;
-    el(`insights-panel-${key}`).hidden = !active;
-    el(`insights-tab-${key}`).setAttribute("aria-selected",String(active));
-    el(`insights-tab-${key}`).tabIndex = active ? 0 : -1;
+    const panel = el(`insights-panel-${key}`);
+    const tabEl = el(`insights-tab-${key}`);
+    if (panel) panel.hidden = !active;
+    if (tabEl) {
+      tabEl.setAttribute("aria-selected",String(active));
+      tabEl.classList.toggle("is-active", active);
+      tabEl.tabIndex = active ? 0 : -1;
+    }
   }
   hideInsightTooltip();
+  window.dispatchEvent(new CustomEvent("xiaoyuan:insight-tab", { detail: { tab: insightActiveTab } }));
 }
+if (el("insights-group-logs")) el("insights-group-logs").addEventListener("click", () => showInsightTab(insightLastLogTab));
 function insightTooltip() {
   let tip = document.getElementById("insight-tooltip");
   if (!tip) {
@@ -3894,13 +3911,14 @@ el("insights-tab-kb").addEventListener("click",() => showInsightTab("kb"));
 el("insights-tab-tools").addEventListener("click",() => showInsightTab("tools"));
 el("insights-tab-traces").addEventListener("click",() => showInsightTab("traces"));
 el("insights-tab-errors").addEventListener("click",() => showInsightTab("errors"));
+if (el("insights-tab-eval")) el("insights-tab-eval").addEventListener("click",() => showInsightTab("eval"));
 el("insights-view").addEventListener("keydown",event => {
   if (!event.target.classList || !event.target.classList.contains("insight-tab")) return;
   if (!["ArrowLeft","ArrowRight","Home","End"].includes(event.key)) return;
   event.preventDefault();
-  const order = ["traces","kb","tools","errors"];
+  const order = ["traces","kb","tools","errors","eval"];
   const idx = order.indexOf(insightActiveTab);
-  const next = event.key === "Home" ? "traces" : event.key === "End" ? "errors"
+  const next = event.key === "Home" ? "traces" : event.key === "End" ? "eval"
     : order[(idx + (event.key === "ArrowLeft" ? order.length - 1 : 1)) % order.length];
   showInsightTab(next); el(`insights-tab-${next}`).focus();
 });

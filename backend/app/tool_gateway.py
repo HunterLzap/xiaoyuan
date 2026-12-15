@@ -70,6 +70,71 @@ def _preview_arguments(arguments: Any, secrets=()) -> Any:
     return redacted
 
 
+_PRUNE_SKIP_TOOLS = frozenset({
+    "desktop_inspect_screen",
+    "desktop_gui_action",
+    "_load_task_tools",
+    "_load_skill",
+})
+
+
+def prune_tool_output(
+    value: Any,
+    *,
+    max_chars: int = 6000,
+    max_list_items: int = 25,
+    max_dict_keys: int = 40,
+    max_str_chars: int = 1800,
+    max_depth: int = 6,
+) -> Any:
+    """Structurally prune oversized tool payloads to bound multi-round input token cost."""
+    try:
+        serialized = json.dumps(value, ensure_ascii=False, default=str)
+    except (TypeError, ValueError):
+        serialized = str(value)
+    if len(serialized) <= max_chars:
+        return value
+
+    def _walk(node: Any, depth: int) -> Any:
+        if depth >= max_depth:
+            text = str(node)
+            return text[:200] + ("…(已折叠)" if len(text) > 200 else "")
+        if isinstance(node, str):
+            if len(node) <= max_str_chars:
+                return node
+            return node[:max_str_chars] + f"…(已截断，原长 {len(node)} 字)"
+        if isinstance(node, list):
+            total = len(node)
+            kept = [_walk(item, depth + 1) for item in node[:max_list_items]]
+            if total > max_list_items:
+                kept.append({"_omitted_items": total - max_list_items})
+            return kept
+        if isinstance(node, dict):
+            out: dict[str, Any] = {}
+            items = list(node.items())
+            for k, v in items[:max_dict_keys]:
+                out[str(k)] = _walk(v, depth + 1)
+            if len(items) > max_dict_keys:
+                out["_omitted_keys"] = len(items) - max_dict_keys
+            return out
+        return node
+
+    pruned = _walk(value, 0)
+    try:
+        pruned_text = json.dumps(pruned, ensure_ascii=False, default=str)
+    except (TypeError, ValueError):
+        pruned_text = str(pruned)
+    if len(pruned_text) > max_chars:
+        return {
+            "_pruned": True,
+            "_original_chars": len(serialized),
+            "preview": pruned_text[: max(400, max_chars - 120)] + "…",
+        }
+    if isinstance(pruned, dict):
+        return {**pruned, "_pruned": True, "_original_chars": len(serialized)}
+    return pruned
+
+
 _SENSITIVE_APP_FAMILIES: dict[str, str] = {
     "wechat": "wechat", "微信": "wechat",
     "dingtalk": "dingtalk", "钉钉": "dingtalk",
@@ -476,7 +541,10 @@ class ToolGateway:
                     )
                 confirmed = True
         result = await registry.call(name, arguments, confirmed=confirmed, trace=trace)
-        return redact_value(result, secrets)
+        redacted = redact_value(result, secrets)
+        if name not in _PRUNE_SKIP_TOOLS:
+            return prune_tool_output(redacted)
+        return redacted
 
 
 @dataclass

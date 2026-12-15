@@ -18,6 +18,7 @@
   <script src="__APP_BASE_PATH__/paths.js?v=__ASSET_VERSION__" defer></script>
   <script src="__APP_BASE_PATH__/ui/bot-avatar/bot-avatar.js?v=__ASSET_VERSION__" defer></script>
   <script src="__APP_BASE_PATH__/app.js?v=__ASSET_VERSION__" defer></script>
+  <script src="__APP_BASE_PATH__/harness.js?v=__ASSET_VERSION__" defer></script>
   <script src="__APP_BASE_PATH__/voice.js?v=__ASSET_VERSION__" defer></script>
 </head>
 <body>
@@ -206,43 +207,19 @@
       <div id="settings-notice" class="notice" role="status" aria-live="polite" hidden></div>
       <div class="settings-dialog-body">
       <section id="settings-view" class="page-view" aria-label="助手" hidden><div class="page-content assistant-content">
-        <section id="appearance-pane" class="assistant-section card-soft" aria-label="界面外观">
-          <div class="card-soft-head"><h2 class="card-soft-title">界面外观</h2></div>
-          <div class="card-soft-body">
-            <div class="appearance-grid" role="group" aria-label="选择界面外观">
-              <button type="button" class="appearance-card" data-appearance-choice="classic" aria-pressed="true">
-                <div class="appearance-swatch sw-classic"><div class="appearance-swatch-bar"><span class="appearance-swatch-dot"></span><span class="appearance-swatch-line"></span></div><div class="appearance-swatch-cta"></div></div>
-                <div class="appearance-meta"><span class="appearance-name">经典</span><svg class="appearance-check" aria-hidden="true"><use href="#i-check"/></svg></div>
-                <span class="appearance-desc">暖黄贴纸与墨线边框</span>
-              </button>
-              <button type="button" class="appearance-card" data-appearance-choice="island" aria-pressed="false">
-                <div class="appearance-swatch sw-island"><div class="appearance-swatch-bar"><span class="appearance-swatch-dot"></span><span class="appearance-swatch-line"></span></div><div class="appearance-swatch-cta"></div></div>
-                <div class="appearance-meta"><span class="appearance-name">悬浮岛</span><svg class="appearance-check" aria-hidden="true"><use href="#i-check"/></svg></div>
-                <span class="appearance-desc">无分割线与圆润悬浮胶囊</span>
-              </button>
-              <button type="button" class="appearance-card" data-appearance-choice="swiss" aria-pressed="false">
-                <div class="appearance-swatch sw-swiss"><div class="appearance-swatch-bar"><span class="appearance-swatch-dot"></span><span class="appearance-swatch-line"></span></div><div class="appearance-swatch-cta"></div></div>
-                <div class="appearance-meta"><span class="appearance-name">瑞士网格</span><svg class="appearance-check" aria-hidden="true"><use href="#i-check"/></svg></div>
-                <span class="appearance-desc">锐利网格线与安全橙点缀</span>
-              </button>
-            </div>
-          </div>
-        </section>
         <form id="assistant-form"><fieldset id="role-fields" disabled>
           <section id="role-pane" class="assistant-section card-soft">
-            <div class="card-soft-head"><h2 class="card-soft-title"><span class="ic-badge blue"><svg><use href="#i-user"/></svg></span>基本设定</h2></div>
-            <div class="card-soft-body">
-              <div class="field-row"><label class="field-label" for="system_prompt">系统指令</label><textarea class="textarea-box" id="system_prompt" maxlength="4000" rows="6" required placeholder="写清人设、语气与做事方式"></textarea></div>
-              <div class="field-row"><label class="field-label" for="agent_profile">工作档案</label><textarea class="textarea-box" id="agent_profile" maxlength="2000" rows="3" placeholder="常用电脑名、工作目录、命名偏好"></textarea></div>
-            </div>
-          </section>
-          <section id="voice-pane" class="assistant-section card-soft" aria-label="声音与表达">
-            <div class="card-soft-head"><h2 class="card-soft-title"><span class="ic-badge yellow"><svg><use href="#i-mic"/></svg></span>声音与表达</h2><button id="role-clone-button" type="button" class="btn-soft sm header-btn">复刻新音色</button></div>
-            <div class="card-soft-body">
-              <div class="field-row" id="rt-voice-row">
-                <label class="field-label" id="rt-voice-label" for="rt-voice-picker">音色</label>
-                <div class="voice-inline voice-select-row">
-                  <select class="select-box" id="rt-voice-picker"><option value="longanqian_v3.1">龙安浅（默认）</option>
+            <div class="card-soft-head"><h2 class="card-soft-title"><span class="ic-badge blue"><svg><use href="#i-user"/></svg></span>基本设定</h2><button id="role-clone-button" type="button" class="btn-soft sm header-btn">复刻新音色</button></div>
+            <div class="card-soft-body role-merged-grid">
+              <div class="role-col-prompt">
+                <div class="field-row"><label class="field-label" for="system_prompt">系统指令</label><textarea class="textarea-box" id="system_prompt" maxlength="4000" rows="7" required placeholder="写清人设、语气与做事方式"></textarea></div>
+                <textarea id="agent_profile" maxlength="2000" hidden></textarea>
+              </div>
+              <div id="voice-pane" class="role-col-voice" aria-label="声音与表达">
+                <div class="field-row" id="rt-voice-row">
+                  <label class="field-label" id="rt-voice-label" for="rt-voice-picker">音色</label>
+                  <div class="voice-inline voice-select-row">
+                    <select class="select-box" id="rt-voice-picker"><option value="longanqian_v3.1">龙安浅（默认）</option>
 <option value="Tina" data-sample="https://help-static-aliyun-doc.aliyuncs.com/file-manage-files/zh-CN/20260323/qxmfgt/f6009_%E7%94%9C%E7%94%9C_Tina.wav">甜甜</option>
 <option value="Cindy" data-sample="https://help-static-aliyun-doc.aliyuncs.com/file-manage-files/zh-CN/20260323/qjtgkt/f1003_b_%E6%9E%97%E6%AC%A3%E5%AE%9C_Cindy.wav">林欣宜</option>
 <option value="Liora Mira" data-sample="https://help-static-aliyun-doc.aliyuncs.com/file-manage-files/zh-CN/20260323/ltpizj/czr-f2810_%E6%B8%85%E6%AC%A2_LioraMira.wav">清欢</option>
@@ -314,6 +291,11 @@
                 <div class="field-label-bar"><span class="field-label">音调</span><span id="tts_pitch-value" class="val-pill">0</span></div>
                 <div class="voice-inline tuning"><input id="tts_pitch" type="range" min="-8" max="8" step="1" value="0"></div>
               </div>
+              <div class="field-row">
+                <div class="field-label-bar"><span class="field-label" for="rt_silence_gate_rms">人声灵敏度</span><span class="val-pill" id="rt_rms-value">120</span></div>
+                <div class="voice-inline tuning"><input id="rt_silence_gate_rms" type="range" min="10" max="3000" step="10" value="120" data-pill="rt_rms-value" aria-describedby="rt-rms-hint"></div>
+                <p id="rt-rms-hint" class="sr-only">数值越低越灵敏</p>
+              </div>
               <div hidden class="tts-preview-source">
                 <input id="tts-text" maxlength="500" value="你好，我是小圆，很高兴认识你。">
                 <button id="tts-preview" type="button" class="btn-soft sm" disabled>试听</button>
@@ -321,12 +303,47 @@
                 <p id="tts-result" class="small-note" role="status" aria-live="polite"></p>
                 <audio id="tts-audio" controls preload="none" hidden aria-label="声音调节试听"></audio>
               </div>
+              </div>
             </div>
           </section>
 </fieldset></form>
+        <section id="memory-pane" class="assistant-section slim-block" aria-label="长期记忆">
+          <div class="slim-block-head">
+            <div class="slim-block-title"><strong>长期记忆</strong><span id="memory-count-badge" class="slim-count">0</span></div>
+            <div class="harness-head-actions">
+              <label class="harness-inline-toggle"><input id="memory-auto-extract" type="checkbox" checked><span>自动提炼</span></label>
+              <button id="memory-add-btn" type="button" class="btn-soft sm">+ 添加</button>
+            </div>
+          </div>
+          <div id="memory-list" class="slim-list" aria-live="polite"><p class="slim-empty">暂无长期记忆</p></div>
+          <button id="memory-expand-btn" type="button" class="text-button slim-more-btn" hidden>展开全部</button>
+        </section>
+        <section id="appearance-pane" class="assistant-section card-soft" aria-label="界面外观">
+          <div class="card-soft-head"><h2 class="card-soft-title">界面外观</h2></div>
+          <div class="card-soft-body">
+            <div class="appearance-grid" role="group" aria-label="选择界面外观">
+              <button type="button" class="appearance-card" data-appearance-choice="classic" aria-pressed="true">
+                <div class="appearance-swatch sw-classic"><div class="appearance-swatch-bar"><span class="appearance-swatch-dot"></span><span class="appearance-swatch-line"></span></div><div class="appearance-swatch-cta"></div></div>
+                <div class="appearance-meta"><span class="appearance-name">经典</span><svg class="appearance-check" aria-hidden="true"><use href="#i-check"/></svg></div>
+                <span class="appearance-desc">暖黄贴纸与墨线边框</span>
+              </button>
+              <button type="button" class="appearance-card" data-appearance-choice="island" aria-pressed="false">
+                <div class="appearance-swatch sw-island"><div class="appearance-swatch-bar"><span class="appearance-swatch-dot"></span><span class="appearance-swatch-line"></span></div><div class="appearance-swatch-cta"></div></div>
+                <div class="appearance-meta"><span class="appearance-name">悬浮岛</span><svg class="appearance-check" aria-hidden="true"><use href="#i-check"/></svg></div>
+                <span class="appearance-desc">无分割线与圆润悬浮胶囊</span>
+              </button>
+              <button type="button" class="appearance-card" data-appearance-choice="swiss" aria-pressed="false">
+                <div class="appearance-swatch sw-swiss"><div class="appearance-swatch-bar"><span class="appearance-swatch-dot"></span><span class="appearance-swatch-line"></span></div><div class="appearance-swatch-cta"></div></div>
+                <div class="appearance-meta"><span class="appearance-name">瑞士网格</span><svg class="appearance-check" aria-hidden="true"><use href="#i-check"/></svg></div>
+                <span class="appearance-desc">锐利网格线与安全橙点缀</span>
+              </button>
+            </div>
+          </div>
+        </section>
       </div></section>
       <section id="connections-view" class="page-view" aria-label="模型" hidden><div class="page-content">
-        <form id="config-form"><fieldset id="config-fields" class="compact-api" disabled>
+        <div class="card-soft model-unified-card">
+        <form id="config-form"><fieldset id="config-fields" class="compact-api model-unified-stack" disabled>
           <div id="model-overview-panel" class="model-route-bar" hidden>
             <div class="api-segments" role="radiogroup" aria-label="接入模式" hidden>
               <label><input type="radio" name="voice-route" value="realtime" checked><span>实时对话</span></label>
@@ -335,28 +352,51 @@
             <input id="voice_mode" type="hidden" value="realtime">
             <span class="model-route-summary">当前生效：<strong id="overview-chat-model">—</strong><small id="overview-chat-meta"></small><span hidden><strong id="overview-desktop-model"></strong><small id="overview-desktop-meta"></small></span></span>
           </div>
-<section class="card-soft" id="rt-fields">
-  <div class="card-soft-head"><h2 class="card-soft-title"><span class="ic-badge blue"><svg><use href="#i-chat"/></svg></span>日常对话与语音</h2></div>
+<details class="accordion model-drawer" id="rt-fields">
+  <summary class="accordion-head model-drawer-head">
+    <span class="model-drawer-title"><span class="ic-badge blue"><svg><use href="#i-cpu"/></svg></span><span>阿里云百炼</span></span>
+    <span class="model-drawer-right"><span id="drawer-rt-summary" class="model-drawer-summary">qwen-audio-3.1-realtime-flash</span><svg class="disclosure-chevron" aria-hidden="true"><use href="#i-chevron"/></svg></span>
+  </summary>
   <div class="card-soft-body">
     <small hidden><span id="rt-service-name">阿里云百炼</span> <span id="rt-region">北京</span></small>
-    <div class="field-row"><label class="field-label" for="rt_provider">服务</label><select class="select-box" id="rt_provider"><option value="bailian">百炼 · 北京</option><option value="compatible">自定义实时接口</option></select></div>
     <div class="field-row"><label class="field-label" for="rt_model">实时对话模型</label><input class="input-box" id="rt_model" list="rt-models" maxlength="200"><datalist id="rt-models"><option value="qwen-audio-3.1-realtime-flash"><option value="qwen3.8-omni-flash-realtime"><option value="gpt-realtime"><option value="gpt-4o-realtime-preview"></datalist></div>
-  </div>
-</section>
-<details class="card-soft accordion" id="rt-creds">
-  <summary class="accordion-head"><span>连接凭证与高级设置</span><svg class="disclosure-chevron" aria-hidden="true"><use href="#i-chevron"/></svg></summary>
-  <div class="card-soft-body">
+    <div class="field-row" id="desktop-model-panel">
+      <label class="field-label" for="desktop-planner-preset">电脑操控视觉模型</label>
+      <div class="desktop-model-stack">
+        <div class="voice-inline desktop-planner-row"><select class="select-box" id="desktop-planner-preset" aria-label="电脑操控视觉模型">
+          <option value="">自动选择</option>
+          <option value="qwen3.5-plus">qwen3.5-plus</option>
+          <option value="qwen3.5-flash">qwen3.5-flash</option>
+          <option value="qwen3.8-max-0902">qwen3.8-max-0902</option>
+          <option value="qwen4-max">qwen4-max</option>
+          <option value="qwen3.8-omni-flash">qwen3.8-omni-flash</option>
+          <option value="deepseek-v4.1-flash">deepseek-v4.1-flash</option>
+          <option value="deepseek-v4.1-flash-1017">deepseek-v4.1-flash-1017</option>
+          <option value="qwen3-vl-plus">qwen3-vl-plus</option>
+          <option value="__manual__">手动填写模型 ID…</option>
+        </select><button id="desktop-model-test" type="button" class="btn-soft sm">测试</button></div>
+        <input id="desktop_planner_model" maxlength="200" autocomplete="off" placeholder="输入模型 ID" hidden>
+        <p id="desktop-model-test-result" class="small-note" role="status" aria-live="polite" hidden></p>
+      </div>
+      <details class="api-disclosure" hidden><summary><span>更多模型选项</span><svg class="disclosure-chevron" aria-hidden="true"><use href="#i-chevron"/></svg></summary><div class="api-group">
+        <div class="settings-row"><div><label for="desktop_vision_model">纯视觉备用</label></div><input id="desktop_vision_model" list="desktop-vision-models" maxlength="200" autocomplete="off" placeholder="qwen3-vl-plus"><datalist id="desktop-vision-models"><option value="qwen3-vl-plus"><option value="qwen3.5-plus"><option value="qwen-vl-max"></datalist></div>
+      </div></details>
+    </div>
+    <div class="model-drawer-sep" id="rt-creds"></div>
+    <div class="settings-row"><label for="rt_provider">服务</label><select class="select-box" id="rt_provider"><option value="bailian">百炼 · 北京</option><option value="compatible">自定义实时接口</option></select></div>
     <div class="settings-row" id="rt-custom-row"><label for="rt_endpoint">接口地址</label><input id="rt_endpoint" placeholder="接口地址" maxlength="500"></div>
     <div class="settings-row" id="rt-workspace-row"><div><label for="rt_workspace">业务空间 ID</label></div><input id="rt_workspace" aria-label="北京业务空间 ID" placeholder="粘贴 Workspace ID" pattern="[a-z0-9][a-z0-9\-]{0,62}" title="请粘贴业务空间 ID，不是空间名称" maxlength="63" autocomplete="off"></div>
     <div class="settings-row"><label for="rt_api_key">API Key</label><div class="api-secret"><input id="rt_api_key" type="password" autocomplete="new-password" spellcheck="false"><small id="rt-key-state" role="status"></small></div></div>
-    <div class="field-row"><div class="field-label-bar"><span class="field-label" for="rt_silence_gate_rms">人声灵敏度</span><span class="val-pill" id="rt_rms-value">120</span></div><input id="rt_silence_gate_rms" type="range" min="10" max="3000" step="10" value="120" data-pill="rt_rms-value" aria-describedby="rt-rms-hint"></div>
-    <p id="rt-rms-hint" class="sr-only">数值越低越灵敏</p>
-    <div class="settings-row"><div><label for="rt_defer_response_until_transcript">按需加载工具</label></div><label class="switch"><input id="rt_defer_response_until_transcript" type="checkbox"><span class="switch-track"></span></label></div>
-    <div class="settings-row"><div><label for="rt_ack_enabled">工具等待播报首响</label></div><div class="ack-config"><label class="switch"><input id="rt_ack_enabled" type="checkbox"><span class="switch-track"></span></label><span id="rt-ack-status" class="small-note" role="status"></span><button id="rt-ack-generate" type="button" class="btn-sticker yellow sm">生成首响缓存</button></div></div>
-    <div class="settings-row" id="rt-asr-row" hidden><div><label for="rt_asr_model">转录模型</label></div><input id="rt_asr_model" maxlength="200" placeholder="fun-asr"></div>
-    <div class="settings-row" hidden><div><label for="rt_silence_gate_enabled">静音帧拦截</label></div><label class="switch"><input id="rt_silence_gate_enabled" type="checkbox"><span class="switch-track"></span></label></div>
-    <div class="settings-row" hidden><div><label for="rt_max_continuous_turns">连续轮换轮数</label></div><input id="rt_max_continuous_turns" type="number" min="0" max="50" value="6"></div>
-    <div class="settings-row" hidden><div><label for="rt_max_continuous_seconds">连续轮换时长</label></div><input id="rt_max_continuous_seconds" type="number" min="0" max="3600" value="600"></div>
+    <div hidden>
+      <input id="rt_defer_response_until_transcript" type="checkbox">
+      <input id="rt_ack_enabled" type="checkbox">
+      <span id="rt-ack-status"></span>
+      <button id="rt-ack-generate" type="button">生成首响缓存</button>
+      <input id="rt_asr_model" maxlength="200" placeholder="fun-asr">
+      <input id="rt_silence_gate_enabled" type="checkbox">
+      <input id="rt_max_continuous_turns" type="number" min="0" max="50" value="6">
+      <input id="rt_max_continuous_seconds" type="number" min="0" max="3600" value="600">
+    </div>
   </div>
 </details>
           <section class="api-text-settings" id="text-services" hidden><h2 id="text-services-title" hidden>分模型</h2><section class="api-panel">
@@ -396,33 +436,6 @@
               <div class="settings-row voice-row" id="voice-pick-row"><label for="tts_voice">音色</label><div class="voice-inline"><select id="tts_voice" aria-label="音色"><option value="mimo_default">默认</option></select><input id="tts_voice_custom" maxlength="80" autocomplete="off" placeholder="填写目标音色 ID" hidden><button id="clone-new" type="button" class="secondary-button">新建复刻</button><button id="delete-clone" type="button" class="secondary-button" hidden>删除</button></div></div>
             </div>
           </section></section>
-          <section class="card-soft" id="desktop-model-panel" aria-label="电脑操控模型">
-  <div class="card-soft-head"><h2 class="card-soft-title"><span class="ic-badge yellow"><svg><use href="#i-cpu"/></svg></span>电脑操控模型</h2><button id="desktop-model-test" type="button" class="btn-sticker yellow sm">测试</button></div>
-  <div class="card-soft-body">
-    <div class="field-row">
-      <label class="field-label" for="desktop-planner-preset">视觉模型</label>
-      <div class="desktop-model-stack">
-        <div class="voice-inline desktop-planner-row"><select class="select-box" id="desktop-planner-preset" aria-label="电脑操控视觉模型">
-                      <option value="">自动选择</option>
-                      <option value="qwen3.5-plus">qwen3.5-plus</option>
-                      <option value="qwen3.5-flash">qwen3.5-flash</option>
-                      <option value="qwen3.8-max-0902">qwen3.8-max-0902</option>
-                      <option value="qwen4-max">qwen4-max</option>
-                      <option value="qwen3.8-omni-flash">qwen3.8-omni-flash</option>
-                      <option value="deepseek-v4.1-flash">deepseek-v4.1-flash</option>
-                      <option value="deepseek-v4.1-flash-1017">deepseek-v4.1-flash-1017</option>
-                      <option value="qwen3-vl-plus">qwen3-vl-plus</option>
-                      <option value="__manual__">手动填写模型 ID…</option>
-                    </select></div>
-        <input id="desktop_planner_model" maxlength="200" autocomplete="off" placeholder="输入模型 ID" hidden>
-        <p id="desktop-model-test-result" class="small-note" role="status" aria-live="polite" hidden></p>
-      </div>
-    </div>
-  </div>
-  <details class="api-disclosure" hidden><summary><span>更多模型选项</span><svg class="disclosure-chevron" aria-hidden="true"><use href="#i-chevron"/></svg></summary><div class="api-group">
-    <div class="settings-row"><div><label for="desktop_vision_model">纯视觉备用</label></div><input id="desktop_vision_model" list="desktop-vision-models" maxlength="200" autocomplete="off" placeholder="qwen3-vl-plus"><datalist id="desktop-vision-models"><option value="qwen3-vl-plus"><option value="qwen3.5-plus"><option value="qwen-vl-max"></datalist></div>
-  </div></details>
-</section>
           <section class="api-panel" id="web-search-connection-panel" aria-label="联网搜索" hidden>
             <h2 class="api-panel-title">联网搜索 <small>百炼自带搜索 / DeepSeek</small></h2>
             <div class="api-group">
@@ -442,6 +455,33 @@
           </section>
           <input id="m5stack_enabled" type="checkbox" checked hidden>
         </fieldset></form>
+        <details class="accordion model-drawer" id="judge-model-panel" aria-label="评测决策模型">
+          <summary class="accordion-head model-drawer-head">
+            <span class="model-drawer-title"><span class="ic-badge green"><svg><use href="#i-check"/></svg></span><span>评测决策模型</span></span>
+            <span class="model-drawer-right"><span id="drawer-judge-summary" class="model-drawer-summary">未启用</span><svg class="disclosure-chevron" aria-hidden="true"><use href="#i-chevron"/></svg></span>
+          </summary>
+          <div class="card-soft-body">
+            <div class="settings-row"><label for="judge-enabled">启用自动打分</label><label class="switch"><input id="judge-enabled" type="checkbox"><span class="switch-track"></span></label></div>
+            <div class="settings-row"><label for="judge-model-preset">决策模型</label>
+              <div class="judge-model-stack">
+                <select id="judge-model-preset" class="select-box">
+                  <option value="bocha-jev-v1">Bocha Jev V1</option>
+                  <option value="ateve-jev-v1">Ateve Jev V1</option>
+                  <option value="__manual__">手动填写模型 ID…</option>
+                </select>
+                <input id="judge-model-custom" maxlength="120" autocomplete="off" placeholder="输入模型 ID" hidden>
+              </div>
+            </div>
+            <div class="settings-row"><label for="judge-endpoint">接口地址</label><input id="judge-endpoint" type="url" maxlength="1000" value="https://tokendance.space/gateway/typesafe/v1/systemone"></div>
+            <div class="settings-row"><label for="judge-api-key">API Key</label><div class="api-secret"><input id="judge-api-key" type="password" autocomplete="new-password" spellcheck="false" placeholder="留空复用 TokenDance Key"><small id="judge-key-state" role="status"></small></div></div>
+            <div class="judge-actions">
+              <button id="judge-test-btn" type="button" class="btn-soft sm">测试</button>
+              <button id="judge-save-btn" type="button" class="btn-sticker yellow sm">保存</button>
+              <span id="judge-status" class="small-note" role="status" aria-live="polite"></span>
+            </div>
+          </div>
+        </details>
+        </div>
       </div></section>
       <section id="devices-view" class="page-view" aria-label="设备" hidden><div class="page-content">
         <div class="insight-tabbar device-tabbar" role="tablist" aria-label="终端类型">
@@ -494,8 +534,31 @@
         </div>
         <p id="capability-notice" class="small-note" role="status" aria-live="polite"></p>
         <section id="capabilities-panel-tools" class="capability-tabpanel" role="tabpanel" aria-labelledby="capabilities-tab-tools">
-          <div class="cap-grid" id="capability-tools" role="list" aria-live="polite"></div>
-          <div class="cap-detail" id="capability-detail" aria-live="polite" hidden></div>
+          <div class="slim-toolbar">
+            <div class="slim-tabs" id="cap-filter-bar" role="tablist" aria-label="能力分类">
+              <button type="button" class="slim-tab is-active" data-cap-filter="all">全部 <span id="cap-count-all">0</span></button>
+              <button type="button" class="slim-tab" data-cap-filter="builtin">内置 <span id="cap-count-builtin">0</span></button>
+              <button type="button" class="slim-tab" data-cap-filter="mcp">MCP <span id="cap-count-mcp">0</span></button>
+              <button type="button" class="slim-tab" data-cap-filter="skills">技能 <span id="cap-count-skills">0</span></button>
+            </div>
+            <div class="slim-toolbar-right">
+              <label class="slim-search"><svg aria-hidden="true"><use href="#i-search"/></svg><input id="cap-search-input" type="search" maxlength="80" placeholder="搜索能力" aria-label="搜索能力"></label>
+              <div class="slim-menu-wrap" id="cap-add-menu-wrap">
+                <button id="cap-add-trigger" type="button" class="btn-sticker yellow sm" aria-expanded="false" aria-haspopup="menu">添加 ▾</button>
+                <div id="cap-add-menu" class="slim-dropdown" role="menu" hidden>
+                  <button type="button" role="menuitem" id="mcp-add-btn">接入 MCP</button>
+                  <button type="button" role="menuitem" id="skill-add-btn">新建技能</button>
+                  <button type="button" role="menuitem" id="skill-import-btn">导入 .md</button>
+                  <button type="button" role="menuitem" id="cap-add-http-btn">新建自定义接口</button>
+                </div>
+              </div>
+              <input id="skill-import-file" type="file" accept=".md,.markdown,.txt" hidden>
+            </div>
+          </div>
+          <p id="harness-cap-notice" class="small-note" role="status" aria-live="polite" hidden></p>
+          <div id="cap-unified-list" class="slim-list" role="list" aria-live="polite"><p class="slim-empty">正在加载…</p></div>
+          <div class="cap-grid" id="capability-tools" role="list" hidden></div>
+          <div class="cap-detail" id="capability-detail" hidden></div>
         </section>
         <section id="capabilities-panel-kb" class="capability-tabpanel" role="tabpanel" aria-labelledby="capabilities-tab-kb" hidden>
           <div class="kb-layout">
@@ -508,7 +571,7 @@
             <div class="capability-heading"><h2 id="kb-docs-title">资料列表</h2><div class="kb-docs-head-right"><span id="kb-total" class="small-note"></span><button id="kb-upload-button" type="button" class="btn-sticker yellow sm">上传文档</button></div></div>
             <form id="kb-upload-form" class="kb-inline-form" hidden><fieldset id="kb-upload-fields">
               <div id="kb-upload-panel" class="doc-row kb-upload-panel">
-                <input id="kb-file" type="file" accept=".txt,.md,.markdown,.docx" aria-label="选择资料" required hidden>
+                <input id="kb-file" type="file" accept=".txt,.md,.markdown,.docx,.pdf" aria-label="选择资料" required hidden>
                 <span id="kb-file-types" class="small-note">已选择文件</span>
                 <input id="kb-title" maxlength="200" placeholder="资料名称" aria-label="资料名称">
                 <input id="kb-group" maxlength="80" placeholder="分组标签" aria-label="分组标签">
@@ -516,7 +579,7 @@
               </div></fieldset></form>
             <div id="kb-documents" class="kb-doc-list" aria-live="polite"><p class="small-note">正在加载资料…</p></div>
             <button id="kb-more" class="text-button" type="button" hidden>加载更多资料</button>
-            <input id="kb-replacement" type="file" accept=".txt,.md,.markdown,.docx" hidden aria-label="选择替换资料">
+            <input id="kb-replacement" type="file" accept=".txt,.md,.markdown,.docx,.pdf" hidden aria-label="选择替换资料">
           </section>
           <section class="capability-section ui-card" aria-labelledby="kb-search-title">
             <div class="capability-heading"><h2 id="kb-search-title">检索试查</h2></div>
@@ -534,11 +597,15 @@
         <div id="insights-list-view">
         <span id="insights-intro" class="sr-only">数据洞察</span>
         <div class="insight-tabbar" role="tablist" aria-label="记录分类">
-          <button id="insights-tab-traces" class="insight-tab" type="button" role="tab" aria-selected="true" aria-controls="insights-panel-traces" data-insight-tab="traces"><svg class="insight-tab-icon" aria-hidden="true"><use href="#i-panel"/></svg><span>对话历史</span></button>
-          <button id="insights-tab-kb" class="insight-tab" type="button" role="tab" aria-selected="false" aria-controls="insights-panel-kb" data-insight-tab="kb" tabindex="-1"><svg class="insight-tab-icon" aria-hidden="true"><use href="#i-book"/></svg><span>知识库</span></button>
-          <button id="insights-tab-tools" class="insight-tab" type="button" role="tab" aria-selected="false" aria-controls="insights-panel-tools" data-insight-tab="tools" tabindex="-1"><svg class="insight-tab-icon" aria-hidden="true"><use href="#i-plug"/></svg><span>工具调用</span></button>
-          <button id="insights-tab-errors" class="insight-tab" type="button" role="tab" aria-selected="false" aria-controls="insights-panel-errors" data-insight-tab="errors" tabindex="-1"><svg class="insight-tab-icon" aria-hidden="true"><use href="#i-alert"/></svg><span id="insights-tab-errors-label">异常</span></button>
+          <button id="insights-group-logs" class="insight-tab" type="button" role="tab" aria-selected="true" data-insight-group="logs"><svg class="insight-tab-icon" aria-hidden="true"><use href="#i-list"/></svg><span>运行记录</span></button>
+          <button id="insights-tab-eval" class="insight-tab" type="button" role="tab" aria-selected="false" aria-controls="insights-panel-eval" data-insight-tab="eval" tabindex="-1"><svg class="insight-tab-icon" aria-hidden="true"><use href="#i-check"/></svg><span>评测</span></button>
           <button id="insights-refresh" type="button" class="text-button tabbar-refresh">刷新</button>
+        </div>
+        <div id="insights-log-subbar" class="slim-tabs slim-log-subbar" role="tablist" aria-label="记录筛选">
+          <button id="insights-tab-traces" class="slim-tab is-active" type="button" role="tab" aria-selected="true" aria-controls="insights-panel-traces" data-insight-tab="traces">对话</button>
+          <button id="insights-tab-kb" class="slim-tab" type="button" role="tab" aria-selected="false" aria-controls="insights-panel-kb" data-insight-tab="kb" tabindex="-1">知识库</button>
+          <button id="insights-tab-tools" class="slim-tab" type="button" role="tab" aria-selected="false" aria-controls="insights-panel-tools" data-insight-tab="tools" tabindex="-1">工具</button>
+          <button id="insights-tab-errors" class="slim-tab" type="button" role="tab" aria-selected="false" aria-controls="insights-panel-errors" data-insight-tab="errors" tabindex="-1"><span id="insights-tab-errors-label">异常</span></button>
         </div>
         <p id="insights-notice" class="small-note" role="status" aria-live="polite"></p>
         <section id="insights-panel-traces" class="capability-section insight-panel ui-card" role="tabpanel" aria-labelledby="insights-tab-traces">
@@ -589,9 +656,51 @@
           <div id="insights-errors" class="insight-list" aria-live="polite"><p class="small-note">尚未加载记录。</p></div>
           <div class="insight-pagination"><button id="insights-errors-prev" type="button" class="text-button" disabled>上一页</button><span id="insights-errors-page" class="small-note"></span><button id="insights-errors-next" type="button" class="text-button" disabled>下一页</button></div>
         </section>
+        <section id="insights-panel-eval" class="capability-section insight-panel slim-eval-panel" role="tabpanel" aria-labelledby="insights-tab-eval" hidden>
+          <div class="slim-toolbar">
+            <div class="slim-tabs" id="eval-subview-bar" role="tablist">
+              <button type="button" class="slim-tab is-active" data-eval-subview="results">结果</button>
+              <button type="button" class="slim-tab" data-eval-subview="cases">考题</button>
+              <button type="button" class="slim-tab" data-eval-subview="history">历史</button>
+            </div>
+            <div class="slim-toolbar-right">
+              <button id="eval-judge-pill" type="button" class="text-button slim-judge-pill">未配裁判 · 去设置</button>
+              <select id="eval-category-filter" class="slim-select" aria-label="用例分类">
+                <option value="">全部</option>
+                <option value="routing">路由</option>
+                <option value="skills">技能</option>
+                <option value="mcp">MCP</option>
+                <option value="safety">安全</option>
+                <option value="memory">记忆</option>
+                <option value="token">Token</option>
+                <option value="desktop">桌面</option>
+                <option value="regression">回归</option>
+                <option value="custom">自定义</option>
+              </select>
+              <button id="eval-run-btn" type="button" class="btn-sticker yellow sm">运行</button>
+              <button id="eval-cancel-btn" type="button" class="btn-sticker red sm" hidden>停止</button>
+              <button id="eval-add-case-btn" type="button" class="btn-soft sm">+ 考题</button>
+            </div>
+          </div>
+          <p id="eval-notice" class="small-note" role="status" aria-live="polite" hidden></p>
+          <div class="slim-eval-summary">
+            <div class="slim-eval-stats">
+              <span>通过率 <strong id="eval-stat-rate">—</strong></span>
+              <span>通过 <strong id="eval-stat-ratio">—</strong></span>
+              <span>耗时 <strong id="eval-stat-ms">—</strong></span>
+              <span>Token <strong id="eval-stat-tokens">—</strong></span>
+            </div>
+            <div class="slim-chart-wrap">
+              <canvas id="eval-trend-canvas" width="260" height="56" aria-label="历史通过率趋势"></canvas>
+            </div>
+          </div>
+          <div id="eval-results-view" class="slim-list" aria-live="polite"><p class="slim-empty">点击「运行」开始评测</p></div>
+          <div id="eval-cases-view" class="slim-list" aria-live="polite" hidden></div>
+          <div id="eval-history-view" class="slim-list" aria-live="polite" hidden></div>
+        </section>
         </div>
         <div id="insights-detail-view" hidden>
-          <div class="insight-detail-bar"><button id="insights-detail-back" type="button" class="text-button">← 返回列表</button><span id="insights-detail-meta" class="small-note"></span></div>
+          <div class="insight-detail-bar"><button id="insights-detail-back" type="button" class="text-button">← 返回列表</button><span id="insights-detail-meta" class="small-note"></span><button id="insights-save-eval-btn" type="button" class="btn-soft sm" hidden>存为评测用例</button></div>
           <div id="insights-detail" aria-live="polite"></div>
         </div>
       </div></section>
@@ -716,5 +825,63 @@
     <p id="qwen-clone-status" class="small-note" role="status" aria-live="polite"></p>
     <div class="dialog-actions"><button id="qwen-clone-cancel" type="button" class="secondary-button">取消</button><button id="qwen-clone-submit" type="submit" class="primary-button">开始复刻</button></div>
   </form></dialog>
+  <dialog id="mcp-server-dialog" class="harness-dialog" aria-labelledby="mcp-dialog-title">
+    <form id="mcp-server-form">
+      <h2 id="mcp-dialog-title">接入 MCP 扩展</h2>
+      <input type="hidden" id="mcp-edit-id">
+      <div class="settings-row"><label for="mcp-name">名称</label><input id="mcp-name" maxlength="80" required placeholder="例如：高德地图 / Notion"></div>
+      <div class="settings-row"><label for="mcp-url">服务地址</label><input id="mcp-url" type="url" maxlength="1000" required placeholder="https://..."></div>
+      <div class="settings-row"><label for="mcp-desc">用途说明</label><input id="mcp-desc" maxlength="300" placeholder="可选"></div>
+      <div class="settings-row"><label for="mcp-auth-token">访问令牌</label><input id="mcp-auth-token" type="password" autocomplete="new-password" placeholder="可选"></div>
+      <details class="api-disclosure"><summary><span>高级连接项</span><svg class="disclosure-chevron" aria-hidden="true"><use href="#i-chevron"/></svg></summary>
+        <div class="api-group">
+          <div class="settings-row"><label for="mcp-auth-header">鉴权请求头</label><input id="mcp-auth-header" value="Authorization" maxlength="64"></div>
+          <div class="settings-row"><label for="mcp-auth-scheme">鉴权前缀</label><select id="mcp-auth-scheme"><option value="Bearer">Bearer</option><option value="raw">原值</option></select></div>
+          <div class="settings-row"><label for="mcp-timeout">超时秒数</label><input id="mcp-timeout" type="number" min="3" max="120" value="25"></div>
+          <label class="checkbox-control" id="mcp-clear-auth-row" hidden><input id="mcp-clear-auth" type="checkbox"><span>清除已存令牌</span></label>
+        </div>
+      </details>
+      <p id="mcp-form-status" class="small-note" role="status" aria-live="polite"></p>
+      <div class="dialog-actions"><button id="mcp-dialog-cancel" type="button" class="secondary-button">取消</button><button id="mcp-dialog-submit" type="submit" class="primary-button">保存并同步</button></div>
+    </form>
+  </dialog>
+  <dialog id="skill-editor-dialog" class="harness-dialog harness-dialog-wide" aria-labelledby="skill-dialog-title">
+    <form id="skill-editor-form">
+      <h2 id="skill-dialog-title">新建技能手册</h2>
+      <input type="hidden" id="skill-edit-id">
+      <div class="settings-row"><label for="skill-name">名称</label><input id="skill-name" maxlength="80" required placeholder="例如：周报整理规范"></div>
+      <div class="settings-row"><label for="skill-desc">适用场景</label><input id="skill-desc" maxlength="240" required placeholder="一句话说明何时使用该技能"></div>
+      <div class="settings-row"><label for="skill-tags">标签</label><input id="skill-tags" maxlength="120" placeholder="多个标签用逗号分隔"></div>
+      <div class="field-row"><label class="field-label" for="skill-content">执行步骤</label><textarea class="textarea-box" id="skill-content" rows="10" maxlength="16000" required placeholder="支持 Markdown 格式的步骤与规则"></textarea></div>
+      <p id="skill-form-status" class="small-note" role="status" aria-live="polite"></p>
+      <div class="dialog-actions"><button id="skill-dialog-cancel" type="button" class="secondary-button">取消</button><button id="skill-dialog-submit" type="submit" class="primary-button">保存</button></div>
+    </form>
+  </dialog>
+  <dialog id="memory-editor-dialog" class="harness-dialog" aria-labelledby="memory-dialog-title">
+    <form id="memory-editor-form">
+      <h2 id="memory-dialog-title">添加长期记忆</h2>
+      <input type="hidden" id="memory-edit-id">
+      <div class="settings-row"><label for="memory-category">分类</label><select id="memory-category"><option value="preference">偏好</option><option value="profile">个人背景</option><option value="habit">常用习惯</option><option value="project">项目与环境</option><option value="fact">重要事实</option></select></div>
+      <div class="field-row"><label class="field-label" for="memory-content">内容</label><textarea class="textarea-box" id="memory-content" rows="3" maxlength="300" required placeholder="例如：发工作消息优先用飞书"></textarea></div>
+      <p id="memory-form-status" class="small-note" role="status" aria-live="polite"></p>
+      <div class="dialog-actions"><button id="memory-dialog-cancel" type="button" class="secondary-button">取消</button><button id="memory-dialog-submit" type="submit" class="primary-button">保存</button></div>
+    </form>
+  </dialog>
+  <dialog id="eval-case-dialog" class="harness-dialog" aria-labelledby="eval-case-dialog-title">
+    <form id="eval-case-form">
+      <h2 id="eval-case-dialog-title">新建评测用例</h2>
+      <input type="hidden" id="eval-case-edit-id">
+      <div class="settings-row"><label for="eval-case-name">名称</label><input id="eval-case-name" maxlength="100" required placeholder="例如：飞书发消息路由"></div>
+      <div class="settings-row"><label for="eval-case-category">分类</label><select id="eval-case-category"><option value="custom">自定义</option><option value="regression">回归用例</option><option value="routing">意图路由</option><option value="skills">技能手册</option><option value="mcp">MCP 扩展</option><option value="safety">安全护栏</option><option value="memory">长期记忆</option><option value="token">Token 治理</option><option value="desktop">桌面操控</option></select></div>
+      <div class="field-row"><label class="field-label" for="eval-case-prompt">测试输入</label><textarea class="textarea-box" id="eval-case-prompt" rows="3" maxlength="2000" required placeholder="输入要测试的用户提问或指令"></textarea></div>
+      <div class="settings-row"><label for="eval-case-keywords">期望关键词</label><input id="eval-case-keywords" maxlength="240" placeholder="可选，多个用逗号分隔"></div>
+      <p id="eval-case-status" class="small-note" role="status" aria-live="polite"></p>
+      <div class="dialog-actions"><button id="eval-case-cancel" type="button" class="secondary-button">取消</button><button id="eval-case-submit" type="submit" class="primary-button">保存</button></div>
+    </form>
+  </dialog>
+  <dialog id="mcp-tools-dialog" class="harness-dialog" aria-labelledby="mcp-tools-dialog-title">
+    <div class="slim-block-head"><h2 id="mcp-tools-dialog-title">工具权限</h2><button id="mcp-tools-close" type="button" class="icon-button" aria-label="关闭"><svg aria-hidden="true"><use href="#i-close"/></svg></button></div>
+    <div id="mcp-tools-dialog-list" class="slim-list"></div>
+  </dialog>
 </body>
 </html>

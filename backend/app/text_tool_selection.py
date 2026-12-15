@@ -91,6 +91,7 @@ class TextToolSelection:
             (r"m5|atoms3|atom\s*s3|esp32|k147|gpio|引脚|接线|sdk|arduino", {"search_m5stack"}),
             (r"知识库|我的资料|上传|个人资料|文档|文件|资料里|资料中", {"search_personal_knowledge"}),
             (r"之前|刚才|最早|最初|一开始|前面|记得|说过", {"search_conversation_history"}),
+            (r"记住|别忘|记一下|忘掉|忘记|删除记忆|偏好|习惯", {"manage_memory"}),
             (r"(?:设备|机器人).{0,8}(?:状态|连接|在线)|(?:音量|亮度).{0,4}(?:多少|多大)", {"get_device_status"}),
             (DESKTOP_INTENT_RE.pattern,
              {"desktop_list_nodes", "desktop_inspect_screen", "desktop_clipboard", "desktop_list_dir",
@@ -98,6 +99,16 @@ class TextToolSelection:
         ]:
             if re.search(pattern, question, re.I):
                 names.update(tools)
+        if "_load_skill" in self.catalog:
+            names.add("_load_skill")
+        # Progressive match for MCP / external tools by server/tool tokens
+        q_lower = question.lower()
+        for tname, item in self.catalog.items():
+            if not tname.startswith("mcp__"):
+                continue
+            tokens = [seg for seg in re.split(r"[^a-z0-9\u4e00-\u9fff]+", (tname + " " + item.get("description", "")).lower()) if len(seg) >= 2]
+            if any(tok in q_lower for tok in tokens[:10]):
+                names.add(tname)
         for message in reversed(self.context.history):
             role = message.get("role") if isinstance(message, dict) else message.role
             if role == "assistant":

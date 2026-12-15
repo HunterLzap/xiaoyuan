@@ -66,6 +66,8 @@ class ChatService:
         self.retired_providers: dict[int, ChatProvider] = {}
         self.tools = None
         self.desktop: Any = None
+        self.skill_store: Any = None
+        self.memory_store: Any = None
         self.audit = None
         self.error_logger: Callable[..., None] | None = None
         self.tool_secrets = None
@@ -337,6 +339,21 @@ class ChatService:
                 ),
                 secrets=secrets,
             )
+        if saved and status == "complete" and self.memory_store is not None and self.memory_store.auto_extract_enabled():
+            extract_provider = self.provider
+            if (
+                extract_provider is None
+                and getattr(self.settings, "rt_api_key", None)
+                and self.settings.rt_api_key.get_secret_value().strip()
+            ):
+                extract_provider = self._get_channel_provider("realtime", self.settings)
+            if extract_provider is not None and len((user_text or "").strip()) >= 8 and reply_text:
+                from .memory_store import extract_memories_from_turn
+                mem_task = asyncio.create_task(
+                    extract_memories_from_turn(extract_provider, self.memory_store, user_text, reply_text)
+                )
+                self.audit_tasks.add(mem_task)
+                mem_task.add_done_callback(self._audit_done)
         return saved
 
     def _audit_done(self, task):
@@ -355,7 +372,9 @@ class ChatService:
             return registry
         context = TurnTools(current_registry(), self.audit, secrets, session_id, turn_id, source, question,
                             current_registry=current_registry,
-                            tool_gateway=self.tool_gateway)
+                            tool_gateway=self.tool_gateway,
+                            skill_store=self.skill_store,
+                            memory_store=self.memory_store)
         context.history = list(session.history)
         return context
 
@@ -750,8 +769,12 @@ class ChatService:
                     item["name"] for item in all_defs
                     if is_desktop or item["name"] not in DESKTOP_TOOL_NAMES
                 ]
+                memory_block = self.memory_store.format_stable_block() if self.memory_store is not None else ""
+                skill_catalog_block = self.skill_store.catalog_prompt_block() if self.skill_store is not None else ""
                 messages[0]["content"] = build_system_prompt(
                     config, "voice" if adapter is not None else "text", tool_names,
+                    memory_block=memory_block,
+                    skill_catalog_block=skill_catalog_block,
                 )
                 ephemeral = build_turn_ephemeral_note(tool_context.turn_state_text() or None)
                 messages[-1] = {"role": "user", "content": f"{request.message}\n\n{ephemeral}"}

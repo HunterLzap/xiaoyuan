@@ -224,6 +224,19 @@
   border: 1px solid var(--line-soft) !important;
   background: var(--surface-alt) !important;
 }
+:root[data-appearance="island"] .slim-eval-summary {
+  border-radius: 18px !important;
+  border: 1px solid var(--line-soft) !important;
+  box-shadow: var(--shadow-2) !important;
+}
+:root[data-appearance="island"] .slim-tab,
+:root[data-appearance="island"] .slim-select {
+  border-radius: 999px !important;
+}
+:root[data-appearance="island"] .slim-dropdown {
+  border-radius: 14px !important;
+  box-shadow: var(--shadow-popover) !important;
+}
 :root[data-appearance="island"] .appearance-card[aria-pressed="true"] {
   background: var(--surface) !important;
   box-shadow: var(--shadow-card), 0 0 0 2px #1D1D1F !important;
@@ -615,4 +628,33 @@
 :root[data-appearance="swiss"] .device-tabbar button[aria-selected="true"] .insight-tab-icon {
   color: #FFFFFF !important;
   background: transparent !important;
+}
+:root[data-appearance="swiss"] .insight-tabbar,
+:root[data-appearance="swiss"] .slim-eval-summary,
+:root[data-appearance="swiss"] .slim-search,
+:root[data-appearance="swiss"] .slim-select,
+:root[data-appearance="swiss"] .slim-dropdown,
+:root[data-appearance="swiss"] .slim-row-icon,
+:root[data-appearance="swiss"] .slim-tab,
+:root[data-appearance="swiss"] .harness-dialog input:not([type="checkbox"]),
+:root[data-appearance="swiss"] .harness-dialog select,
+:root[data-appearance="swiss"] .harness-dialog textarea,
+:root[data-appearance="swiss"] .harness-dialog .api-disclosure {
+  border-radius: 2px !important;
+}
+:root[data-appearance="swiss"] .insight-tabbar,
+:root[data-appearance="swiss"] .slim-eval-summary,
+:root[data-appearance="swiss"] .slim-search,
+:root[data-appearance="swiss"] .slim-select,
+:root[data-appearance="swiss"] .slim-dropdown {
+  border: 1px solid #111111 !important;
+  box-shadow: none !important;
+}
+:root[data-appearance="swiss"] .slim-tab.is-active {
+  background: #111111 !important;
+  color: #FFFFFF !important;
+}
+:root[data-appearance="swiss"] .slim-row .switch input:checked + .switch-track {
+  background: #FF4D00 !important;
+  border-color: #FF4D00 !important;
 }

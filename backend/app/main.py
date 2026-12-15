@@ -62,6 +62,11 @@ from .releases import (
     SUPPORTED_PLATFORMS,
 )
 from .devices import DeviceHub, DeviceSetup, DevicePreferences
+from .eval_store import EvalRunner, EvalStore
+from .harness_routes import register_harness_routes
+from .mcp_client import MCPStore
+from .memory_store import MemoryStore
+from .skills_store import SkillStore
 from .voice_transport import DeviceVoice, VoiceStreamingResponse, sse
 from .speech_bridge import SpeechRecognizer, SPEECH_PYTHON
 
@@ -113,6 +118,13 @@ def create_app(settings: Settings | None = None, provider: ChatProvider | None =
         app.state.personal_kb = (PersonalKnowledgeBase(config.personal_kb_db_path)
                                  if config.personal_kb_db_path is not None else None)
         app.state.external_tools = ExternalToolStore(store.path.parent / "data" / "tools.json")
+        app.state.mcp_store = MCPStore(state_db_path)
+        app.state.skill_store = SkillStore(state_db_path)
+        app.state.memory_store = MemoryStore(state_db_path)
+        app.state.eval_store = EvalStore(state_db_path)
+        app.state.eval_runner = EvalRunner(app.state.eval_store)
+        app.state.service.skill_store = app.state.skill_store
+        app.state.service.memory_store = app.state.memory_store
         if app.state.personal_kb is not None:
             app.state.personal_kb.initialize_if_missing()
         if config.selected_tool_ids is None or config.selected_kb_ids is None:
@@ -225,7 +237,7 @@ def create_app(settings: Settings | None = None, provider: ChatProvider | None =
         base = Path(__file__).parent
         stamps = [
             int((base / name).stat().st_mtime)
-            for name in ("app.html", "app.css", "appearance.css", "paths.js", "app.js", "voice.js")
+            for name in ("app.html", "app.css", "appearance.css", "paths.js", "app.js", "harness.js", "voice.js")
             if (base / name).exists()
         ]
         ui_dir = base / "ui"
@@ -324,7 +336,7 @@ def create_app(settings: Settings | None = None, provider: ChatProvider | None =
                     "code": "invalid_origin", "message": "请求必须来自已登录的同源管理页面。",
                 }})
         elif (not public and (request.url.path in {"/settings", "/knowledge", "/devices"}
-              or request.url.path.startswith(("/api/settings", "/api/assistant", "/api/knowledge", "/api/tools", "/api/insights", "/api/devices", "/api/voice", "/api/approvals", "/api/desktop")))):
+              or request.url.path.startswith(("/api/settings", "/api/assistant", "/api/knowledge", "/api/tools", "/api/insights", "/api/devices", "/api/voice", "/api/approvals", "/api/desktop", "/api/mcp", "/api/skills", "/api/memories", "/api/eval")))):
             origin = request.headers.get("origin")
             invalid_origin = origin is not None and origin != str(request.base_url).rstrip("/")
             missing_header = request.method not in {"GET", "HEAD", "OPTIONS"} and request.headers.get("x-local-settings") != "1"
@@ -370,7 +382,7 @@ def create_app(settings: Settings | None = None, provider: ChatProvider | None =
         response.headers["Permissions-Policy"] = "microphone=(self), camera=()"
         if gate.enabled or request.url.path in {"/download", "/login"} or request.url.path.startswith(("/downloads/", "/api/releases")):
             response.headers["X-Robots-Tag"] = "noindex, nofollow"
-        if (request.url.path in {"/", "/settings", "/devices", "/download", "/login", "/settings.js", "/paths.js", "/app.js", "/voice.js", "/download.js", "/app.css", "/appearance.css"}
+        if (request.url.path in {"/", "/settings", "/devices", "/download", "/login", "/settings.js", "/paths.js", "/app.js", "/harness.js", "/voice.js", "/download.js", "/app.css", "/appearance.css"}
                 or request.url.path.startswith("/ui/")):
             response.headers["Content-Security-Policy"] = (
                 "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
@@ -1055,6 +1067,10 @@ def create_app(settings: Settings | None = None, provider: ChatProvider | None =
     async def voice_script():
         return FileResponse(Path(__file__).with_name("voice.js"), media_type="text/javascript", headers={"Cache-Control": "no-cache"})
 
+    @app.get("/harness.js", include_in_schema=False)
+    async def harness_script():
+        return FileResponse(Path(__file__).with_name("harness.js"), media_type="text/javascript", headers={"Cache-Control": "no-cache"})
+
     @app.get("/app.css", include_in_schema=False)
     async def app_styles():
         return FileResponse(Path(__file__).with_name("app.css"), media_type="text/css", headers={"Cache-Control": "no-cache"})
@@ -1408,14 +1424,19 @@ def create_app(settings: Settings | None = None, provider: ChatProvider | None =
     def refresh_tools():
         service = app.state.service
         desktop = getattr(app.state, "desktop", None)
+        mcp_store = getattr(app.state, "mcp_store", None)
+        skill_store = getattr(app.state, "skill_store", None)
+        memory_store = getattr(app.state, "memory_store", None)
         app.state.tools = build_tool_registry(service.settings, service.knowledge,
                                               app.state.personal_kb, app.state.external_tools, app.state.embedder,
                                               devices=getattr(app.state, "devices", None), apply_setting=apply_setting,
-                                              desktop=desktop)
+                                              desktop=desktop, mcp_store=mcp_store, skill_store=skill_store,
+                                              memory_store=memory_store)
         app.state.resource_tools = build_tool_registry(service.settings, service.knowledge,
             app.state.personal_kb, app.state.external_tools, app.state.embedder,
             devices=getattr(app.state, "devices", None), apply_setting=apply_setting,
-            desktop=desktop, assistant_scope=False)
+            desktop=desktop, assistant_scope=False, mcp_store=mcp_store, skill_store=skill_store,
+            memory_store=memory_store)
         service.tools = app.state.tools
         service.audit = app.state.audit
         service.tool_secrets = audit_secrets
@@ -1631,6 +1652,12 @@ def create_app(settings: Settings | None = None, provider: ChatProvider | None =
         values.append(config.web_search_api_key.get_secret_value())
         for cfg in app.state.external_tools.items.values():
             values.extend(secret_values(cfg.request))
+        mcp_store = getattr(app.state, "mcp_store", None)
+        if mcp_store is not None:
+            values.extend(mcp_store.secrets())
+        eval_store = getattr(app.state, "eval_store", None)
+        if eval_store is not None:
+            values.extend(eval_store.judge_secrets())
         return [value for value in values if value]
 
     async def record_audit(surface, **fields):
@@ -2036,6 +2063,8 @@ def create_app(settings: Settings | None = None, provider: ChatProvider | None =
     async def rename_session(session_id: UUID, update: SessionRename):
         async with app.state.operation_lock:
             return await app.state.service.rename_session(session_id, update.title)
+
+    register_harness_routes(app, refresh_tools=refresh_tools)
 
     return app
 

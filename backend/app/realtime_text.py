@@ -237,9 +237,13 @@ class RealtimeTextProvider:
                 active_names, defs = [], []
             if excluded_tools:
                 defs = [item for item in defs if item.get("function", item).get("name") not in excluded_tools]
+            mem_store = getattr(tool_context, "memory_store", None) if tool_context is not None else None
+            sk_store = getattr(tool_context, "skill_store", None) if tool_context is not None else None
             instructions = build_system_prompt(
                 settings, "text", active_names, assistant_prompt=joined,
                 compact=True, native_search=use_native_search,
+                memory_block=mem_store.format_stable_block() if mem_store is not None else "",
+                skill_catalog_block=sk_store.catalog_prompt_block() if sk_store is not None else "",
             )
             if selection is not None:
                 instructions += selection.instructions()

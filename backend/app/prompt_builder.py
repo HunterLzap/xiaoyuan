@@ -22,13 +22,15 @@ def build_turn_ephemeral_note(turn_state: str | None = None, *, now: datetime | 
 
 
 def build_system_prompt(settings, channel="text", tool_names=None, turn_state=None,
-                        assistant_prompt=None, compact=False, native_search: bool = False) -> str:
+                        assistant_prompt=None, compact=False, native_search: bool = False,
+                        memory_block: str = "", skill_catalog_block: str = "") -> str:
     """拼一条静态可缓存的系统提示。
 
     channel: "voice" 追加语音朗读规范；"text" 追加简洁口语规范。
     tool_names: 本轮工具名称范围；按实际能力追加规则，空集合明确禁止工具调用。
     turn_state: 为兼容旧调用保留参数，不再拼入系统提示（改由 build_turn_ephemeral_note 注入）。
     assistant_prompt: 覆盖助手提示词（默认取 settings.system_prompt）。
+    memory_block / skill_catalog_block: 相对稳定的长期记忆与技能目录区块，置于静态前缀末尾以最大化 KV 缓存命中。
     """
     parts = []
     compact = compact and channel == "text" and set(tool_names or ()) <= BUILTIN_TOOL_NAMES
@@ -51,4 +53,8 @@ def build_system_prompt(settings, channel="text", tool_names=None, turn_state=No
             "\n已开启内置联网搜索：实时公开信息直接检索并给出结果与时间；"
             "问天气未说明城市时直接反问城市；禁止只说“这就去查/稍等”就结束回复。"
         )
+    if memory_block:
+        parts.append(memory_block)
+    if skill_catalog_block:
+        parts.append(skill_catalog_block)
     return "".join(parts)

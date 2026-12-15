@@ -502,8 +502,11 @@ def compact_text_definitions(definitions):
         name = definition["name"]
         if name in descriptions:
             definition["description"] = descriptions[name]
-        for parameter, description in parameter_descriptions.get(name, {}).items():
-            definition["parameters"]["properties"][parameter]["description"] = description
+        props = (definition.get("parameters") or {}).get("properties")
+        if isinstance(props, dict):
+            for parameter, description in parameter_descriptions.get(name, {}).items():
+                if parameter in props and isinstance(props[parameter], dict):
+                    props[parameter]["description"] = description
     return compacted
 
 
@@ -554,7 +557,8 @@ class ToolRegistry:
 
 
 def build_tool_registry(settings, knowledge, personal_kb, external=None, embedder=None,
-                        devices=None, apply_setting=None, desktop=None, *, assistant_scope=True):
+                        devices=None, apply_setting=None, desktop=None, *, assistant_scope=True,
+                        mcp_store=None, skill_store=None, memory_store=None):
     tools = []
     selected = set(settings.selected_tool_ids if settings.selected_tool_ids is not None else [])
     if not assistant_scope:
@@ -576,6 +580,14 @@ def build_tool_registry(settings, knowledge, personal_kb, external=None, embedde
         tools.extend(build_desktop_tools(desktop))
     if external:
         tools.extend(HttpTool(cfg) for cfg in external.items.values() if cfg.enabled and cfg.name in selected)
+    if mcp_store is not None:
+        tools.extend(mcp_store.build_tool_adapters())
+    if skill_store is not None and skill_store.list_skills(enabled_only=True):
+        from .skills_store import LoadSkillTool
+        tools.append(LoadSkillTool(skill_store))
+    if memory_store is not None:
+        from .memory_store import MemoryTool
+        tools.append(MemoryTool(memory_store))
     if devices is not None:
         tools.append(DeviceVolumeTool(devices))
         tools.append(DeviceStatusTool(devices))

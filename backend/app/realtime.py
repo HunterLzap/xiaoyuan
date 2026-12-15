@@ -252,9 +252,13 @@ class RealtimeTurn:
         tool_names = ([item.get("function", item)["name"] for item in self._realtime_tool_definitions()]
                       if getattr(self.tool_context, "registry", None)
                       and self.tool_rounds < max_rounds and not self.control_continuation else [])
+        mem_store = getattr(self.tool_context, "memory_store", None)
+        sk_store = getattr(self.tool_context, "skill_store", None)
         instructions = build_system_prompt(
             self.config, "voice", tool_names,
             native_search=self._uses_native_web_search(),
+            memory_block=mem_store.format_stable_block() if mem_store is not None else "",
+            skill_catalog_block=sk_store.catalog_prompt_block() if sk_store is not None else "",
         )
         if self._voice_tool_selection is not None:
             instructions += self._voice_tool_selection.instructions()

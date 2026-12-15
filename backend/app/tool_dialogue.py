@@ -52,7 +52,7 @@ DESKTOP_TOOL_NAMES = {
 BUILTIN_TOOL_NAMES = {
     "search_m5stack", "search_personal_knowledge", "get_weather",
     "set_device_volume", "set_speech_rate", "set_speech_pitch", "get_device_status",
-    "search_conversation_history",
+    "search_conversation_history", "_load_skill", "manage_memory",
 } | DESKTOP_TOOL_NAMES
 
 FEISHU_WECHAT_RE = re.compile(r"飞书|微信|企微|钉钉")
@@ -64,16 +64,20 @@ FEISHU_WECHAT_GUIDE = (
 )
 
 
-def desktop_task_guide(question: str, history=(), *, confirmed_tool_name: str = "") -> str:
-    if FEISHU_WECHAT_RE.search(question or ""):
-        return FEISHU_WECHAT_GUIDE
-    if confirmed_tool_name in DESKTOP_TOOL_NAMES and history:
+def desktop_task_guide(question: str, history=(), *, confirmed_tool_name: str = "", skill_store=None) -> str:
+    matched = bool(FEISHU_WECHAT_RE.search(question or ""))
+    if not matched and confirmed_tool_name in DESKTOP_TOOL_NAMES and history:
         for msg in reversed(list(history)):
             if _msg_role(msg) == "user":
-                if FEISHU_WECHAT_RE.search(_msg_content(msg)):
-                    return FEISHU_WECHAT_GUIDE
+                matched = bool(FEISHU_WECHAT_RE.search(_msg_content(msg)))
                 break
-    return ""
+    if not matched:
+        return ""
+    if skill_store is not None:
+        skill = skill_store.get_skill("feishu-wechat-ops")
+        if skill is not None:
+            return skill["content"] if skill["enabled"] else ""
+    return FEISHU_WECHAT_GUIDE
 
 
 def build_tool_instructions(tool_names=None, channel="text", compact=False):
@@ -92,6 +96,8 @@ def build_tool_instructions(tool_names=None, channel="text", compact=False):
             parts.append("\n个人资料：用search_personal_knowledge，只据命中片段回答并在陈述旁标返回的citation；group仅填真实分组名。")
     if "search_conversation_history" in names:
         parts.append("\n旧对话：上下文缺失本会话早期原话时用search_conversation_history回查，不编造记忆。")
+    if "manage_memory" in names:
+        parts.append("\n长期记忆：当用户明确说“记住/别忘/忘掉”某条长期偏好或事实时，调用manage_memory即时保存或删除。")
     for name, instruction in {
         "set_device_volume": "调音量调用set_device_volume（0-100，最大/百分之百=100），按实际校验值答复。",
         "set_speech_rate": "调语速调用set_speech_rate（0.5-2.0），按生效值答复。",
@@ -268,7 +274,8 @@ def _normalize_tool_arguments(name: str, raw_args: dict) -> dict:
 
 class TurnTools:
     def __init__(self, registry, audit, secrets, session_id, turn_id, source, question="",
-                 current_registry=None, tool_gateway: ToolGateway | None = None):
+                 current_registry=None, tool_gateway: ToolGateway | None = None,
+                 skill_store=None, memory_store=None):
         self.registry, self.audit = registry, audit
         self.current_registry = current_registry
         self.secrets = secrets
@@ -276,6 +283,8 @@ class TurnTools:
         self.question = question
         self.history: list = []
         self.tool_gateway = tool_gateway
+        self.skill_store = skill_store
+        self.memory_store = memory_store
         self.calls, self.snapshots, self.parse_errors = [], [], []
         self.outputs = {}
         self.pending_approval: dict | None = None
@@ -353,7 +362,11 @@ class TurnTools:
                     "请简短确认已取消，不得再次调用该工具。"
                 )
         if self.allowed & DESKTOP_TOOL_NAMES:
-            guide = desktop_task_guide(self.question, self.history, confirmed_tool_name=confirmed_name)
+            guide = desktop_task_guide(
+            self.question, self.history,
+            confirmed_tool_name=confirmed_name,
+            skill_store=self.skill_store,
+        )
             if guide:
                 parts.append(guide)
         return "\n".join(parts)
@@ -679,6 +692,36 @@ def _prune_prior_desktop_images(messages: list[dict]) -> None:
             }
 
 
+def _fold_prior_tool_messages(messages: list[dict], *, keep_recent: int = 3, max_chars: int = 500) -> int:
+    """Fold oversized older tool outputs into compact summaries so multi-round loops don't pay O(N^2) input tokens."""
+    tool_indices = [
+        idx for idx, msg in enumerate(messages)
+        if msg.get("role") == "tool" and isinstance(msg.get("content"), str)
+    ]
+    if len(tool_indices) <= keep_recent:
+        return 0
+    folded = 0
+    for idx in tool_indices[:-keep_recent]:
+        content = messages[idx]["content"]
+        if len(content) <= max_chars or '"_folded": true' in content:
+            continue
+        summary: dict[str, Any] = {"_folded": True, "_original_chars": len(content)}
+        try:
+            parsed = json.loads(content)
+            if isinstance(parsed, dict):
+                if parsed.get("error"):
+                    summary["error"] = parsed.get("error")
+                if parsed.get("message"):
+                    summary["message"] = str(parsed.get("message"))[:160]
+                summary["keys"] = list(parsed.keys())[:10]
+        except json.JSONDecodeError:
+            pass
+        summary["excerpt"] = content[:300] + "…"
+        messages[idx] = {**messages[idx], "content": json.dumps(summary, ensure_ascii=False)}
+        folded += 1
+    return folded
+
+
 def _prune_prior_desktop_ui_elements(messages: list[dict]) -> None:
     for msg in messages:
         content = msg.get("content")
@@ -985,6 +1028,7 @@ class ToolConversation:
             for call, output in zip(result.tool_calls, round_outputs, strict=True):
                 messages.append({"role": "tool", "tool_call_id": call["id"], "content": function_call_output_payload(output)})
                 pending.append(call["id"])
+            _fold_prior_tool_messages(messages)
             if (
                 self.context.pending_approval
                 and round_outputs
