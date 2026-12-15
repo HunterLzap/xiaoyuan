@@ -1,7 +1,7 @@
 /* Minimalist unified frontend controller for Capabilities (Builtin/HTTP/MCP/Skills), Memories, and Eval. */
 (() => {
   const $ = (id) => document.getElementById(id);
-  const apiUrl = (path) => (typeof window.appUrl === "function" ? window.appUrl(path) : path);
+  const apiUrl = (path) => (window.assistantPaths && typeof window.assistantPaths.path === "function" ? window.assistantPaths.path(path) : path);
 
   async function apiJson(path, options = {}) {
     const method = (options.method || "GET").toUpperCase();
@@ -12,7 +12,10 @@
         headers["Content-Type"] = "application/json";
       }
     }
-    const resp = await fetch(apiUrl(path), { ...options, method, headers });
+    const doFetch = window.assistantPaths && typeof window.assistantPaths.fetch === "function"
+      ? (p, opts) => window.assistantPaths.fetch(p, opts)
+      : (p, opts) => fetch(apiUrl(p), opts);
+    const resp = await doFetch(path, { ...options, method, headers });
     if (resp.status === 204) return null;
     const data = await resp.json().catch(() => ({}));
     if (!resp.ok) {
