@@ -120,14 +120,19 @@ def _is_abort_task_intent(text: str) -> bool:
     return False
 
 
-def _is_benign_cancel_error(event: dict) -> bool:
+def _is_benign_upstream_error(event: dict) -> bool:
     raw_err = event.get("error")
     err: dict = raw_err if isinstance(raw_err, dict) else {}
     code = str(err.get("code") or "").strip().lower()
     msg = str(err.get("message") or "").strip().lower()
-    if code == "response_cancel_not_active":
+    if code in {"response_cancel_not_active", "conversation_already_has_active_response"}:
         return True
-    return "no active response" in msg or "cancellation failed" in msg
+    return (
+        "no active response" in msg
+        or "cancellation failed" in msg
+        or "manual response is already in progress" in msg
+        or "already has an active response" in msg
+    )
 
 
 def is_qwen_audio_realtime(model: str) -> bool:
@@ -860,8 +865,12 @@ class RealtimeTurn:
                     self.active_response = rid
                     self._start_response_segment()
                 if kind == "error":
-                    if _is_benign_cancel_error(event):
-                        logger.debug("realtime_benign_cancel_error code=%s", (event.get("error") or {}).get("code"))
+                    if _is_benign_upstream_error(event):
+                        err_obj = event.get("error") or {}
+                        logger.debug(
+                            "realtime_benign_upstream_error code=%s param=%s",
+                            err_obj.get("code"), err_obj.get("param"),
+                        )
                         continue
                     raise self.upstream_error(event)
                 if kind in {"input_audio_buffer.speech_stopped","input_audio_buffer.committed"}:
