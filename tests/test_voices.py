@@ -123,3 +123,49 @@ def test_uploaded_clip_is_trimmed_and_compressed(monkeypatch, tmp_path):
     voices.delete(created["id"])
     assert voices.public_list() == []
     assert not stored.exists()
+
+
+def test_qwen_voice_hide_unhide_and_missing_remote_delete(monkeypatch, tmp_path):
+    from backend.app import qwen_voices
+    from backend.app.config import Settings
+
+    monkeypatch.setattr(qwen_voices, "INDEX", tmp_path / "qwen_voices.json")
+    qwen_voices._write_state([
+        {"name": "已失效塔菲", "voice": "qwen-audio-3.1-realtime-flash-dead", "target_model": "qwen-audio-3.1-realtime-flash"},
+        {"name": "有效塔菲", "voice": "qwen-audio-3.1-realtime-flash-live", "target_model": "qwen-audio-3.1-realtime-flash"},
+    ], [])
+    settings = Settings(rt_model="qwen-audio-3.1-realtime-flash")
+    remote = [
+        {"voice_id": "qwen-audio-3.1-realtime-flash-live", "target_model": "qwen-audio-3.1-realtime-flash"},
+        {"voice_id": "qwen-audio-3.1-realtime-flash-other123456", "target_model": "qwen-audio-3.1-realtime-flash"},
+    ]
+
+    # Dead local record is never surfaced as a selectable voice.
+    visible, hidden_count = qwen_voices._merge_remote_state(settings, remote, target_model="qwen-audio-3.1-realtime-flash")
+    assert [item["voice"] for item in visible] == [
+        "qwen-audio-3.1-realtime-flash-live",
+        "qwen-audio-3.1-realtime-flash-other123456",
+    ]
+    assert visible[0]["name"] == "有效塔菲"
+    assert hidden_count == 0
+
+    # Hide only updates local state and excludes from list without touching remote.
+    qwen_voices.hide("qwen-audio-3.1-realtime-flash-other123456")
+    visible, hidden_count = qwen_voices._merge_remote_state(settings, remote, target_model="qwen-audio-3.1-realtime-flash")
+    assert [item["voice"] for item in visible] == ["qwen-audio-3.1-realtime-flash-live"]
+    assert hidden_count == 1
+
+    # Unhide restores hidden remote voices.
+    qwen_voices.unhide_all()
+    visible, hidden_count = qwen_voices._merge_remote_state(settings, remote, target_model="qwen-audio-3.1-realtime-flash")
+    assert len(visible) == 2
+    assert hidden_count == 0
+
+    # Deleting a voice that is already gone on Bailian still cleans up local records.
+    async def fake_request(_settings, _payload):
+        raise ProviderError(422, "qwen_clone_failed", "百炼未接受这次复刻。（InvalidParameter · The specified voice does not exist.）")
+
+    monkeypatch.setattr(qwen_voices, "_request", fake_request)
+    __import__("asyncio").run(qwen_voices.delete(settings, "qwen-audio-3.1-realtime-flash-dead"))
+    remaining, _ = qwen_voices._read_state()
+    assert [item["voice"] for item in remaining] == ["qwen-audio-3.1-realtime-flash-live"]

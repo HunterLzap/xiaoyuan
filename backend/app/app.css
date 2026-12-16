@@ -1809,8 +1809,65 @@ details.card-soft.accordion > form > .settings-actions { padding-top:10px; }
 #voice-pane .voice-select-row input { flex:1 1 auto; min-width:0; width:100%; height:38px; padding:7px 11px; border:1.5px solid var(--line-soft); border-radius:9px; background:var(--paper); color:var(--ink); }
 #voice-pane .voice-select-row select:focus,
 #voice-pane .voice-select-row input:focus { border-color:var(--ink-border); outline:none; }
-#voice-pane .voice-select-row button { flex:0 0 auto; height:38px; padding:0 12px; white-space:nowrap; }
+#voice-pane .voice-select-row > button { flex:0 0 auto; height:38px; padding:0 12px; white-space:nowrap; }
 #voice-pane #rt-sample-error { margin-top:4px; }
+
+/* 自定义音色下拉列表（更宽、复刻音色悬停操作） */
+.voice-picker { position:relative; flex:1 1 auto; min-width:0; }
+.voice-picker-trigger {
+  width:100%; height:38px; padding:0 12px; display:flex; align-items:center; justify-content:space-between; gap:8px;
+  border:1.5px solid var(--line-soft); border-radius:9px; background:var(--paper); color:var(--ink);
+  font:inherit; font-size:13.5px; text-align:left; cursor:pointer; box-sizing:border-box;
+  transition:border-color .15s ease, background .15s ease;
+}
+.voice-picker-trigger:hover { border-color:var(--ink-border); }
+.voice-picker-trigger:focus-visible,
+.voice-picker-trigger[aria-expanded="true"] { border-color:var(--ink-border); outline:none; }
+.voice-picker-value { flex:1 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.voice-picker-caret { flex:0 0 auto; font-size:11px; color:var(--muted); transition:transform .15s ease; }
+.voice-picker-trigger[aria-expanded="true"] .voice-picker-caret { transform:rotate(180deg); }
+
+.voice-picker-menu {
+  position:fixed; z-index:160; max-height:360px; overflow-y:auto; padding:6px; box-sizing:border-box;
+  background:var(--surface); border:1.5px solid var(--line-soft); border-radius:12px;
+  box-shadow:0 14px 36px rgba(28, 27, 24, 0.16);
+  display:flex; flex-direction:column; gap:2px;
+}
+.voice-picker-menu[hidden] { display:none; }
+.voice-picker-divider { height:1px; background:var(--line-soft); margin:4px 6px; flex-shrink:0; }
+.voice-option {
+  display:flex; align-items:center; gap:8px; min-height:36px; padding:6px 10px; border-radius:8px;
+  color:var(--ink); font-size:13.5px; cursor:pointer; user-select:none; box-sizing:border-box;
+  transition:background .12s ease;
+}
+.voice-option:hover,
+.voice-option:focus-visible { background:var(--hover, rgba(28, 27, 24, 0.05)); outline:none; }
+.voice-option.is-selected { background:var(--yellow-tint); font-weight:600; }
+.voice-option-check { width:14px; flex:0 0 14px; text-align:center; font-size:12px; color:var(--ink); opacity:0; }
+.voice-option.is-selected .voice-option-check { opacity:1; }
+.voice-option-label { flex:1 1 auto; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.voice-option-actions {
+  flex:0 0 auto; display:inline-flex; align-items:center; gap:4px;
+  opacity:0; pointer-events:none; transition:opacity .12s ease;
+}
+.voice-option:hover .voice-option-actions,
+.voice-option:focus-within .voice-option-actions { opacity:1; pointer-events:auto; }
+.voice-opt-btn {
+  height:24px; padding:0 8px; border-radius:6px; border:1px solid var(--line-soft);
+  background:var(--surface); color:var(--muted); font-size:12px; font-weight:500; line-height:1;
+  cursor:pointer; white-space:nowrap; transition:background .12s ease, color .12s ease, border-color .12s ease;
+}
+.voice-opt-btn:hover { background:var(--surface-alt); color:var(--ink); border-color:var(--ink-border); }
+.voice-opt-btn.is-danger:hover { color:#b91c1c; border-color:rgba(185, 28, 28, 0.35); background:#fef2f2; }
+.voice-opt-btn:disabled { opacity:.5; cursor:wait; }
+.voice-picker-footer {
+  margin-top:4px; padding-top:4px; border-top:1px solid var(--line-soft); display:flex; justify-content:flex-end;
+}
+.voice-picker-restore {
+  width:100%; height:30px; padding:0 10px; border:0; border-radius:7px; background:transparent;
+  color:var(--muted); font-size:12px; text-align:left; cursor:pointer;
+}
+.voice-picker-restore:hover { background:var(--hover, rgba(28, 27, 24, 0.05)); color:var(--ink); }
 
 /* 2. 模型页：收紧间距让一屏完整展示 */
 .settings-page #config-fields.compact-api { padding:14px 32px 18px; gap:12px; }

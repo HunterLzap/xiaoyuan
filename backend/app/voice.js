@@ -495,7 +495,7 @@
           if (hadAudio) wasInterrupted = true;
           setStopActive(false);
           setOrbState(ready && recording ? "listening" : "idle");
-          setStage(ready && recording ? "已打断，正在听…" : "已打断");
+          setStage(ready && recording ? (muted ? "已静音" : "已打断，正在听…") : "已打断");
           return;
         }
         if (type === "notice") {
@@ -520,7 +520,7 @@
           if (!sources.size) {
             if (act === "searching") { setOrbState("thinking"); setStage("正在检索或处理…"); }
             else if (act === "thinking") { setOrbState("thinking"); setStage("正在思考…"); }
-            else if (act === "listening") { setOrbState("listening"); setStage("正在听…"); }
+            else if (act === "listening") { setOrbState("listening"); setStage(muted ? "已静音" : "正在听…"); }
             else if (act === "cancel") { setOrbState(ready && recording ? "listening" : "idle"); setStage("已取消"); }
             else if (act === "error") { setOrbState("error"); }
           }
@@ -548,7 +548,7 @@
           wasInterrupted = false;
           stopPlayback(); serverTurn = data; playbackReported = false; reply = "";
           receivedDone = streamDone = false; progress = null;
-          clearTranscript(); setStopActive(false); setOrbState("listening"); setStage("正在听…"); return;
+          clearTranscript(); setStopActive(false); setOrbState("listening"); setStage(muted ? "已静音" : "正在听…"); return;
         }
         if (type === "ready") {
           ready = true; serverTurn = data;

@@ -46,7 +46,7 @@ let lastStepPreview = null;
 let ackGenerationBusy = false;
 let savedConfig = null, savedTtsConfig = null, modelsFetched = false, speechModels = [];
 let savedWeather = {enabled:true, city:""};
-let qwenVoices = [], realtimeSampleUrl = null, realtimePreviewController = null;
+let qwenVoices = [], qwenHiddenCount = 0, realtimeSampleUrl = null, realtimePreviewController = null;
 // Cloned voices come from the server; the model selects which family is shown.
 const CLONE_MODEL = "mimo-v2.5-tts-voiceclone";
 const VOICEDESIGN_MODEL = "mimo-v2.5-tts-voicedesign";
@@ -1029,8 +1029,14 @@ function connectionPayload() {
   }
   return result;
 }
+function selectedRealtimeVoice() {
+  const combobox = el("rt-voice-combobox"), picker = el("rt-voice-picker"), field = el("rt_voice");
+  if (combobox && !combobox.hidden && picker?.value) return picker.value.trim();
+  return field?.value?.trim() || "";
+}
 function realtimePayload() {
-  const data = Object.fromEntries(["voice_mode","rt_provider","rt_endpoint","rt_workspace","rt_model","rt_voice","rt_asr_model"].map(id => [id,el(id).value.trim()]));
+  const data = Object.fromEntries(["voice_mode","rt_provider","rt_endpoint","rt_workspace","rt_model","rt_asr_model"].map(id => [id,el(id).value.trim()]));
+  data.rt_voice = selectedRealtimeVoice();
   for (const [id, defaultValue] of Object.entries(realtimeAdvancedDefaults)) {
     const input = el(id);
     data[id] = typeof defaultValue === "boolean" ? input.checked : input.valueAsNumber;
@@ -1047,9 +1053,14 @@ function isNativeVisionModel(modelName) {
   if (!lowered) return false;
   return ["qwen3.5","qwen3.8","qwen4","qwen3-vl","qwen2.5-vl","qwen-vl","qvq","deepseek-v4","gpt-4o","gpt-4.1","gpt-5","o1","o3","o4","gemini","claude-3","claude-4","kimi-latest"].some(p => lowered.startsWith(p));
 }
+function selectedDesktopPlannerModel() {
+  const preset = el("desktop-planner-preset");
+  if (preset && preset.value !== "__manual__") return preset.value.trim();
+  return el("desktop_planner_model")?.value?.trim() || "";
+}
 function desktopModelsPayload() {
   return {
-    desktop_planner_model: el("desktop_planner_model").value.trim(),
+    desktop_planner_model: selectedDesktopPlannerModel(),
     desktop_vision_model: el("desktop_vision_model").value.trim(),
   };
 }
@@ -1070,7 +1081,7 @@ function resolveDesktopModelState() {
   const hasBailianKey = el("rt_provider").value === "bailian" && (Boolean(savedConfig?.rt_key_configured) || Boolean(el("rt_api_key").value.trim()));
   const textModel = el("model").value.trim();
   const hasText = Boolean(textModel && el("base_url").value.trim() && (Boolean(savedConfig?.api_key_configured) || Boolean(el("api_key").value.trim())));
-  const planner = el("desktop_planner_model").value.trim();
+  const planner = selectedDesktopPlannerModel();
   const vision = el("desktop_vision_model").value.trim() || "qwen3-vl-plus";
   let effectiveModel = "";
   let routeNote = "";
@@ -1094,6 +1105,29 @@ function isBailianVoiceModel(model) {
   const name = (model || "").trim().toLowerCase();
   return name === "qwen3.8-omni-flash-realtime" || name.startsWith("qwen-audio-");
 }
+function isQwenAudioVoiceModel(model) {
+  return (model || "").trim().toLowerCase().startsWith("qwen-audio-");
+}
+const QWEN_AUDIO_VOICES = [
+  ["longanqian_v3.1", "龙安浅（默认）"],
+  ["longxiaoxia_v3.1", "龙小夏"],
+  ["longjielidou_v3.1", "龙杰力豆"],
+  ["longpaopao_v3.1", "龙泡泡"],
+  ["longhuohuo_v3.1", "龙火火"],
+  ["longyingtao_v3.1", "龙樱桃"],
+  ["longmiao_v3.1", "龙喵"],
+  ["longshanshan_v3.1", "龙姗姗"],
+  ["longniuniu_v3.1", "龙牛牛"],
+  ["longanlingxi_v3.1", "龙安灵犀"],
+  ["longanlingxin_v3.1", "龙安灵心"],
+  ["longanyuanfei_v3.1", "龙安元菲"],
+  ["longwan_v3.1", "龙婉"],
+  ["longhua_v3.1", "龙华"],
+  ["longanya_v3.1", "龙安雅"],
+  ["longxing_v3.1", "龙星"],
+  ["emily_v3.1", "Emily"],
+  ["luna_v3.1", "Luna"],
+];
 function updateModelOverview() {
   const st = resolveDesktopModelState();
   const chatModel = st.rtMode ? (el("rt_model").value.trim() || "qwen-audio-3.1-realtime-flash") : (st.textModel || "未配置");
@@ -1128,7 +1162,7 @@ function restoreSavedProfileForCurrentTarget(targetKind) {
     } else if (el("rt_provider").value === "compatible" && (!el("rt_voice").value || el("rt_voice").value.startsWith("qwen-"))) {
       el("rt_voice").value = "alloy";
     } else if (el("rt_provider").value === "bailian" && !el("rt_voice").value) {
-      el("rt_voice").value = "Tina";
+      el("rt_voice").value = isQwenAudioVoiceModel(el("rt_model").value) ? "longanqian_v3.1" : "Tina";
     }
     syncRealtimeVoices();
     return;
@@ -1225,7 +1259,7 @@ function assistantPayload() {
   // The role description drives the model's words; the speaking style is a separate,
   // short instruction. Reusing the whole role text here overflowed its length limit and
   // made a long persona break voice preview.
-  const rtVoice = el("rt_voice")?.value?.trim() || "";
+  const rtVoice = selectedRealtimeVoice();
   return {system_prompt:prompt, agent_profile:profile, tts_provider:el("tts_provider").value, tts_model:selectedSpeechModel(), tts_voice:choice.tts_voice,
     tts_rate:Number(el("tts_rate").value), tts_pitch:Number(el("tts_pitch").value),
     tts_instruction:SPEAKING_STYLE, tts_timeout_seconds:savedTtsConfig?.tts_timeout_seconds ?? 60,
@@ -1234,7 +1268,7 @@ function assistantPayload() {
 function assistantDirty() {
   const changed = el("system_prompt").value.trim() !== (savedConfig?.system_prompt || "")
     || (el("agent_profile")?.value?.trim() || "") !== (savedConfig?.agent_profile || "")
-    || (el("rt_voice")?.value?.trim() || "") !== (savedConfig?.rt_voice || "")
+    || selectedRealtimeVoice() !== (savedConfig?.rt_voice || "")
     || el("tts_provider").value !== (savedTtsConfig?.tts_provider || "mimo")
     || selectedSpeechModel() !== savedTtsConfig?.tts_model
     || voiceChoice().tts_voice !== savedTtsConfig?.tts_voice
@@ -1526,52 +1560,281 @@ async function loadQwenVoices() {
     const query = rtModel ? `?target_model=${encodeURIComponent(rtModel)}` : "";
     const data = await request(`/api/voices/qwen${query}`);
     qwenVoices = Array.isArray(data.voices) ? data.voices : [];
+    qwenHiddenCount = Number.isFinite(data.hidden_count) ? data.hidden_count : 0;
   } catch (error) {
     qwenVoices = [];
+    qwenHiddenCount = 0;
   }
   syncRealtimeVoices();
+}
+function positionRealtimeVoiceMenu() {
+  const trigger = el("rt-voice-trigger"), menu = el("rt-voice-menu");
+  if (!trigger || !menu || menu.hidden) return;
+  const rect = trigger.getBoundingClientRect();
+  const margin = 12;
+  const width = Math.min(Math.max(rect.width, 380), Math.max(260, window.innerWidth - margin * 2));
+  const left = Math.max(margin, Math.min(rect.left, window.innerWidth - width - margin));
+  menu.style.width = `${Math.round(width)}px`;
+  menu.style.left = `${Math.round(left)}px`;
+  const spaceBelow = window.innerHeight - rect.bottom - margin;
+  const spaceAbove = rect.top - margin;
+  const maxHeight = Math.min(360, Math.max(180, Math.max(spaceBelow, spaceAbove) - 8));
+  menu.style.maxHeight = `${Math.round(maxHeight)}px`;
+  const actualHeight = Math.min(menu.scrollHeight || maxHeight, maxHeight);
+  if (spaceBelow < Math.min(220, actualHeight) && spaceAbove > spaceBelow) {
+    menu.style.top = `${Math.max(margin, Math.round(rect.top - actualHeight - 6))}px`;
+  } else {
+    menu.style.top = `${Math.round(rect.bottom + 6)}px`;
+  }
+}
+function closeRealtimeVoiceMenu() {
+  const trigger = el("rt-voice-trigger"), menu = el("rt-voice-menu");
+  if (!trigger || !menu) return;
+  menu.hidden = true;
+  trigger.setAttribute("aria-expanded", "false");
+}
+function openRealtimeVoiceMenu() {
+  const trigger = el("rt-voice-trigger"), menu = el("rt-voice-menu");
+  if (!trigger || !menu) return;
+  renderRealtimeVoiceMenu();
+  menu.hidden = false;
+  trigger.setAttribute("aria-expanded", "true");
+  positionRealtimeVoiceMenu();
+  const active = menu.querySelector(".voice-option.is-selected");
+  active?.scrollIntoView({ block: "nearest" });
+}
+function renderRealtimeVoiceMenu() {
+  const picker = el("rt-voice-picker"), menu = el("rt-voice-menu"), label = el("rt-voice-trigger-label");
+  if (!picker || !menu) return;
+  const selectedValue = picker.value;
+  const selectedOpt = picker.selectedOptions[0];
+  if (label) label.textContent = selectedOpt?.textContent || el("rt_voice")?.value || "选择音色";
+  menu.replaceChildren();
+  const options = Array.from(picker.options);
+  const cloned = options.filter(opt => opt.dataset.qwenClone === "1");
+  const regular = options.filter(opt => opt.dataset.qwenClone !== "1");
+  const appendRow = opt => {
+    const row = document.createElement("div");
+    row.className = "voice-option" + (opt.value === selectedValue ? " is-selected" : "");
+    row.setAttribute("role", "option");
+    row.setAttribute("aria-selected", opt.value === selectedValue ? "true" : "false");
+    row.tabIndex = 0;
+    row.dataset.value = opt.value;
+    const check = document.createElement("span");
+    check.className = "voice-option-check";
+    check.setAttribute("aria-hidden", "true");
+    check.textContent = "✓";
+    const text = document.createElement("span");
+    text.className = "voice-option-label";
+    text.textContent = opt.textContent;
+    text.title = opt.textContent;
+    row.append(check, text);
+    if (opt.dataset.qwenClone === "1") {
+      const actions = document.createElement("span");
+      actions.className = "voice-option-actions";
+      const hideBtn = document.createElement("button");
+      hideBtn.type = "button";
+      hideBtn.className = "voice-opt-btn";
+      hideBtn.dataset.action = "hide";
+      hideBtn.dataset.voice = opt.value;
+      hideBtn.textContent = "隐藏";
+      hideBtn.title = "仅在本项目隐藏，不删除百炼远端音色";
+      const delBtn = document.createElement("button");
+      delBtn.type = "button";
+      delBtn.className = "voice-opt-btn is-danger";
+      delBtn.dataset.action = "delete";
+      delBtn.dataset.voice = opt.value;
+      delBtn.textContent = "删除";
+      delBtn.title = "同时从百炼云端彻底删除";
+      actions.append(hideBtn, delBtn);
+      row.append(actions);
+    }
+    menu.append(row);
+  };
+  for (const opt of cloned) appendRow(opt);
+  if (cloned.length && regular.length) {
+    const divider = document.createElement("div");
+    divider.className = "voice-picker-divider";
+    menu.append(divider);
+  }
+  for (const opt of regular) appendRow(opt);
+  if (qwenHiddenCount > 0) {
+    const footer = document.createElement("div");
+    footer.className = "voice-picker-footer";
+    const restore = document.createElement("button");
+    restore.type = "button";
+    restore.className = "voice-picker-restore";
+    restore.dataset.action = "unhide";
+    restore.textContent = `恢复已隐藏的复刻音色（${qwenHiddenCount}）`;
+    footer.append(restore);
+    menu.append(footer);
+  }
 }
 function syncRealtimeSampleControls() {
   const picker = el("rt-voice-picker"), field = el("rt_voice");
   if (!picker || !field) return;
   const selected = picker.selectedOptions[0];
-  el("rt-sample-button").disabled = !selected?.dataset.sample && !selected?.dataset.qwenClone && !(selected?.dataset.unlisted && field.value);
-  el("rt-delete-clone").hidden = !selected?.dataset.qwenClone;
+  const canOnlinePreview = isQwenAudioVoiceModel(el("rt_model").value) && Boolean(selected?.value);
+  el("rt-sample-button").disabled = !canOnlinePreview && !selected?.dataset.sample && !selected?.dataset.qwenClone && !(selected?.dataset.unlisted && field.value);
+  const label = el("rt-voice-trigger-label");
+  if (label) label.textContent = selected?.textContent || field.value || "选择音色";
 }
+const OMNI_STATIC_VOICE_OPTIONS = Array.from(el("rt-voice-picker")?.options || [])
+  .filter(opt => opt.value !== "longanqian_v3.1")
+  .map(opt => ({ value: opt.value, text: opt.textContent, sample: opt.dataset.sample || "" }));
 function syncRealtimeVoices() {
-  const picker = el("rt-voice-picker"), field = el("rt_voice");
-  const system = el("rt_provider").value === "bailian" && isBailianVoiceModel(el("rt_model").value);
-  picker.hidden = !system; field.hidden = system;
-  el("rt-voice-label").htmlFor = system ? picker.id : field.id;
+  const picker = el("rt-voice-picker"), combobox = el("rt-voice-combobox"), field = el("rt_voice");
+  const modelName = el("rt_model").value;
+  const system = el("rt_provider").value === "bailian" && isBailianVoiceModel(modelName);
+  picker.hidden = true;
+  if (combobox) combobox.hidden = !system;
+  field.hidden = system;
+  el("rt-voice-label").htmlFor = system ? "rt-voice-trigger" : field.id;
   el("rt-sample-button").hidden = !system;
   if (!system) {
-    el("rt-delete-clone").hidden = true;
+    closeRealtimeVoiceMenu();
     return;
   }
-  picker.querySelectorAll("[data-qwen-clone]").forEach(option => option.remove());
+  const qwenAudio = isQwenAudioVoiceModel(modelName);
+  picker.replaceChildren();
+  if (qwenAudio) {
+    for (const [val, label] of QWEN_AUDIO_VOICES) {
+      picker.add(new Option(label, val));
+    }
+  } else {
+    for (const item of OMNI_STATIC_VOICE_OPTIONS) {
+      const opt = new Option(item.text, item.value);
+      if (item.sample) opt.dataset.sample = item.sample;
+      picker.add(opt);
+    }
+  }
   for (const voice of qwenVoices) {
     const option = new Option(`${voice.name}（复刻）`, voice.voice);
     option.dataset.qwenClone = "1";
     picker.add(option);
   }
-  const previous = picker.querySelector("[data-unlisted]");
-  if (previous && previous.value !== field.value) previous.remove();
   picker.value = field.value;
   if (field.value && !picker.value) {
-    const current = new Option(field.value === "longanlingxin" ? "龙安灵心" : "当前自定义音色",field.value);
+    const current = new Option(field.value === "longanlingxin" ? "龙安灵心" : `当前音色 (${field.value})`, field.value);
     current.dataset.unlisted = "1"; picker.add(current); picker.value = field.value;
   }
+  if (picker.value) field.value = picker.value;
   syncRealtimeSampleControls();
+  renderRealtimeVoiceMenu();
+  if (!el("rt-voice-menu")?.hidden) positionRealtimeVoiceMenu();
 }
 function onRealtimeVoicePicked() {
   stopRealtimeSample();
   el("rt_voice").value = el("rt-voice-picker").value;
   syncRealtimeSampleControls();
+  renderRealtimeVoiceMenu();
   assistantDirty();
   dirty();
 }
 el("rt-voice-picker").addEventListener("input", onRealtimeVoicePicked);
 el("rt-voice-picker").addEventListener("change", onRealtimeVoicePicked);
+el("rt-voice-trigger")?.addEventListener("click", () => {
+  if (el("rt-voice-menu")?.hidden) openRealtimeVoiceMenu();
+  else closeRealtimeVoiceMenu();
+});
+el("rt-voice-menu")?.addEventListener("click", async event => {
+  const actionBtn = event.target.closest("button[data-action]");
+  if (actionBtn) {
+    event.stopPropagation();
+    const action = actionBtn.dataset.action;
+    const voiceId = actionBtn.dataset.voice || "";
+    const rowLabel = actionBtn.closest(".voice-option")?.querySelector(".voice-option-label")?.textContent || voiceId;
+    if (action === "unhide") {
+      actionBtn.disabled = true;
+      try {
+        await request("/api/voices/qwen/unhide", "POST");
+        await loadQwenVoices();
+        notice("已恢复隐藏的复刻音色。", "success");
+      } catch (error) {
+        el("rt-sample-error").textContent = error.message;
+        el("rt-sample-error").hidden = false;
+      } finally {
+        actionBtn.disabled = false;
+      }
+      return;
+    }
+    if (!voiceId) return;
+    const wasSelected = el("rt-voice-picker").value === voiceId;
+    if (action === "hide") {
+      actionBtn.disabled = true;
+      try {
+        await request(`/api/voices/qwen/${encodeURIComponent(voiceId)}/hide`, "POST");
+        if (wasSelected) {
+          stopRealtimeSample();
+          el("rt_voice").value = isQwenAudioVoiceModel(el("rt_model").value) ? "longanqian_v3.1" : "Tina";
+          assistantDirty();
+          dirty();
+        }
+        await loadQwenVoices();
+        notice(`已在本项目隐藏「${rowLabel}」，百炼远端不受影响。`, "success");
+      } catch (error) {
+        el("rt-sample-error").textContent = error.message;
+        el("rt-sample-error").hidden = false;
+      } finally {
+        actionBtn.disabled = false;
+      }
+      return;
+    }
+    if (action === "delete") {
+      if (!confirm(`彻底删除复刻音色「${rowLabel}」？\n\n将同时从百炼云端删除，其他使用该音色的项目也会受影响。若只想在本项目不显示，请点「隐藏」。`)) return;
+      actionBtn.disabled = true;
+      try {
+        await request(`/api/voices/qwen/${encodeURIComponent(voiceId)}`, "DELETE");
+        if (wasSelected) {
+          stopRealtimeSample();
+          el("rt_voice").value = isQwenAudioVoiceModel(el("rt_model").value) ? "longanqian_v3.1" : "Tina";
+          assistantDirty();
+          dirty();
+        }
+        await loadQwenVoices();
+        notice("已从百炼删除该复刻音色。", "success");
+      } catch (error) {
+        el("rt-sample-error").textContent = error.message;
+        el("rt-sample-error").hidden = false;
+      } finally {
+        actionBtn.disabled = false;
+      }
+    }
+    return;
+  }
+  const row = event.target.closest(".voice-option[data-value]");
+  if (!row) return;
+  el("rt-voice-picker").value = row.dataset.value;
+  onRealtimeVoicePicked();
+  closeRealtimeVoiceMenu();
+  el("rt-voice-trigger")?.focus();
+});
+el("rt-voice-menu")?.addEventListener("keydown", event => {
+  if (event.key === "Escape") {
+    closeRealtimeVoiceMenu();
+    el("rt-voice-trigger")?.focus();
+    return;
+  }
+  if ((event.key === "Enter" || event.key === " ") && event.target.classList.contains("voice-option")) {
+    event.preventDefault();
+    el("rt-voice-picker").value = event.target.dataset.value;
+    onRealtimeVoicePicked();
+    closeRealtimeVoiceMenu();
+    el("rt-voice-trigger")?.focus();
+  }
+});
+document.addEventListener("click", event => {
+  const menu = el("rt-voice-menu"), box = el("rt-voice-combobox");
+  if (!menu || menu.hidden) return;
+  if (box?.contains(event.target) || menu.contains(event.target)) return;
+  closeRealtimeVoiceMenu();
+});
+window.addEventListener("resize", () => { if (!el("rt-voice-menu")?.hidden) positionRealtimeVoiceMenu(); });
+window.addEventListener("scroll", event => {
+  const menu = el("rt-voice-menu");
+  if (!menu || menu.hidden || menu.contains(event.target)) return;
+  positionRealtimeVoiceMenu();
+}, true);
 if (el("role-clone-button")) el("role-clone-button").addEventListener("click", () => { const b = el("rt-clone-button"); if (b) b.click(); });
 syncRealtimeVoices();
 for (const id of ["rt_model","rt_provider"]) el(id).addEventListener("input",stopRealtimeSample);
@@ -1656,22 +1919,6 @@ el("qwen-clone-form").addEventListener("submit", async event => {
     submit.disabled = false;
   }
 });
-el("rt-delete-clone").addEventListener("click", async () => {
-  const option = el("rt-voice-picker").selectedOptions[0];
-  if (!option?.dataset.qwenClone || !confirm(`删除复刻音色「${option.textContent}」？`)) return;
-  try {
-    await request(`/api/voices/qwen/${encodeURIComponent(option.value)}`, "DELETE");
-    el("rt_voice").value = "Tina";
-    await loadQwenVoices();
-    syncRealtimeVoices();
-    assistantDirty();
-    dirty();
-    notice("已删除复刻音色。", "success");
-  } catch (error) {
-    el("rt-sample-error").textContent = error.message;
-    el("rt-sample-error").hidden = false;
-  }
-});
 function updateConnectionMode() {
   syncRealtimeVoices();
   const rt = el("voice_mode").value === "realtime";
@@ -1752,7 +1999,7 @@ el("assistant-form").addEventListener("submit", async event => {
         {...deviceData.preferences, volume});
       deviceData = saved;
     }
-    el("model-label").textContent = data.text.active_model || data.text.model || "未选择模型"; assistantDirty(); clearTtsAudio(); el("tts-result").textContent = "";
+    el("model-label").textContent = data.text.active_model || data.text.model || "未选择模型"; assistantDirty(); savedFingerprint = fingerprint(); dirty(); clearTtsAudio(); el("tts-result").textContent = "";
     closeSettings(); notice("角色与声音已保存，下次回答生效。", "success");
   } catch (error) { notice(error.message, "error"); }
   finally { ttsBusy = false; refreshControls(); }
@@ -1766,7 +2013,7 @@ el("tts-preview").addEventListener("click", async () => {
   try {
     const realtime = savedConfig.voice_mode === "realtime";
     const blob = await request(realtime ? "/api/voices/qwen/preview" : "/api/settings/tts/preview", "POST",
-      realtime ? {voice:savedConfig.rt_voice, text:el("tts-text").value.trim().slice(0,80),
+      realtime ? {voice:selectedRealtimeVoice() || savedConfig.rt_voice, text:el("tts-text").value.trim().slice(0,80),
         rate:Number(el("tts_rate").value), pitch:Number(el("tts_pitch").value)}
       : {config:ttsPayload(), text:el("tts-text").value.trim()}, controller.signal);
     if (controller.signal.aborted || state.view !== "role") return;

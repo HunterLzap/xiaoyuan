@@ -1235,7 +1235,8 @@ def create_app(settings: Settings | None = None, provider: ChatProvider | None =
 
     @app.get("/api/voices/qwen")
     async def list_qwen_voices(target_model: str | None = None):
-        return {"voices": await qwen_voices.list_public(app.state.service.settings, target_model=target_model)}
+        items, hidden_count = await qwen_voices.list_public_state(app.state.service.settings, target_model=target_model)
+        return {"voices": items, "hidden_count": hidden_count}
 
     @app.post("/api/voices/qwen")
     async def create_qwen_voice(request: Request):
@@ -1261,6 +1262,16 @@ def create_app(settings: Settings | None = None, provider: ChatProvider | None =
         config.tts_pitch = body.pitch if body.pitch is not None else config.tts_pitch
         audio = await qwen_voices.preview(config, body.voice, body.text)
         return Response(audio, media_type="audio/wav", headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/voices/qwen/unhide")
+    async def unhide_qwen_voices():
+        qwen_voices.unhide_all()
+        return {"ok": True}
+
+    @app.post("/api/voices/qwen/{voice}/hide")
+    async def hide_qwen_voice(voice: str):
+        qwen_voices.hide(voice)
+        return {"ok": True}
 
     @app.delete("/api/voices/qwen/{voice}")
     async def remove_qwen_voice(voice: str):

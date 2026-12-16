@@ -1019,9 +1019,12 @@ class RealtimeTurn:
             elif self.control_continuation and self.control_notice and not self.saved:
                 await self.finish_notice_as_text()
             else:
-                message = ("百炼实时连接中断，请重新发起对话。"
-                           if isinstance(error, (ConnectionClosed, TimeoutError, OSError))
-                           else "服务端实时语音处理失败，请重新发起对话；具体原因已记录到后端日志。")
+                if isinstance(error, (ConnectionClosed, TimeoutError, OSError)):
+                    message = "百炼实时连接中断，请重新发起对话。"
+                elif "voice does not exist" in str(error).lower():
+                    message = "当前选中的音色不被该实时模型支持，请在设置 → 助手中重新选择音色并保存。"
+                else:
+                    message = "服务端实时语音处理失败，请重新发起对话；具体原因已记录到后端日志。"
                 await self.emit("error", message)
         finally:
             # Stop new appends before cleanup awaits: the device may still be streaming.

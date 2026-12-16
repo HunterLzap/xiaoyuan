@@ -22,7 +22,7 @@ class Settings(BaseSettings):
     rt_endpoint: str = Field(default="", max_length=500)
     rt_workspace: str = Field(default="", pattern=r"^(?:[a-z0-9][a-z0-9-]{0,62})?$")
     rt_model: str = Field(default="qwen-audio-3.1-realtime-flash", min_length=1, max_length=200)
-    rt_voice: str = Field(default="Tina", min_length=1, max_length=80)
+    rt_voice: str = Field(default="longanqian_v3.1", min_length=1, max_length=80)
     rt_asr_model: str = Field(default="whisper-1", max_length=200)
     rt_api_key: SecretStr = SecretStr("")
     rt_max_continuous_turns: int = Field(default=6, ge=0, le=50)

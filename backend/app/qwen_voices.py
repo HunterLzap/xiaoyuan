@@ -50,33 +50,54 @@ def _active_api_key(settings: Settings) -> str:
     return settings.rt_api_key.get_secret_value()
 
 
-def _read_records() -> list[dict]:
+def _read_state() -> tuple[list[dict], list[str]]:
     if not INDEX.is_file():
-        return []
+        return [], []
     try:
         value = json.loads(INDEX.read_text(encoding="utf-8"))
     except (OSError, ValueError):
-        return []
-    records = value.get("voices") if isinstance(value, dict) else None
-    return [item for item in records or []
-            if isinstance(item, dict) and item.get("voice") and item.get("name")]
+        return [], []
+    if not isinstance(value, dict):
+        return [], []
+    raw_records = value.get("voices")
+    records = [item for item in (raw_records if isinstance(raw_records, list) else [])
+               if isinstance(item, dict) and item.get("voice") and item.get("name")]
+    raw_hidden = value.get("hidden")
+    hidden: list[str] = []
+    for item in (raw_hidden if isinstance(raw_hidden, list) else []):
+        if isinstance(item, str) and item.strip() and item.strip() not in hidden:
+            hidden.append(item.strip())
+    return records, hidden
 
 
-def _write_records(records: list[dict]) -> None:
+def _read_records() -> list[dict]:
+    records, _ = _read_state()
+    return records
+
+
+def _write_state(records: list[dict], hidden: list[str]) -> None:
     INDEX.parent.mkdir(parents=True, exist_ok=True)
+    payload: dict[str, object] = {"voices": records}
+    if hidden:
+        payload["hidden"] = hidden
     temporary = None
     try:
         with tempfile.NamedTemporaryFile(
                 "w", encoding="utf-8", dir=INDEX.parent,
                 prefix="qwen-voices-", suffix=".tmp", delete=False) as handle:
             temporary = Path(handle.name)
-            json.dump({"voices": records}, handle, ensure_ascii=False, indent=1)
+            json.dump(payload, handle, ensure_ascii=False, indent=1)
             handle.flush()
             os.fsync(handle.fileno())
         os.replace(temporary, INDEX)
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
+
+
+def _write_records(records: list[dict]) -> None:
+    _, hidden = _read_state()
+    _write_state(records, hidden)
 
 
 def _endpoint(settings: Settings) -> str:
@@ -122,9 +143,19 @@ def _local_records(target_model: str) -> list[dict]:
 
 
 def _merge_remote(settings: Settings, remote: list[dict], target_model: str | None = None) -> list[dict]:
+    items, _ = _merge_remote_state(settings, remote, target_model=target_model)
+    return items
+
+
+def _merge_remote_state(
+    settings: Settings, remote: list[dict], target_model: str | None = None,
+) -> tuple[list[dict], int]:
     model = target_model or _active_target_model(settings)
-    local = {item["voice"]: item for item in _local_records(model)}
+    records, hidden_list = _read_state()
+    hidden_set = set(hidden_list)
+    local = {item["voice"]: item for item in records if item.get("target_model") == model}
     result = []
+    hidden_count = 0
     for item in remote:
         voice = item.get("voice") or item.get("voice_id")
         if not isinstance(voice, str) or not voice:
@@ -133,6 +164,9 @@ def _merge_remote(settings: Settings, remote: list[dict], target_model: str | No
         if target_model and item.get("target_model") and item_model != target_model:
             continue
         if target_model and not item.get("target_model") and voice.startswith("qwen-audio-") and not voice.startswith(f"{target_model}-"):
+            continue
+        if voice in hidden_set:
+            hidden_count += 1
             continue
         saved = local.get(voice)
         name = saved["name"] if saved else f"克隆音色 {voice[-6:]}"
@@ -143,12 +177,10 @@ def _merge_remote(settings: Settings, remote: list[dict], target_model: str | No
             "created": (saved or {}).get("created") or item.get("gmt_create"),
             "cloned": True,
         })
-    known = {item["voice"] for item in result}
-    result.extend(item for item in local.values() if item["voice"] not in known)
-    return result
+    return result, hidden_count
 
 
-async def list_public(settings: Settings, target_model: str | None = None) -> list[dict]:
+async def list_public_state(settings: Settings, target_model: str | None = None) -> tuple[list[dict], int]:
     model = target_model or _active_target_model(settings)
     if _is_voice_enrollment_model(model):
         data = await _request(settings, {
@@ -161,7 +193,12 @@ async def list_public(settings: Settings, target_model: str | None = None) -> li
             "input": {"action": "list", "page_index": 0, "page_size": 100},
         })
     remote = data.get("output", {}).get("voice_list") or []
-    return _merge_remote(settings, [item for item in remote if isinstance(item, dict)], target_model=model)
+    return _merge_remote_state(settings, [item for item in remote if isinstance(item, dict)], target_model=model)
+
+
+async def list_public(settings: Settings, target_model: str | None = None) -> list[dict]:
+    items, _ = await list_public_state(settings, target_model=target_model)
+    return items
 
 
 async def create(settings: Settings, raw: bytes, filename: str, name: str, target_model: str | None = None) -> dict:
@@ -215,24 +252,50 @@ async def create(settings: Settings, raw: bytes, filename: str, name: str, targe
         "target_model": model,
         "created": datetime.now(timezone.utc).isoformat(),
     }
-    records = [item for item in _read_records() if item.get("voice") != voice]
+    records, hidden = _read_state()
+    records = [item for item in records if item.get("voice") != voice]
     records.append(record)
-    _write_records(records)
+    hidden = [item for item in hidden if item != voice]
+    _write_state(records, hidden)
     return record
 
 
+def hide(voice: str) -> None:
+    clean = (voice or "").strip()
+    if not clean:
+        raise ProviderError(422, "qwen_voice_invalid", "未指定要隐藏的音色。")
+    records, hidden = _read_state()
+    if clean not in hidden:
+        hidden.append(clean)
+    _write_state(records, hidden)
+
+
+def unhide_all() -> None:
+    records, _ = _read_state()
+    _write_state(records, [])
+
+
 async def delete(settings: Settings, voice: str) -> None:
-    if _is_voice_enrollment_model(_active_target_model(settings)) or voice.startswith("qwen-audio-"):
-        await _request(settings, {
-            "model": "voice-enrollment",
-            "input": {"action": "delete_voice", "voice_id": voice},
-        })
-    else:
-        await _request(settings, {
-            "model": "qwen-voice-enrollment",
-            "input": {"action": "delete", "voice": voice},
-        })
-    _write_records([item for item in _read_records() if item.get("voice") != voice])
+    try:
+        if _is_voice_enrollment_model(_active_target_model(settings)) or voice.startswith("qwen-audio-"):
+            await _request(settings, {
+                "model": "voice-enrollment",
+                "input": {"action": "delete_voice", "voice_id": voice},
+            })
+        else:
+            await _request(settings, {
+                "model": "qwen-voice-enrollment",
+                "input": {"action": "delete", "voice": voice},
+            })
+    except ProviderError as error:
+        lowered = (error.message or "").lower()
+        if not any(token in lowered for token in ("not exist", "not found", "does not exist")):
+            raise
+    records, hidden = _read_state()
+    _write_state(
+        [item for item in records if item.get("voice") != voice],
+        [item for item in hidden if item != voice],
+    )
 
 
 async def preview(settings: Settings, voice: str, text: str) -> bytes:
@@ -300,8 +363,17 @@ async def preview(settings: Settings, voice: str, text: str) -> bytes:
                     if event.get("type") in {"response.audio.delta", "response.output_audio.delta"}:
                         audio.extend(base64.b64decode(event["delta"]))
                     elif event.get("type") == "error":
+                        message = str((event.get("error") or {}).get("message") or "")
+                        if "voice" in message.lower() and "not exist" in message.lower():
+                            raise ProviderError(422, "qwen_voice_missing", "该音色在百炼已不存在，请切换或重新复刻。")
                         raise ValueError()
                     elif event.get("type") == "response.done":
+                        raw_response = event.get("response")
+                        if isinstance(raw_response, dict) and raw_response.get("status") == "failed":
+                            raw_details = raw_response.get("status_details")
+                            reason = str(raw_details.get("reason") or "") if isinstance(raw_details, dict) else ""
+                            if "voice" in reason.lower() and "not exist" in reason.lower():
+                                raise ProviderError(422, "qwen_voice_missing", "该音色在百炼已不存在，请切换或重新复刻。")
                         break
     except (ConnectionClosed, OSError, TimeoutError, ValueError, KeyError):
         raise ProviderError(502, "qwen_voice_preview_failed", "复刻音色试听失败，请检查百炼连接。") from None
