@@ -8,6 +8,7 @@ import inspect
 import json
 import logging
 import os
+from pathlib import Path
 import platform
 import re
 import socket
@@ -19,6 +20,53 @@ from .platform_base import DesktopAdapter, DesktopRpcError
 from .som import annotate_screenshot_som
 
 logger = logging.getLogger("desktop_node")
+
+_ACTING_LOCK_FILENAME = "desktop_node.lock"
+
+
+def _default_acting_lock_path() -> Path:
+    return Path.home() / ".xiaoyuan" / _ACTING_LOCK_FILENAME
+
+
+def acquire_acting_lock(lock_path: Path | None = None):
+    """Ensure only one desktop_node instance controls this machine at a time."""
+    path = lock_path or _default_acting_lock_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fp = open(path, "a+b")
+    try:
+        if os.name == "nt":
+            import msvcrt
+            fp.seek(0)
+            msvcrt.locking(fp.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fp.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as exc:
+        fp.close()
+        raise RuntimeError(
+            "本机已有另一个桌面操控节点正在运行，已拒绝重复启动以防止键鼠冲突。"
+        ) from exc
+    return fp
+
+
+def release_acting_lock(fp) -> None:
+    if fp is None:
+        return
+    try:
+        if os.name == "nt":
+            import msvcrt
+            fp.seek(0)
+            msvcrt.locking(fp.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fp.fileno(), fcntl.LOCK_UN)
+    except OSError:
+        pass
+    finally:
+        try:
+            fp.close()
+        except OSError:
+            pass
 
 
 def build_adapter() -> DesktopAdapter:
@@ -437,13 +485,19 @@ async def run_node(
     control_mode: str = "confirm",
     idle_timeout_seconds: float = 600.0,
     controller: DesktopNodeController | None = None,
+    lock_path: Path | None = None,
 ) -> None:
     try:
         import websockets
     except ImportError as error:
         raise RuntimeError("缺少依赖 websockets：请运行 pip install -r desktop_node/requirements-desktop.txt") from error
 
-    adapter = build_adapter()
+    acting_lock = acquire_acting_lock(lock_path)
+    try:
+        adapter = build_adapter()
+    except Exception:
+        release_acting_lock(acting_lock)
+        raise
     check_perms = getattr(adapter, "check_permissions", None)
     if callable(check_perms):
         perms = check_perms()
@@ -600,6 +654,7 @@ async def run_node(
                             pass
     finally:
         hud.close()
+        release_acting_lock(acting_lock)
 
 
 def main(argv: list[str] | None = None) -> int:

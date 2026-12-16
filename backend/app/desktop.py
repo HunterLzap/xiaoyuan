@@ -690,6 +690,33 @@ class DesktopHub:
                 title = str(win.get("title") or "")
         return match_sensitive_app(app_name=app_name, window_title=title, target=target)
 
+    def action_context(self, *, node_id: str | None = None, element_index: int | None = None) -> dict:
+        """Return active window, OS, and optional matched UI element label/role for risk checks."""
+        ctx: dict = {"active_window": {}, "os_name": "", "element_label": "", "element_role": ""}
+        if not self.active:
+            return ctx
+        try:
+            conn = self.resolve_node(node_id)
+        except ProviderError:
+            conn = next(iter(self.active.values()))
+        ctx["os_name"] = str(getattr(conn, "os_name", "") or "")
+        win_getter = getattr(conn, "active_window_info", None)
+        win = win_getter() if callable(win_getter) else {}
+        if isinstance(win, dict):
+            ctx["active_window"] = dict(win)
+        if element_index is not None:
+            shot = getattr(conn, "last_screenshot", None)
+            elements = shot.get("ui_elements") if isinstance(shot, dict) else None
+            if isinstance(elements, list):
+                for el in elements:
+                    if isinstance(el, dict) and el.get("index") == element_index:
+                        ctx["element_label"] = str(
+                            el.get("name") or el.get("title") or el.get("value") or el.get("description") or ""
+                        ).strip()
+                        ctx["element_role"] = str(el.get("role") or el.get("control_type") or "").strip()
+                        break
+        return ctx
+
     async def abort_all(self) -> int:
         aborted = 0
         for conn in list(self.active.values()):

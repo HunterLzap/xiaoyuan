@@ -24,6 +24,7 @@ from .control_parser import (
     is_pure_control_command,
 )
 from .desktop import build_desktop_planner_config, supports_native_vision
+from .desktop_instant import DesktopInstantMatcher, InstantDesktopAction
 from .llm import Completion, OpenAICompatibleProvider, ProviderError
 from .schemas import TokenUsage
 from .text_tool_selection import TextToolSelection, is_desktop_task_turn
@@ -44,6 +45,7 @@ from .tool_gateway import _CONFIRM_RE, _WAKE_PREFIX_RE
 
 
 logger = logging.getLogger(__name__)
+_INSTANT_DESKTOP_MATCHER = DesktopInstantMatcher()
 
 _ACK_TRIGGER_TOOLS = frozenset({
     "web_search", "search_personal_knowledge", "search_m5stack", "desktop_inspect_screen",
@@ -1188,10 +1190,26 @@ class RealtimeTurn:
                     await self.audio.push(ack_pcm[offset:offset + 4800])
                 await self.audio.finish()
 
+    def _match_instant_desktop(self, text: str) -> InstantDesktopAction | None:
+        desktop = getattr(self.service, "desktop", None)
+        if desktop is None or not getattr(desktop, "active", None):
+            return None
+        ctx = desktop.action_context() if hasattr(desktop, "action_context") else {}
+        return _INSTANT_DESKTOP_MATCHER.match(
+            text,
+            session_key=str(self.sid),
+            os_name=str(ctx.get("os_name") or "macos"),
+            active_window=ctx.get("active_window"),
+        )
+
     def _should_delegate_desktop_turn(self) -> bool:
         allowed = getattr(self.tool_context, "allowed", None) or set()
         if not (allowed & DESKTOP_TOOL_NAMES):
             return False
+        if not getattr(self.tool_context, "is_desktop_steer", False):
+            instant = self._match_instant_desktop(self.user)
+            if instant is not None and instant.tool_name in allowed:
+                return True
         if build_desktop_planner_config(self.config) is None:
             return False
         if getattr(self.tool_context, "is_desktop_steer", False):
@@ -1209,7 +1227,18 @@ class RealtimeTurn:
 
     async def _run_desktop_planner_turn(self, question: str, turn_id: UUID) -> None:
         planner_cfg = build_desktop_planner_config(self.config)
-        if planner_cfg is None or self.turn_id != turn_id:
+        instant_action: InstantDesktopAction | None = None
+        if not getattr(self.tool_context, "is_desktop_steer", False):
+            gateway = getattr(self.tool_context, "tool_gateway", None)
+            confirmations = getattr(gateway, "confirmations", None) if gateway is not None else None
+            has_preconfirmed = bool(
+                confirmations is not None and confirmations.confirmed_action(self.sid, turn_id)
+            )
+            if not has_preconfirmed:
+                candidate = self._match_instant_desktop(question)
+                if candidate is not None and candidate.tool_name in (self.tool_context.allowed or set()):
+                    instant_action = candidate
+        if (planner_cfg is None and instant_action is None) or self.turn_id != turn_id:
             if self.turn_id == turn_id:
                 self._delegating_desktop = False
             return
@@ -1217,76 +1246,97 @@ class RealtimeTurn:
         should_close_planner = True
         honest = ""
         try:
-            gateway = getattr(self.tool_context, "tool_gateway", None)
-            confirmations = getattr(gateway, "confirmations", None) if gateway is not None else None
-            has_preconfirmed = bool(
-                confirmations is not None and confirmations.confirmed_action(self.sid, turn_id)
-            )
-            if not has_preconfirmed:
-                await self._push_tool_ack_if_ready(turn_id)
-                if self.turn_id != turn_id:
-                    return
-            if self.source == "device_voice":
-                await self.emit("activity", {"state": "searching", "turn_id": str(turn_id)})
-            if callable(getattr(self.service, "get_desktop_planner", None)):
-                planner_pair: Any = self.service.get_desktop_planner(planner_cfg)
-                turn_planner, should_close_planner = planner_pair
-                if (
-                    not should_close_planner
-                    and turn_planner is not None
-                    and callable(getattr(self.service, "acquire_provider", None))
-                ):
-                    self.service.acquire_provider(turn_planner)
-            else:
-                planner_factory = getattr(self.service, "planner_factory", None)
-                turn_planner = (planner_factory or OpenAICompatibleProvider)(planner_cfg)
-                should_close_planner = True
-            self.tool_context.direct_vision = supports_native_vision(planner_cfg.model)
-
-            def _emit_tool_progress(ev: dict) -> None:
-                if self.turn_id != turn_id:
-                    return
-
-                async def _send_progress() -> None:
-                    with suppress(Exception):
-                        await self.emit("tool", ev)
-
-                with suppress(RuntimeError):
-                    asyncio.get_running_loop().create_task(_send_progress())
-
-            self.tool_context.on_progress = _emit_tool_progress
-            self.service.rebuild_context(self.session, planner_cfg.history_turns)
-            defs = (
-                list(self.tool_context.definitions())
-                if self.tool_context.allowed and self.tool_context.registry is not None
-                else []
-            )
-            tool_names = [item["name"] for item in defs]
-            system_prompt = build_system_prompt(planner_cfg, "voice", tool_names)
-            state_getter = (
-                getattr(self.tool_context, "turn_state_text", None)
-                or getattr(self.tool_context, "order_state_text", None)
-            )
-            turn_state = str(state_getter()) if callable(state_getter) else ""
-            ephemeral = build_turn_ephemeral_note(turn_state or None)
-            messages = [{"role": "system", "content": system_prompt}]
-            messages.extend(self.session.messages)
-            messages.append({"role": "user", "content": f"{question}\n\n{ephemeral}"})
-            tool_conv = ToolConversation(turn_planner, self.tool_context)
-            result = await tool_conv.complete(messages)
-            if self.turn_id != turn_id:
-                return
-            for res in tool_conv.results:
-                self.model_results.append(res)
-                self.service.record(
-                    self.session, self.sid, res.usage, None, True, None,
-                    max(0.0, monotonic() - self.started), planner_cfg, res,
+            if instant_action is not None:
+                raw_out = await self.tool_context.execute(
+                    instant_action.tool_name,
+                    dict(instant_action.arguments),
+                    f"instant-{turn_id.hex[:8]}",
                 )
-            self.usage = combine_usage(self.model_results)
-            honest = (result.reply or "").strip() or "电脑操作已处理完毕。"
-            if self.source == "device_voice":
-                activity = "clarification" if self.tool_context.pending_approval else "success"
-                await self.emit("activity", {"state": activity, "turn_id": str(turn_id)})
+                if self.turn_id != turn_id:
+                    return
+                parsed_out = None
+                with suppress(Exception):
+                    parsed_out = json.loads(raw_out) if isinstance(raw_out, str) else raw_out
+                if self.tool_context.pending_approval:
+                    honest = "需要你确认一下才能执行这个电脑操作，同意请说确认或点卡片。"
+                elif isinstance(parsed_out, dict) and parsed_out.get("error"):
+                    honest = str(parsed_out.get("message") or parsed_out.get("error") or "电脑操作执行失败。")
+                else:
+                    honest = instant_action.reply_text
+                if self.source == "device_voice":
+                    activity = "clarification" if self.tool_context.pending_approval else "success"
+                    await self.emit("activity", {"state": activity, "turn_id": str(turn_id)})
+            elif planner_cfg is not None:
+                gateway = getattr(self.tool_context, "tool_gateway", None)
+                confirmations = getattr(gateway, "confirmations", None) if gateway is not None else None
+                has_preconfirmed = bool(
+                    confirmations is not None and confirmations.confirmed_action(self.sid, turn_id)
+                )
+                if not has_preconfirmed:
+                    await self._push_tool_ack_if_ready(turn_id)
+                    if self.turn_id != turn_id:
+                        return
+                if self.source == "device_voice":
+                    await self.emit("activity", {"state": "searching", "turn_id": str(turn_id)})
+                if callable(getattr(self.service, "get_desktop_planner", None)):
+                    planner_pair: Any = self.service.get_desktop_planner(planner_cfg)
+                    turn_planner, should_close_planner = planner_pair
+                    if (
+                        not should_close_planner
+                        and turn_planner is not None
+                        and callable(getattr(self.service, "acquire_provider", None))
+                    ):
+                        self.service.acquire_provider(turn_planner)
+                else:
+                    planner_factory = getattr(self.service, "planner_factory", None)
+                    turn_planner = (planner_factory or OpenAICompatibleProvider)(planner_cfg)
+                    should_close_planner = True
+                self.tool_context.direct_vision = supports_native_vision(planner_cfg.model)
+
+                def _emit_tool_progress(ev: dict) -> None:
+                    if self.turn_id != turn_id:
+                        return
+
+                    async def _send_progress() -> None:
+                        with suppress(Exception):
+                            await self.emit("tool", ev)
+
+                    with suppress(RuntimeError):
+                        asyncio.get_running_loop().create_task(_send_progress())
+
+                self.tool_context.on_progress = _emit_tool_progress
+                self.service.rebuild_context(self.session, planner_cfg.history_turns)
+                defs = (
+                    list(self.tool_context.definitions())
+                    if self.tool_context.allowed and self.tool_context.registry is not None
+                    else []
+                )
+                tool_names = [item["name"] for item in defs]
+                system_prompt = build_system_prompt(planner_cfg, "voice", tool_names)
+                state_getter = (
+                    getattr(self.tool_context, "turn_state_text", None)
+                    or getattr(self.tool_context, "order_state_text", None)
+                )
+                turn_state = str(state_getter()) if callable(state_getter) else ""
+                ephemeral = build_turn_ephemeral_note(turn_state or None)
+                messages = [{"role": "system", "content": system_prompt}]
+                messages.extend(self.session.messages)
+                messages.append({"role": "user", "content": f"{question}\n\n{ephemeral}"})
+                tool_conv = ToolConversation(turn_planner, self.tool_context)
+                result = await tool_conv.complete(messages)
+                if self.turn_id != turn_id:
+                    return
+                for res in tool_conv.results:
+                    self.model_results.append(res)
+                    self.service.record(
+                        self.session, self.sid, res.usage, None, True, None,
+                        max(0.0, monotonic() - self.started), planner_cfg, res,
+                    )
+                self.usage = combine_usage(self.model_results)
+                honest = (result.reply or "").strip() or "电脑操作已处理完毕。"
+                if self.source == "device_voice":
+                    activity = "clarification" if self.tool_context.pending_approval else "success"
+                    await self.emit("activity", {"state": activity, "turn_id": str(turn_id)})
         except asyncio.CancelledError:
             raise
         except ProviderError as error:

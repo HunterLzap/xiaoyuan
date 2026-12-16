@@ -122,14 +122,45 @@ DESKTOP_OPEN_SPEC = ToolSpec(
 
 DESKTOP_GUI_ACTION_SPEC = ToolSpec(
     "desktop_gui_action",
-    "在目标电脑上执行 Computer Use 图形界面操控：鼠标移动/点击/双击/右键/滚轮、输入或粘贴文字、点击并输入(click_and_type)、或触发快捷键（需用户确认）。若 inspect_screen 返回 ui_elements，优先直接传 element_index 精确命中目标。",
+    "在目标电脑上执行 Computer Use 图形界面操控：鼠标移动/点击/双击/右键/滚轮、输入或粘贴文字、点击并输入(click_and_type)、或触发快捷键（需用户确认）。若 inspect_screen 返回 ui_elements，优先直接传 element_index 精确命中目标；多步确定连招可用 actions 数组一次提交（最多 6 步）。",
     {
         "type": "object",
         "properties": {
             "action": {
                 "type": "string",
                 "enum": ["click", "double_click", "right_click", "move", "click_and_type", "type_text", "paste_text", "hotkey", "scroll", "focus_window", "wait"],
-                "description": "GUI 动作类型：click_and_type 可点击并输入；submit=true 可顺带回车。focus_window 按标题或应用名切换已打开窗口；wait 等待界面变化。",
+                "description": "单步 GUI 动作类型（与 actions 二选一）：click_and_type 可点击并输入；submit=true 可顺带回车。focus_window 按标题或应用名切换已打开窗口；wait 等待界面变化。",
+            },
+            "actions": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 6,
+                "description": "可选多步连招数组（最多 6 步，按顺序执行，仅最后一步截屏）；每项字段与单步动作相同。",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "action": {
+                            "type": "string",
+                            "enum": ["click", "double_click", "right_click", "move", "click_and_type", "type_text", "paste_text", "hotkey", "scroll", "focus_window", "wait"],
+                        },
+                        "element_index": {"type": "integer", "minimum": 0, "maximum": 500},
+                        "x": {"type": "integer", "minimum": 0, "maximum": 16000},
+                        "y": {"type": "integer", "minimum": 0, "maximum": 16000},
+                        "coord_space": {"type": "string", "enum": ["image", "screen", "norm1000"]},
+                        "text": {"type": "string", "minLength": 1, "maxLength": 2000},
+                        "wait_seconds": {"type": "number", "minimum": 0.2, "maximum": 5.0},
+                        "submit": {"type": "boolean"},
+                        "keys": {
+                            "type": "array",
+                            "items": {"type": "string", "minLength": 1, "maxLength": 24},
+                            "minItems": 1,
+                            "maxItems": 5,
+                        },
+                        "scroll_y": {"type": "integer", "minimum": -50, "maximum": 50},
+                    },
+                    "required": ["action"],
+                    "additionalProperties": False,
+                },
             },
             "element_index": {
                 "type": "integer",
@@ -157,7 +188,6 @@ DESKTOP_GUI_ACTION_SPEC = ToolSpec(
             "scroll_y": {"type": "integer", "minimum": -50, "maximum": 50, "description": "当 action=scroll 时的垂直滚动量（正数向上、负数向下）。"},
             "node_id": _node_param(),
         },
-        "required": ["action"],
         "additionalProperties": False,
     },
     permission="write",
@@ -352,64 +382,127 @@ class DesktopOpenTool(_DesktopBaseTool):
 class DesktopGuiActionTool(_DesktopBaseTool):
     spec = DESKTOP_GUI_ACTION_SPEC
 
-    async def run(self, arguments, *, trace=None):
-        action = arguments["action"]
-        element_index = arguments.get("element_index")
-        x = arguments.get("x")
-        y = arguments.get("y")
+    def _validate_step(self, step: dict) -> None:
+        action = step.get("action")
+        if not action:
+            raise ProviderError(422, "tool_arguments", "desktop_gui_action 必须提供 action 或 actions。")
+        element_index = step.get("element_index")
+        x = step.get("x")
+        y = step.get("y")
         needs_coords = action in {"click", "double_click", "right_click", "move", "click_and_type"}
         if needs_coords and element_index is None and (x is None or y is None):
             raise ProviderError(422, "tool_arguments", f"GUI 动作 {action} 必须提供 element_index 或 (x, y) 坐标。")
-        if action in {"type_text", "paste_text", "click_and_type"} and not arguments.get("text"):
+        if action in {"type_text", "paste_text", "click_and_type"} and not step.get("text"):
             raise ProviderError(422, "tool_arguments", f"{action} 必须提供 text 参数。")
-        if action == "focus_window" and not str(arguments.get("text") or "").strip():
+        if action == "focus_window" and not str(step.get("text") or "").strip():
             raise ProviderError(422, "tool_arguments", "focus_window 必须提供窗口标题或应用名。")
-        if action == "hotkey" and not arguments.get("keys"):
+        if action == "hotkey" and not step.get("keys"):
             raise ProviderError(422, "tool_arguments", "hotkey 必须提供 keys 按键数组。")
-        conn = self.hub.resolve_node(arguments.get("node_id"))
+
+    def _build_step_payload(self, conn, step: dict, *, capture_after: bool) -> tuple[dict, int | None, int | None, dict | None]:
+        self._validate_step(step)
+        action = step["action"]
+        element_index = step.get("element_index")
+        x = step.get("x")
+        y = step.get("y")
         matched_element = None
         if action in {"focus_window", "wait"}:
             scr_x = scr_y = None
         elif element_index is not None:
             scr_x, scr_y, matched_element = self.hub.resolve_ui_element(conn, int(element_index))
         else:
-            coord_space = arguments.get("coord_space") or "image"
+            coord_space = step.get("coord_space") or "image"
             scr_x, scr_y = self.hub.convert_coordinates(conn, x, y, coord_space=coord_space)
-        payload: dict = {"action": action, "capture_after": True}
+        payload: dict = {"action": action, "capture_after": capture_after}
         if scr_x is not None and scr_y is not None:
             payload["x"] = scr_x
             payload["y"] = scr_y
         if action == "wait":
-            payload["wait_seconds"] = arguments.get("wait_seconds", 1.5)
-        if "text" in arguments:
-            payload["text"] = arguments["text"]
-        if "keys" in arguments:
-            payload["keys"] = arguments["keys"]
-        if "scroll_y" in arguments:
-            payload["scroll_y"] = int(arguments["scroll_y"])
-        if arguments.get("submit") is not None:
-            payload["submit"] = bool(arguments["submit"])
-        res = await conn.rpc("gui_action", payload, timeout=15.0)
-        has_after = isinstance(res.get("after_screenshot"), dict)
+            payload["wait_seconds"] = step.get("wait_seconds", 1.5)
+        if "text" in step:
+            payload["text"] = step["text"]
+        if "keys" in step:
+            payload["keys"] = step["keys"]
+        if "scroll_y" in step:
+            payload["scroll_y"] = int(step["scroll_y"])
+        if step.get("submit") is not None:
+            payload["submit"] = bool(step["submit"])
+        return payload, scr_x, scr_y, matched_element
+
+    async def run(self, arguments, *, trace=None):
+        batch = arguments.get("actions")
+        if isinstance(batch, list) and batch:
+            steps = batch[:6]
+        elif arguments.get("action"):
+            steps = [arguments]
+        else:
+            raise ProviderError(422, "tool_arguments", "desktop_gui_action 必须提供 action 或 actions。")
+        for step in steps:
+            self._validate_step(step)
+        conn = self.hub.resolve_node(arguments.get("node_id"))
+        if len(steps) == 1:
+            step = steps[0]
+            payload, scr_x, scr_y, matched_element = self._build_step_payload(conn, step, capture_after=True)
+            res = await conn.rpc("gui_action", payload, timeout=15.0)
+            has_after = isinstance(res.get("after_screenshot"), dict)
+            out = {
+                "node_id": conn.node_id,
+                "node_name": conn.name,
+                "os": conn.os_name,
+                "screen_coords": {"x": scr_x, "y": scr_y} if scr_x is not None and scr_y is not None else None,
+                **res,
+                "verified_on_screen": has_after,
+                "next_step_note": (
+                    "已附带操作后画面与最新控件树，请直接核对当前窗口与元素，无需重复截图。"
+                    if has_after else (
+                        "请根据 active_window 和 focused_element 核对当前界面。"
+                        if step["action"] in {"focus_window", "wait"} else
+                        "底层键鼠信号已发送（focused_element 为即时回读结果）；在向用户说‘已找到/已输入/已完成’之前，"
+                        "如聚焦元素尚未确认匹配，请再调用 desktop_inspect_screen 截图核实画面确实达到目标。"
+                    )
+                ),
+            }
+            if matched_element is not None:
+                out["matched_element"] = matched_element
+            return self._consume_after_screenshot(conn, out, trace)
+
+        # Multi-step batch: validate all steps before firing, only capture screenshot on the final step.
+        prepared = [
+            self._build_step_payload(conn, step, capture_after=(idx == len(steps) - 1))
+            for idx, step in enumerate(steps)
+        ]
+        completed = 0
+        last_res: dict = {}
+        last_coords = None
+        last_matched = None
+        for idx, (payload, scr_x, scr_y, matched_element) in enumerate(prepared):
+            try:
+                last_res = await conn.rpc("gui_action", payload, timeout=15.0)
+            except ProviderError as err:
+                err.message = f"多步连招在第 {idx + 1}/{len(prepared)} 步中断（已完成 {completed} 步）：{err.message}"
+                raise
+            completed += 1
+            last_coords = {"x": scr_x, "y": scr_y} if scr_x is not None and scr_y is not None else last_coords
+            if matched_element is not None:
+                last_matched = matched_element
+        has_after = isinstance(last_res.get("after_screenshot"), dict)
         out = {
             "node_id": conn.node_id,
             "node_name": conn.name,
             "os": conn.os_name,
-            "screen_coords": {"x": scr_x, "y": scr_y} if scr_x is not None and scr_y is not None else None,
-            **res,
+            "batch_steps_total": len(prepared),
+            "batch_steps_completed": completed,
+            "screen_coords": last_coords,
+            **last_res,
             "verified_on_screen": has_after,
             "next_step_note": (
-                "已附带操作后画面与最新控件树，请直接核对当前窗口与元素，无需重复截图。"
-                if has_after else (
-                    "请根据 active_window 和 focused_element 核对当前界面。"
-                    if action in {"focus_window", "wait"} else
-                    "底层键鼠信号已发送（focused_element 为即时回读结果）；在向用户说‘已找到/已输入/已完成’之前，"
-                    "如聚焦元素尚未确认匹配，请再调用 desktop_inspect_screen 截图核实画面确实达到目标。"
-                )
+                f"已完成 {completed}/{len(prepared)} 步连招并附带最新画面与控件树，请直接核对界面状态。"
+                if has_after else
+                f"已完成 {completed}/{len(prepared)} 步连招，请核对当前窗口状态。"
             ),
         }
-        if matched_element is not None:
-            out["matched_element"] = matched_element
+        if last_matched is not None:
+            out["matched_element"] = last_matched
         return self._consume_after_screenshot(conn, out, trace)
 
 

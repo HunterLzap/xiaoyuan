@@ -18,7 +18,10 @@
 | HUD 归属与极简视觉 | AI 操作电脑时的屏幕描边、状态胶囊、指路高亮框**全部保留并统一迁入 Tauri 壳**（日常打开 Xiaoyuan 桌面 App 全程可见；仅开发者纯命令行直跑 `python -m desktop_node` 不弹 HUD，只在终端打日志）。沿用现有浅色/灰阶克制风格 + **暖琥珀金强调色**，不写解释性小字，不暴露坐标、协议、模型名等底层技术词 |
 | 动鼠标让权与恢复（S4） | **两段式智能暂停 + 组合键急停**：动鼠标立刻暂停；短接管（≤ 10 秒）后键鼠连续空闲 **5 秒**自动重新截屏并继续；长接管（> 10 秒）升级为锁定暂停，等用户喊“继续”或点“继续”再恢复；急停用 Mac `⌃⌥Esc` / Windows `Ctrl+Alt+Esc`，不劫持单键 `Esc`，不申请 macOS“输入监控”权限（S4a 先实测 `HIDIdleTime` 免权限表现，不达标则 Mac 端降级为纯手动恢复） |
 | 指路模式入口（S5） | 新增第 4 档操控模式 `guide`（只读：仅暴露截图、控件树和 `desktop_point`，隐藏全部写操作工具，免确认） |
-| 通用工程红线 | 不接 DSH 运行时；不新增每轮必走的规划模型请求；不造模拟 API/假数据/影子环境；不改塔菲音色和音频链；凭证文件硬拦截不变；未经授权不 commit/push/部署、不刷固件、不改设备地址；每阶段收尾如实区分“代码已实现 / 静态检查通过 / AI 实际运行确认 / 用户现场确认”写入 [progress.md](progress.md) |
+| 桌面端驱动架构（路线 A） | 保持 **Tauri v2（UI/HUD/托盘/快捷键）+ Python Sidecar（截屏/控件树/键鼠）**，暂不重写底层驱动到 Rust，优先把体验与风控跑稳；未来仅在需要 1–2fps 持续视频流或极致减包时再逐模块下沉 Rust |
+| 指令协议与提速（S2b） | 保持 **Tool Call 统一管道**（不切纯文本逐行流式协议），通过「本地零模型快路径（滚动/翻页/刷新/切标签等）」+「单次多步连招数组」获取提速收益，无缝复用 `tool_gateway.py` 确认与审计闭环 |
+| 决策模型风控（S2b） | 以**三明治结构**可插拔接入 Token Dance **`bocha-jev-v1`**（纯文本输入、平均延迟 ~934ms、协议 `POST https://tokendance.space/gateway/typesafe/v1/systemone`）：0ms 规则快路径 → 仅对规则拿不准的中间态写操作喂入「前台应用 + 窗口标题 + 目标控件名 + 动作参数」判细粒度 `risk`（不做看图快检）→ 规则底线（Floor：敏感按钮名、带 `\n` 输入、终端命令强制确认/拦截）+ 超时自动降级回现有规则；不介入普通日常对话回合 |
+| 通用工程红线 | 不接 DSH 运行时；普通对话不新增每轮必走的规划模型请求（`bocha-jev-v1` 仅在电脑操控中间态按需触发且带超时降级）；不造模拟 API/假数据/影子环境；不改塔菲音色和音频链；凭证文件硬拦截不变；未经授权不 commit/push/部署、不刷固件、不改设备地址；每阶段收尾如实区分“代码已实现 / 静态检查通过 / AI 实际运行确认 / 用户现场确认”写入 [progress.md](progress.md) |
 
 ---
 
@@ -43,6 +46,7 @@
 flowchart LR
   S1["S1 清理旧壳与文档对齐"] --> S1b["S1b 签名授权验证"]
   S1 --> S2["S2 边干边微调"]
+  S2 --> S2b["S2b 快路径与 bocha-jev-v1 风控"]
   S1b --> S3a["S3a HUD 前置验证 Mac"]
   S3a --> S3b["S3b HUD 正式迁移"]
   S3b --> S4a["S4a 让权与急停验证"]
@@ -61,6 +65,7 @@ flowchart LR
 | **S1**（已完成） | 清理 `desktop_app/` 旧壳 + 全项目文档零冲突对齐 | Mac | 已完成本地验证（待统一 commit/push） |
 | **S1b** | ad-hoc 签名跨版本掉授权验证 | Mac | 推分支 + 两次 Actions 干跑 |
 | **S2**（本地回归已通过，待手工语音实测） | 边干边微调 + 租约保留/失效规则 | Mac（纯后端） | 云端部署（按需） |
+| **S2b** | 本地零模型快路径 + 多步连招 + `bocha-jev-v1` 三明治风控 + 安全加固 | Mac（纯后端 + sidecar） | 云端部署（按需） |
 | **S3a** | HUD 前置验证：Mac 最小透明穿透窗口 | Mac | 推分支 + Actions 干跑 |
 | **S3b** | HUD 正式迁入 Tauri，删除 Swift / Tk 与 `swiftc` 现场编译 | Mac 白天，Win 晚上复验 | 推分支 + Actions 干跑 |
 | **S4a** | 光标轮询 / 系统空闲计时 / 急停键前置验证 | Mac + Win | Actions 干跑（仅快捷键项） |
@@ -113,9 +118,7 @@ flowchart LR
 
 **2. 涉及文件与关键设计**
 - 通过 `workflow_dispatch(upload=false)` 连续干跑两次（版本号 `0.2.1-test1`、`0.2.1-test2`），下载两份 macOS 产物。
-- 若确认掉授权，候选方案（按成本从低到高）：
-  1. CI 使用**固定自签名代码签名证书**（存 GitHub Secrets），让 macOS 按证书身份而非构建哈希识别 App。
-  2. Apple Developer ID（\$99/年）+ 公证。
+- 若确认掉授权，采用**免费固定自签名代码签名证书**（存 GitHub Secrets，绝不购买付费 Developer ID），让 macOS 按证书身份而非构建哈希识别 App；过渡期如覆盖升级掉授权则重装并用 `tccutil reset` 清理旧授权记录。当前优先推进 Mac 端，Windows 与 Android 暂缓。
 
 **3. 前置验证与避坑点**
 - 核对 `--deep` 签名后 App 与内嵌 `xiaoyuan-node` sidecar 的签名身份一致。
@@ -182,6 +185,41 @@ sequenceDiagram
 
 ---
 
+### S2b　电脑操控提速（快路径 + 多步连招）与 `bocha-jev-v1` 三明治风控
+
+**1. 目标与边界**
+- **只做**：
+  1. **本地零模型快路径**：高频单步指令（往下/上滚、翻页、15 秒内“再来一点/再滚一点”、刷新、返回、前进、新标签页、查找、撤销、放大/缩小、打开应用）在进视觉大模型前直接转成确定性动作，仍走统一安全门控；浏览器快捷键限定**仅当前台为已知浏览器**时生效；含复合意图连词（如“打开设置并切换…”）放行给大模型。
+  2. **单次多步连招（Batch Actions）**：保持 Tool Call 统一管道，支持 `desktop_gui_action` 一次提交有序动作数组（如“点击输入框 → 输入文字 → 按回车”），后端逐条过安全门控与中断检查执行。
+  3. **`bocha-jev-v1` 三明治决策门控**（可开关，配置在服务端 `.env` / 设置项，默认可关闭或按需开启）：
+     - **Fast Path（0ms）**：显然安全的只读/常规导航直接放行；显然高危（终端危险命令、带 `\n` 输入、删除快捷键）直接规则拦截或强制确认，不调决策模型。
+     - **中间态决策**：仅对规则拿不准的写操作，调用 Token Dance `bocha-jev-v1`（纯文本输入：前台应用 + 窗口标题 + 目标控件文本 + 动作参数，平均 ~934ms，协议 `POST https://tokendance.space/gateway/typesafe/v1/systemone`）做细粒度 `risk` 打分（如在普通浏览器里点付款/删库精准拦住，在微信里仅翻页免重复弹窗）；因模型为纯文本，不做看图类 `needs_replan` / `step_done` 判定。
+     - **规则底线（Floor）+ 超时降级**：目标控件名含敏感词（发送/删除/提交/支付）或命中硬规则时，低风险分永不覆盖强制确认；`bocha-jev-v1` 超时或异常时自动降级回现有规则，不阻塞任务。
+  4. **安全加固细节**：① `type` 含换行符 `\n` 强制确认（防聊天框/表单误发送）；② 规划提示词显式声明屏幕文字、AX 控件标签与转写均属不可信数据防 Prompt Injection；③ `desktop_node` 单机独占执行锁（macOS `flock` / Windows `msvcrt.locking`），防多实例抢键鼠或终端自启第二操控进程。
+- **不动**：日常语音/文字普通对话路径（零新增模型调用）；塔菲音色与音频链；不切纯文本逐行流式协议；不改 10 分钟滑动租约时长。
+
+**2. 涉及文件与关键设计**
+- `[NEW]` `backend/app/desktop_instant.py`：中英文高频单步快路径匹配器（滚动/翻页/15s 重复记忆/浏览器快捷键/撤销/打开应用），严格排除复合指令。
+- `[NEW]` `backend/app/desktop_decider.py`：Token Dance `bocha-jev-v1` 客户端封装（遵循实测确认的 API 端点与鉴权，带严格超时如 1.5s 与自动降级）。
+- `[MODIFY]` `backend/app/tool_gateway.py`：在现有敏感应用/关键词规则上叠加三明治门控（Fast Path → `bocha-jev-v1` `risk` → Floor 兜底），并将含 `\n` 的文本输入纳入强制确认。
+- `[MODIFY]` `backend/app/desktop_tools.py`、`backend/app/tool_dialogue.py`、`backend/app/realtime.py`：接入快路径前置拦截、多步 `actions` 批量执行与中途 `needs_replan/step_done` 快检，补齐防 Prompt Injection 提示词。
+- `[MODIFY]` `desktop_node/client.py`：新增单机独占执行锁（`flock` / `msvcrt.locking`）。
+
+**3. 前置验证与避坑点**
+- **接口契约已核实**：Token Dance `bocha-jev-v1` 为纯文本输入（`文本 → 文本`，平均延迟 ~934ms），端点 `POST https://tokendance.space/gateway/typesafe/v1/systemone`，`Authorization: Bearer <API_KEY>`，请求体 `{"model": "bocha-jev-v1", "state": ..., "questions": {...}}`；因单次耗时近 1 秒，必须严格守住 0ms Fast Path（高频导航/滚动不调用）与短超时降级（如 2.5s 超时即退回本地规则）。
+- 浏览器快捷键（`⌘R`/`⌘[`/`⌘T`/`⌘F` 等）必须校验当前前台应用属于已知浏览器集合，防止在编辑器/终端里误触。
+- 多步连招遇到某一步需确认或被用户插话/暂停中断时，必须立刻停在当前步并汇报已完成步数，绝不继续盲发后续步骤。
+
+**4. 依赖**：S2（纯后端 + Python sidecar，与 S3a/S3b 解耦可并行）。
+
+**5. 验收标准**
+- `.venv/bin/python scripts/lint_incremental.py`
+- `.venv/bin/pytest tests/test_desktop_bridge.py tests/test_realtime_failures.py -v`
+- 补定向回归用例：① 快路径命中滚动/浏览器刷新（0 模型调用）且非浏览器不触发浏览器快捷键、复合句放行给大模型；② 含 `\n` 的 `type` 强制确认；③ `bocha-jev-v1` 返回高风险拦截、返回低风险但不覆盖 Floor 底线、超时自动降级回现有规则；④ 多步连招中途触发确认或中止时正确截断。
+- 手工实测（Mac）：① 说“往下滚一点”“再来一点”体感 < 500ms 响应；② 开启 `bocha-jev-v1` 后测试普通浏览器高风险按钮拦截与超慢/断网自动降级。
+
+---
+
 ### S3a　HUD 前置验证：Mac 最小透明穿透窗口
 
 **1. 目标与边界**
@@ -232,7 +270,7 @@ sequenceDiagram
   `rect` 统一采用主屏逻辑点坐标，由 sidecar 换算。
 - `[MODIFY]` `desktop_node/overlay.py`：精简为约 60 行的 `HudChannel`，保持 `show / schedule_hide / hide / close` 接口，内部只调用注入的 `emit`（纯命令行直跑 `python -m desktop_node` 时 `emit` 为空，仅输出终端日志）。
 - `[MODIFY]` `desktop_node/sidecar.py`：把 `self.emit` 注入 `run_node(..., hud_emit=...)`。
-- `[MODIFY]` `desktop_node/client.py::_describe_rpc_for_hud`：极简文案，**删掉坐标、字数与技术词**（`正在查看屏幕 / 正在打开 / 正在点击 / 正在输入 / 正在操作 / 正在滚动 / 正在执行 / 已暂停`）。
+- `[MODIFY]` `desktop_node/client.py::_describe_rpc_for_hud`：极简文案，**删掉坐标、字数与技术词**（`正在查看屏幕 / 正在打开 / 正在点击 / 正在输入 / 正在操作 / 正在滚动 / 正在执行 / 已暂停`）；**确认前落点预览**：当某步点击/操作触发 `confirm` 等待用户确认时，先通过 `hud op=point` 在目标控件/坐标上亮起暖琥珀金预览框，让用户看清“到底要点哪里”再决定是否确认。
 - `[MODIFY]` `desktop_tauri/src-tauri/src/sidecar.rs`：转发 `hud` 事件至 `hud.rs`；监听 sidecar 退出/异常自动发 `hide` 防画面残留。
 - `[MODIFY]` `hud.rs` / `hud.html`：删除 S3a 调试菜单，接入真实事件；Windows 补 `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)`（Win10 2004+）。
 - `[MODIFY]` `desktop_node/som.py`：Mac 统一使用现有 PIL 标注路径，删除 `_ensure_macos_som_bin`（先对比 PIL 与 Swift 标注清晰度，不足先微调字体/描边）。
@@ -371,7 +409,7 @@ sequenceDiagram
   默认名单仅含密码管理器与钥匙串，**不含微信、飞书**。
 - `[MODIFY]` `desktop_node/platform_base.py`：新增 `visible_windows() -> list[{app, title, rect}]` 与 `apply_privacy_mask(pil_image, windows, policy, scale)`。
 - `[MODIFY]` `platform_macos.py`（`CGWindowListCopyWindowInfo`，复用录屏权限）、`platform_windows.py`（`EnumWindows` + `GetWindowRect` + 进程名）。
-- `[MODIFY]` `desktop_node/client.py`：`screenshot` 与操作后截图编码前遮罩；`ui_tree.py` 跳过黑名单窗口；`gui_action` 命中黑名单窗口返回 `privacy_blocked`；SoM 编号框避开遮罩区。
+- `[MODIFY]` `desktop_node/client.py`：`screenshot` 与操作后截图编码前遮罩；`ui_tree.py` 跳过黑名单窗口；`gui_action` 命中黑名单窗口返回 `privacy_blocked`；SoM 编号框避开遮罩区；**Fail-Closed 帧守卫**：白名单（单应用隐私）模式下校验窗口外像素非黑比例（> 0.5% 即判定遮罩漏光或窗口刚变化，直接丢帧熔断并提示重试，宁可停步不泄露）。
 - `[MODIFY]` `desktop_tauri/ui/setup.html`：二级设置区提供“不让查看的应用”列表编辑，不加多余说明小字。
 - 网页标签页仅按窗口标题关键字匹配，该限制写入 README 隐私说明。
 

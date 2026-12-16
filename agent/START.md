@@ -39,7 +39,7 @@
 ## 3. 待实机 / 待落地与暂缓事项
 
 - **下一步近期事项（见 [roadmap](docs/roadmap.md)）**：
-  - **桌面端开源精品化分阶段改造（S1、S2 代码与回归已完成，待 S2 手工实测与 S1b / S3a）**：详见 [desktop-polish-plan.md](docs/desktop-polish-plan.md)。S1（清理 `desktop_app/` 旧壳、版本号收口至 `tauri.conf.json` 与全仓库文档对齐）与 S2（语音电脑任务“边干边微调”及租约保留/失效规则）已于 2026-12-16 完成代码落地并通过 Mac 本地增量 Lint 与定向回归（S2 尚待 Mac 网页语音手工验收）；后续按阶段推进 S1b（签名掉授权验证）→ S3a/S3b（HUD 迁入 Tauri）→ S4（两段式让权与急停）→ S5（`guide` 指路模式）→ S6（本地隐私遮罩）→ S7（无硬件 5 分钟上手）→ S8（语音与 HUD 分工）。
+  - **桌面端开源精品化分阶段改造（S1、S2 代码与回归已完成，待 S2 手工实测与 S2b / S1b / S3a）**：详见 [desktop-polish-plan.md](docs/desktop-polish-plan.md)。S1（清理 `desktop_app/` 旧壳、版本号收口至 `tauri.conf.json` 与全仓库文档对齐）与 S2（语音电脑任务“边干边微调”及租约保留/失效规则）已于 2026-12-16 完成代码落地并通过 Mac 本地增量 Lint 与定向回归（S2 尚待 Mac 网页语音手工验收）；后续按阶段推进 S2b（本地快路径 + 多步连招 + `bocha-jev-v1` 三明治风控 + 安全加固）与 S1b（签名掉授权验证）→ S3a/S3b（HUD 迁入 Tauri + 确认前落点预览）→ S4（两段式让权与急停）→ S5（`guide` 指路模式）→ S6（本地隐私遮罩 + Fail-Closed 帧守卫）→ S7（无硬件 5 分钟上手）→ S8（语音与 HUD 分工）。
   - **提交推送、Actions 干跑验证与云端发布**：提交 `v0.2.0` 阶段 2A/2B 代码并双推 `main`，先以 `workflow_dispatch(upload=false)` 干跑验证 GitHub Actions 三端（macOS ARM64 Tauri v2 + sidecar、Windows x64 Tauri v2 + sidecar、Android Gradle 单测 + APK）100% 编绿，随后云端跑 `release_from_git.sh` 并打 `v0.2.0` 标签正式发版。
   - **三端真机验收**：复验 Tauri v2 桌面端重启保留 30 天 Cookie / Quick Bar / 托盘实时状态 / sidecar NDJSON 联动 / Windows 无黑框与自更新、Android WebView 零闪烁隐藏按钮 / Cookie 双向同步 / 原生语音面板与物理返回键 / 会话自动刷新、AtomS3R 硬件真机连续对话，以及云端每日独立自动备份定时任务与恢复校验。
 - **用户明确暂缓**：云端语音回复整段随机卡顿暂不排查；固件新表情/动画实验暂不接入与重刷。

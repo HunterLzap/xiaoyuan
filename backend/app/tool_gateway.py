@@ -10,6 +10,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from .audit_store import redact_value
+from .desktop_decider import has_floor_risk, is_fast_safe_desktop_action
 from .llm import ProviderError
 
 _WAKE_PREFIX_RE = re.compile(r"^(?:(?:小?(?:塔|太)[菲妃]|小?菲|taffy)[，,、\s]*)+", re.I)
@@ -274,6 +275,7 @@ class SideEffectConfirmationStore:
         secrets=(),
         bypass_lease: bool = False,
         sensitive_tag: str = "",
+        force_confirm: bool = False,
     ) -> str:
         self._prune_approvals()
         state = self._sessions.setdefault(session_id, _SessionConfirmationState())
@@ -286,15 +288,16 @@ class SideEffectConfirmationStore:
             return "denied"
         now = monotonic()
         family = _sensitive_family(sensitive_tag)
-        if family:
-            # General desktop_lease_until NEVER bypasses high-sensitivity apps; only an explicit
-            # approve_desktop_lease granted for THIS specific sensitive app family can authorize it.
-            if tool_name in DESKTOP_LEASE_TOOLS and now < state.sensitive_leases.get(family, 0.0):
-                state.sensitive_leases[family] = now + DESKTOP_CONFIRM_WINDOW_SECONDS
+        if not force_confirm:
+            if family:
+                # General desktop_lease_until NEVER bypasses high-sensitivity apps; only an explicit
+                # approve_desktop_lease granted for THIS specific sensitive app family can authorize it.
+                if tool_name in DESKTOP_LEASE_TOOLS and now < state.sensitive_leases.get(family, 0.0):
+                    state.sensitive_leases[family] = now + DESKTOP_CONFIRM_WINDOW_SECONDS
+                    return "execute"
+            elif not bypass_lease and tool_name in DESKTOP_LEASE_TOOLS and now < state.desktop_lease_until:
+                state.desktop_lease_until = now + DESKTOP_CONFIRM_WINDOW_SECONDS
                 return "execute"
-        elif not bypass_lease and tool_name in DESKTOP_LEASE_TOOLS and now < state.desktop_lease_until:
-            state.desktop_lease_until = now + DESKTOP_CONFIRM_WINDOW_SECONDS
-            return "execute"
         if state.pending is not None and state.pending.status == "pending":
             state.pending.status = "superseded"
         preview = _preview_arguments(arguments, secrets)
@@ -453,10 +456,14 @@ class ToolGateway:
         confirmation_store: SideEffectConfirmationStore | None = None,
         desktop_mode_getter=None,
         sensitive_guardrail_checker=None,
+        desktop_decider=None,
+        desktop_context_getter=None,
     ):
         self.confirmations = confirmation_store or SideEffectConfirmationStore()
         self.desktop_mode_getter = desktop_mode_getter
         self.sensitive_guardrail_checker = sensitive_guardrail_checker
+        self.desktop_decider = desktop_decider
+        self.desktop_context_getter = desktop_context_getter
 
     @staticmethod
     def definitions(registry, *, nested: bool = False, include_side_effects: bool = False) -> list[dict]:
@@ -545,37 +552,88 @@ class ToolGateway:
                 raise ProviderError(409, "desktop_control_off", "电脑操控未开启，请先点击顶栏操控开关。")
         if tool.spec.permission in ("write", "paid"):
             guardrail_hit = ""
-            if name in DESKTOP_LEASE_TOOLS and callable(self.sensitive_guardrail_checker):
-                target_parts = []
+            floor_hit = ""
+            decider_risk_reason = ""
+            action_ctx: dict = {}
+            if name in DESKTOP_LEASE_TOOLS:
+                elem_idx = None
                 if isinstance(arguments, dict):
-                    for key in ("target", "window", "app", "title", "url"):
-                        val = str(arguments.get(key) or "").strip()
-                        if val:
-                            target_parts.append(val)
-                    if name == "desktop_gui_action" and arguments.get("action") == "focus_window":
-                        val = str(arguments.get("text") or "").strip()
-                        if val:
-                            target_parts.append(val)
-                target_arg = " ".join(target_parts)
-                try:
-                    guardrail_hit = str(self.sensitive_guardrail_checker(target=target_arg, node_id=node_id) or "")
-                except TypeError:
-                    guardrail_hit = str(self.sensitive_guardrail_checker(target=target_arg) or "")
-            if name in DESKTOP_LEASE_TOOLS and desktop_mode == "auto" and not guardrail_hit:
+                    if isinstance(arguments.get("element_index"), int):
+                        elem_idx = arguments["element_index"]
+                    elif isinstance(arguments.get("actions"), list):
+                        for step in arguments["actions"]:
+                            if isinstance(step, dict) and isinstance(step.get("element_index"), int):
+                                elem_idx = step["element_index"]
+                                break
+                if callable(self.desktop_context_getter):
+                    try:
+                        raw_ctx = self.desktop_context_getter(node_id=node_id, element_index=elem_idx)
+                    except TypeError:
+                        raw_ctx = self.desktop_context_getter()
+                    if isinstance(raw_ctx, dict):
+                        action_ctx = raw_ctx
+                element_label = str(action_ctx.get("element_label") or "")
+                element_role = str(action_ctx.get("element_role") or "")
+                floor_hit = has_floor_risk(name, arguments, element_label=element_label)
+                if callable(self.sensitive_guardrail_checker):
+                    target_parts = []
+                    if isinstance(arguments, dict):
+                        for key in ("target", "window", "app", "title", "url"):
+                            val = str(arguments.get(key) or "").strip()
+                            if val:
+                                target_parts.append(val)
+                        if name == "desktop_gui_action" and arguments.get("action") == "focus_window":
+                            val = str(arguments.get("text") or "").strip()
+                            if val:
+                                target_parts.append(val)
+                    target_arg = " ".join(target_parts)
+                    try:
+                        guardrail_hit = str(self.sensitive_guardrail_checker(target=target_arg, node_id=node_id) or "")
+                    except TypeError:
+                        guardrail_hit = str(self.sensitive_guardrail_checker(target=target_arg) or "")
+                # Sandwich middle tier: only call Bocha Jev for ambiguous mutating actions
+                # (skip when 0ms fast-safe or when hard floor rules already require confirmation).
+                if (
+                    not floor_hit
+                    and not is_fast_safe_desktop_action(name, arguments)
+                    and self.desktop_decider is not None
+                    and getattr(self.desktop_decider, "enabled", False)
+                ):
+                    verdict = await self.desktop_decider.assess_risk(
+                        tool_name=name,
+                        arguments=arguments,
+                        active_window=action_ctx.get("active_window"),
+                        element_label=element_label,
+                        element_role=element_role,
+                    )
+                    if not verdict.degraded and verdict.high_risk:
+                        decider_risk_reason = verdict.reason or "高风险操作"
+            force_confirm_reason = floor_hit or decider_risk_reason
+            if (
+                name in DESKTOP_LEASE_TOOLS
+                and desktop_mode == "auto"
+                and not guardrail_hit
+                and not force_confirm_reason
+            ):
                 confirmed = True
             else:
                 decision = self.confirmations.authorize(
                     session_id, turn_id, name, arguments,
                     permission=tool.spec.permission, secrets=secrets,
-                    bypass_lease=bool(guardrail_hit),
+                    bypass_lease=bool(guardrail_hit or force_confirm_reason),
                     sensitive_tag=guardrail_hit,
+                    force_confirm=bool(force_confirm_reason),
                 )
                 if decision == "denied":
                     raise SideEffectConfirmationDenied(name)
                 if decision == "ask":
                     pending = self.confirmations.latest_for_turn(session_id, turn_id)
                     summary = pending["summary"] if pending else json.dumps(arguments, ensure_ascii=False)[:200]
-                    if guardrail_hit:
+                    if floor_hit:
+                        summary = f"[安全规则拦截: {floor_hit}] {summary}"
+                    elif decider_risk_reason:
+                        summary = f"[风险审校: {decider_risk_reason}] {summary}"
+                    elif guardrail_hit:
                         summary = f"[高敏应用护栏: {guardrail_hit}] {summary}"
                     raise SideEffectConfirmationRequired(
                         name, summary,

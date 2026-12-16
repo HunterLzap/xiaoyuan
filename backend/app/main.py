@@ -183,6 +183,34 @@ def create_app(settings: Settings | None = None, provider: ChatProvider | None =
             app.state.service.tool_gateway.desktop_mode_getter = app.state.desktop.get_control_mode
         if hasattr(app.state.service, "tool_gateway") and hasattr(app.state.desktop, "check_sensitive_guardrail"):
             app.state.service.tool_gateway.sensitive_guardrail_checker = app.state.desktop.check_sensitive_guardrail
+        if hasattr(app.state.service, "tool_gateway") and hasattr(app.state.desktop, "action_context"):
+            app.state.service.tool_gateway.desktop_context_getter = app.state.desktop.action_context
+        if hasattr(app.state.service, "tool_gateway"):
+            from .desktop_decider import BochaJevDecider
+
+            def _resolve_desktop_jev_config() -> dict | None:
+                raw = app.state.eval_store.get_judge_raw() if hasattr(app.state, "eval_store") else None
+                if not isinstance(raw, dict) or not raw.get("enabled"):
+                    return None
+                api_key = str(raw.get("api_key") or "").strip()
+                if not api_key:
+                    cfg = app.state.service.settings
+                    base = (getattr(cfg, "base_url", "") or "").lower()
+                    key = cfg.api_key.get_secret_value().strip() if getattr(cfg, "api_key", None) else ""
+                    if key and "tokendance.space" in base:
+                        api_key = key
+                if not api_key:
+                    return None
+                return {
+                    "enabled": True,
+                    "endpoint": raw.get("endpoint") or "",
+                    "model": raw.get("model") or "",
+                    "api_key": api_key,
+                }
+
+            app.state.service.tool_gateway.desktop_decider = BochaJevDecider(
+                config_getter=_resolve_desktop_jev_config,
+            )
         def on_desktop_mode_off(_node_id: str) -> None:
             confirmations = getattr(getattr(app.state.service, "tool_gateway", None), "confirmations", None)
             if confirmations is not None and hasattr(confirmations, "revoke_all_desktop_leases"):
