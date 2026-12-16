@@ -1851,13 +1851,15 @@ details.card-soft.accordion > form > .settings-actions { padding-top:10px; }
   opacity:0; pointer-events:none; transition:opacity .12s ease;
 }
 .voice-option:hover .voice-option-actions,
-.voice-option:focus-within .voice-option-actions { opacity:1; pointer-events:auto; }
+.voice-option:focus-within .voice-option-actions,
+.voice-option.is-previewing .voice-option-actions { opacity:1; pointer-events:auto; }
 .voice-opt-btn {
   height:24px; padding:0 8px; border-radius:6px; border:1px solid var(--line-soft);
   background:var(--surface); color:var(--muted); font-size:12px; font-weight:500; line-height:1;
   cursor:pointer; white-space:nowrap; transition:background .12s ease, color .12s ease, border-color .12s ease;
 }
 .voice-opt-btn:hover { background:var(--surface-alt); color:var(--ink); border-color:var(--ink-border); }
+.voice-opt-btn.is-active { background:var(--yellow-tint); color:var(--ink); border-color:var(--ink-border); font-weight:600; }
 .voice-opt-btn.is-danger:hover { color:#b91c1c; border-color:rgba(185, 28, 28, 0.35); background:#fef2f2; }
 .voice-opt-btn:disabled { opacity:.5; cursor:wait; }
 .voice-picker-footer {

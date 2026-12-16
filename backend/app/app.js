@@ -46,7 +46,7 @@ let lastStepPreview = null;
 let ackGenerationBusy = false;
 let savedConfig = null, savedTtsConfig = null, modelsFetched = false, speechModels = [];
 let savedWeather = {enabled:true, city:""};
-let qwenVoices = [], qwenHiddenCount = 0, realtimeSampleUrl = null, realtimePreviewController = null;
+let qwenVoices = [], qwenHiddenCount = 0, realtimeSampleUrl = null, realtimePreviewController = null, realtimePreviewVoice = "", realtimePreviewState = "idle";
 // Cloned voices come from the server; the model selects which family is shown.
 const CLONE_MODEL = "mimo-v2.5-tts-voiceclone";
 const VOICEDESIGN_MODEL = "mimo-v2.5-tts-voicedesign";
@@ -1544,15 +1544,95 @@ function applyTtsConfig(data, preserve = false) {
   updateTtsMode(); assistantDirty(); renderConnectionStatus(); savedFingerprint = fingerprint(); dirty();
   if (!preserve && provider === "bailian") loadBailianTtsVoices();
 }
+function syncRealtimePreviewButtons() {
+  const picker = el("rt-voice-picker"), button = el("rt-sample-button"), menu = el("rt-voice-menu");
+  const selected = picker?.selectedOptions[0];
+  const isSelectedPreviewing = Boolean(selected?.value && realtimePreviewVoice === selected.value && realtimePreviewState !== "idle");
+  if (button) {
+    if (isSelectedPreviewing && realtimePreviewState === "loading") {
+      button.disabled = true;
+      button.textContent = "加载中…";
+    } else if (isSelectedPreviewing && realtimePreviewState === "playing") {
+      button.disabled = false;
+      button.textContent = "停止";
+    } else {
+      const canOnlinePreview = isQwenAudioVoiceModel(el("rt_model").value) && Boolean(selected?.value);
+      button.disabled = !selected || (!canOnlinePreview && !selected.dataset.sample && !selected.dataset.qwenClone);
+      button.textContent = "试听";
+    }
+  }
+  if (!menu) return;
+  for (const row of menu.querySelectorAll(".voice-option[data-value]")) {
+    const active = row.dataset.value === realtimePreviewVoice && realtimePreviewState !== "idle";
+    row.classList.toggle("is-previewing", active);
+    const previewBtn = row.querySelector('button[data-action="preview"]');
+    if (!previewBtn) continue;
+    previewBtn.disabled = active && realtimePreviewState === "loading";
+    previewBtn.classList.toggle("is-active", active && realtimePreviewState === "playing");
+    previewBtn.textContent = !active ? "试听" : realtimePreviewState === "loading" ? "加载中…" : "停止";
+  }
+}
 function stopRealtimeSample() {
   realtimePreviewController?.abort();
   realtimePreviewController = null;
+  realtimePreviewVoice = "";
+  realtimePreviewState = "idle";
   if (realtimeSampleUrl) URL.revokeObjectURL(realtimeSampleUrl);
   realtimeSampleUrl = null;
   const audio = el("rt-sample");
   audio.pause(); audio.removeAttribute("src"); audio.load();
-  el("rt-sample-button").textContent = "试听";
   el("rt-sample-error").hidden = true;
+  syncRealtimePreviewButtons();
+}
+async function previewRealtimeVoice(voiceId) {
+  const picker = el("rt-voice-picker"), audio = el("rt-sample");
+  const option = Array.from(picker?.options || []).find(opt => opt.value === voiceId);
+  if (!option) return;
+  if (realtimePreviewVoice === voiceId && realtimePreviewState !== "idle") {
+    stopRealtimeSample();
+    return;
+  }
+  stopRealtimeSample();
+  realtimePreviewVoice = voiceId;
+  realtimePreviewState = "loading";
+  el("rt-sample-error").hidden = true;
+  syncRealtimePreviewButtons();
+  try {
+    if (option.dataset.sample) {
+      audio.src = option.dataset.sample;
+    } else {
+      const controller = new AbortController();
+      realtimePreviewController = controller;
+      const response = await appFetch("/api/voices/qwen/preview", {
+        method: "POST", signal: controller.signal,
+        headers: { "Content-Type": "application/json", "X-Local-Settings": "1" },
+        body: JSON.stringify({ voice: option.value }),
+      });
+      if (!response.ok) {
+        const data = await response.json().catch(() => null);
+        throw new Error(data?.detail?.message || "试听生成失败。");
+      }
+      const blobUrl = URL.createObjectURL(await response.blob());
+      if (realtimePreviewVoice !== voiceId) {
+        URL.revokeObjectURL(blobUrl);
+        return;
+      }
+      realtimeSampleUrl = blobUrl;
+      audio.src = realtimeSampleUrl;
+    }
+    if (realtimePreviewVoice !== voiceId) return;
+    realtimePreviewController = null;
+    realtimePreviewState = "playing";
+    syncRealtimePreviewButtons();
+    await audio.play();
+  } catch (error) {
+    if (error.name === "AbortError") return;
+    stopRealtimeSample();
+    const message = error.message || "样音未能播放，请重试。";
+    el("rt-sample-error").textContent = message;
+    el("rt-sample-error").hidden = false;
+    if (!el("rt-voice-menu")?.hidden) notice(message, "error");
+  }
 }
 async function loadQwenVoices() {
   try {
@@ -1572,7 +1652,7 @@ function positionRealtimeVoiceMenu() {
   if (!trigger || !menu || menu.hidden) return;
   const rect = trigger.getBoundingClientRect();
   const margin = 12;
-  const width = Math.min(Math.max(rect.width, 380), Math.max(260, window.innerWidth - margin * 2));
+  const width = Math.min(Math.max(rect.width, 420), Math.max(280, window.innerWidth - margin * 2));
   const left = Math.max(margin, Math.min(rect.left, window.innerWidth - width - margin));
   menu.style.width = `${Math.round(width)}px`;
   menu.style.left = `${Math.round(left)}px`;
@@ -1608,8 +1688,9 @@ function renderRealtimeVoiceMenu() {
   if (!picker || !menu) return;
   const selectedValue = picker.value;
   const selectedOpt = picker.selectedOptions[0];
-  if (label) label.textContent = selectedOpt?.textContent || el("rt_voice")?.value || "选择音色";
+  if (label) label.textContent = selectedOpt?.textContent || (el("rt_voice")?.value ? "原音色已失效，请重选" : "选择音色");
   menu.replaceChildren();
+  const qwenAudio = isQwenAudioVoiceModel(el("rt_model").value);
   const options = Array.from(picker.options);
   const cloned = options.filter(opt => opt.dataset.qwenClone === "1");
   const regular = options.filter(opt => opt.dataset.qwenClone !== "1");
@@ -1629,24 +1710,37 @@ function renderRealtimeVoiceMenu() {
     text.textContent = opt.textContent;
     text.title = opt.textContent;
     row.append(check, text);
-    if (opt.dataset.qwenClone === "1") {
+    const isClone = opt.dataset.qwenClone === "1";
+    const canPreview = qwenAudio || isClone || Boolean(opt.dataset.sample);
+    if (canPreview || isClone) {
       const actions = document.createElement("span");
       actions.className = "voice-option-actions";
-      const hideBtn = document.createElement("button");
-      hideBtn.type = "button";
-      hideBtn.className = "voice-opt-btn";
-      hideBtn.dataset.action = "hide";
-      hideBtn.dataset.voice = opt.value;
-      hideBtn.textContent = "隐藏";
-      hideBtn.title = "仅在本项目隐藏，不删除百炼远端音色";
-      const delBtn = document.createElement("button");
-      delBtn.type = "button";
-      delBtn.className = "voice-opt-btn is-danger";
-      delBtn.dataset.action = "delete";
-      delBtn.dataset.voice = opt.value;
-      delBtn.textContent = "删除";
-      delBtn.title = "同时从百炼云端彻底删除";
-      actions.append(hideBtn, delBtn);
+      if (canPreview) {
+        const previewBtn = document.createElement("button");
+        previewBtn.type = "button";
+        previewBtn.className = "voice-opt-btn";
+        previewBtn.dataset.action = "preview";
+        previewBtn.dataset.voice = opt.value;
+        previewBtn.textContent = "试听";
+        actions.append(previewBtn);
+      }
+      if (isClone) {
+        const hideBtn = document.createElement("button");
+        hideBtn.type = "button";
+        hideBtn.className = "voice-opt-btn";
+        hideBtn.dataset.action = "hide";
+        hideBtn.dataset.voice = opt.value;
+        hideBtn.textContent = "隐藏";
+        hideBtn.title = "仅在本项目隐藏，不删除百炼远端音色";
+        const delBtn = document.createElement("button");
+        delBtn.type = "button";
+        delBtn.className = "voice-opt-btn is-danger";
+        delBtn.dataset.action = "delete";
+        delBtn.dataset.voice = opt.value;
+        delBtn.textContent = "删除";
+        delBtn.title = "同时从百炼云端彻底删除";
+        actions.append(hideBtn, delBtn);
+      }
       row.append(actions);
     }
     menu.append(row);
@@ -1669,15 +1763,15 @@ function renderRealtimeVoiceMenu() {
     footer.append(restore);
     menu.append(footer);
   }
+  syncRealtimePreviewButtons();
 }
 function syncRealtimeSampleControls() {
   const picker = el("rt-voice-picker"), field = el("rt_voice");
   if (!picker || !field) return;
   const selected = picker.selectedOptions[0];
-  const canOnlinePreview = isQwenAudioVoiceModel(el("rt_model").value) && Boolean(selected?.value);
-  el("rt-sample-button").disabled = !canOnlinePreview && !selected?.dataset.sample && !selected?.dataset.qwenClone && !(selected?.dataset.unlisted && field.value);
   const label = el("rt-voice-trigger-label");
-  if (label) label.textContent = selected?.textContent || field.value || "选择音色";
+  if (label) label.textContent = selected?.textContent || (field.value ? "原音色已失效，请重选" : "选择音色");
+  syncRealtimePreviewButtons();
 }
 const OMNI_STATIC_VOICE_OPTIONS = Array.from(el("rt-voice-picker")?.options || [])
   .filter(opt => opt.value !== "longanqian_v3.1")
@@ -1714,10 +1808,6 @@ function syncRealtimeVoices() {
     picker.add(option);
   }
   picker.value = field.value;
-  if (field.value && !picker.value) {
-    const current = new Option(field.value === "longanlingxin" ? "龙安灵心" : `当前音色 (${field.value})`, field.value);
-    current.dataset.unlisted = "1"; picker.add(current); picker.value = field.value;
-  }
   if (picker.value) field.value = picker.value;
   syncRealtimeSampleControls();
   renderRealtimeVoiceMenu();
@@ -1759,11 +1849,16 @@ el("rt-voice-menu")?.addEventListener("click", async event => {
       return;
     }
     if (!voiceId) return;
+    if (action === "preview") {
+      await previewRealtimeVoice(voiceId);
+      return;
+    }
     const wasSelected = el("rt-voice-picker").value === voiceId;
     if (action === "hide") {
       actionBtn.disabled = true;
       try {
         await request(`/api/voices/qwen/${encodeURIComponent(voiceId)}/hide`, "POST");
+        if (realtimePreviewVoice === voiceId) stopRealtimeSample();
         if (wasSelected) {
           stopRealtimeSample();
           el("rt_voice").value = isQwenAudioVoiceModel(el("rt_model").value) ? "longanqian_v3.1" : "Tina";
@@ -1785,6 +1880,7 @@ el("rt-voice-menu")?.addEventListener("click", async event => {
       actionBtn.disabled = true;
       try {
         await request(`/api/voices/qwen/${encodeURIComponent(voiceId)}`, "DELETE");
+        if (realtimePreviewVoice === voiceId) stopRealtimeSample();
         if (wasSelected) {
           stopRealtimeSample();
           el("rt_voice").value = isQwenAudioVoiceModel(el("rt_model").value) ? "longanqian_v3.1" : "Tina";
@@ -1839,38 +1935,9 @@ if (el("role-clone-button")) el("role-clone-button").addEventListener("click", (
 syncRealtimeVoices();
 for (const id of ["rt_model","rt_provider"]) el(id).addEventListener("input",stopRealtimeSample);
 el("rt-sample-button").addEventListener("click", async () => {
-  const audio = el("rt-sample"), button = el("rt-sample-button");
-  if (audio.hasAttribute("src")) { stopRealtimeSample(); return; }
-  const option = el("rt-voice-picker").selectedOptions[0];
-  if (!option) return;
-  button.disabled = true; button.textContent = "加载中…"; el("rt-sample-error").hidden = true;
-  try {
-    if (option.dataset.sample) {
-      audio.src = option.dataset.sample;
-    } else {
-      realtimePreviewController = new AbortController();
-      const response = await appFetch("/api/voices/qwen/preview", {
-        method:"POST", signal:realtimePreviewController.signal,
-        headers:{"Content-Type":"application/json","X-Local-Settings":"1"},
-        body:JSON.stringify({voice:option.value}),
-      });
-      if (!response.ok) {
-        const data = await response.json().catch(() => null);
-        throw new Error(data?.detail?.message || "试听生成失败。");
-      }
-      realtimeSampleUrl = URL.createObjectURL(await response.blob());
-      audio.src = realtimeSampleUrl;
-    }
-    realtimePreviewController = null; button.disabled = false; button.textContent = "停止";
-    await audio.play();
-  } catch (error) {
-    if (error.name === "AbortError") return;
-    stopRealtimeSample();
-    el("rt-sample-error").textContent = error.message || "样音未能播放，请重试。";
-    el("rt-sample-error").hidden = false;
-  } finally {
-    if (!audio.hasAttribute("src")) button.disabled = false;
-  }
+  const voiceId = el("rt-voice-picker").value;
+  if (!voiceId) return;
+  await previewRealtimeVoice(voiceId);
 });
 el("rt-sample").addEventListener("ended",stopRealtimeSample);
 el("rt-clone-button").addEventListener("click", () => {
