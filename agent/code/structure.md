@@ -1,6 +1,6 @@
 # 代码与运行位置地图
 
-更新：2026-11-25。此处描述模块职责，不代表磁盘代码已被运行进程加载；实际版本与实测边界见 [START](../START.md)。
+更新：2026-12-16。此处描述模块职责，不代表磁盘代码已被运行进程加载；实际版本与实测边界见 [START](../START.md)。
 
 ## 三端与运行目录
 
@@ -22,7 +22,7 @@
 | `device_realtime.py` / `voice_transport.py` | 设备实时桥接、Opus/发送节奏/预缓冲、播放结束与取消隔离 |
 | `voice_chat.py` / `conversation.py` / `device_turn.py` | 网页/设备对话协调及显式分模型 Pipeline 路径 |
 | `prompt_builder.py` / `prompt_context.py` / `speech_text.py` | 角色/工作档案/内置联网规则/时间/渠道提示与朗读规范化 |
-| `tools.py` / `desktop_tools.py` / `tool_dialogue.py` / `tool_gateway.py` | 工具注册/桌面操控工具、确认卡片闭环(`approval_id`/300s TTL/3 分钟租约与 `revoke_all_desktop_leases`)、参数归一化与 3 轮熔断 |
+| `tools.py` / `desktop_tools.py` / `tool_dialogue.py` / `tool_gateway.py` | 工具注册/桌面操控工具、确认卡片闭环(`approval_id`/300s TTL/10 分钟滑动租约与 `revoke_all_desktop_leases`)、参数归一化与 3 轮熔断 |
 | `text_tool_selection.py` | 启用工具超过 5 项时的按需候选筛选与 `_load_task_tools` 同轮补充（自动排除已被原生联网取代的 `web_search`/`get_weather`） |
 | `conversation_memory.py` | 活动历史预算（≤6 轮/6000 字符）与当前会话原文按需检索 |
 | `knowledge.py` / `api_requests.py` / `weather.py` | M5 官方只读资料、自定义 HTTP API（`weather.py` 保留作兼容与分模型后备，主线默认走百炼原生搜索） |
@@ -33,7 +33,8 @@
 | `voices.py` / `tts.py` / `asr.py` | 分模型显式 TTS/ASR 适配与音色元数据 |
 | `app.html` / `app.js` / `app.css` / `paths.js` | 极简单助手管理台、确认卡片/停止按钮、公网只读电脑状态卡片、4 页签「记录」与左树右详轨迹查看器、子路径适配 |
 | `voice.js` / `voice-capture.js` | 网页音频采集、实时状态呈现与播放 |
-| `desktop_node/` (`client.py` / `som.py` / `ui_tree.py` / `overlay.py` / `platform_macos.py` / `platform_windows.py`) | macOS/Windows 跨平台桌端连接客户端、SoM 高亮编号图渲染、系统辅助功能控件树、穿透边框 HUD（含收到 `abort` 立即隐藏） |
+| `desktop_tauri/` (`src-tauri/src/{lib,tray,sidecar,updater,config,permissions}.rs` / `ui/{setup,quickbar}.html` / `package_release.py`) | Tauri v2 跨平台桌面薄壳、原生托盘与全局快捷键 Quick Bar、自更新、版本号单一来源（`tauri.conf.json`）与 CI 打包脚本 |
+| `desktop_node/` (`client.py` / `sidecar.py` / `som.py` / `ui_tree.py` / `overlay.py` / `platform_macos.py` / `platform_windows.py`) | macOS/Windows 跨平台桌端无头 sidecar 驱动、SoM 高亮编号图渲染、系统辅助功能控件树、穿透边框 HUD（含收到 `abort` 立即隐藏） |
 
 ## 固件、部署与数据
 

@@ -15,7 +15,6 @@ ROOT = Path(__file__).resolve().parents[1]
 TAURI_DIR = ROOT / "desktop_tauri" / "src-tauri"
 TAURI_CONF = TAURI_DIR / "tauri.conf.json"
 CARGO_TOML = TAURI_DIR / "Cargo.toml"
-PY_VERSION = ROOT / "desktop_app" / "version.py"
 
 
 def sync_version(raw_version: str) -> str:
@@ -40,13 +39,6 @@ def sync_version(raw_version: str) -> str:
         raise RuntimeError(f"Failed to update package version in {CARGO_TOML}")
     CARGO_TOML.write_text(updated_cargo, encoding="utf-8")
 
-    # 3. desktop_app/version.py
-    PY_VERSION.write_text(
-        '"""Single source of truth for Xiaoyuan Desktop App version."""\n'
-        "from __future__ import annotations\n\n"
-        f'APP_VERSION = "{ver}"\n',
-        encoding="utf-8",
-    )
     print(f"Synced desktop version to {ver}")
     return ver
 
@@ -101,7 +93,7 @@ def pack_release(raw_version: str, sidecar_dir: Path, out_dir: Path) -> Path:
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Xiaoyuan Tauri v2 version sync and release packer")
-    parser.add_argument("--sync-version", default="", help="Sync version across tauri.conf.json, Cargo.toml, version.py")
+    parser.add_argument("--sync-version", default="", help="Sync version across tauri.conf.json and Cargo.toml")
     parser.add_argument("--pack", action="store_true", help="Bundle Tauri binary + xiaoyuan-node sidecar into release zip")
     parser.add_argument("--version", default="", help="Release version for --pack")
     parser.add_argument("--sidecar-dir", default=str(ROOT / "desktop_tauri" / "sidecar_dist"), help="Directory containing built xiaoyuan-node")

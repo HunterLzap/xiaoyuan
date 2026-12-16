@@ -1396,6 +1396,210 @@ class RealtimeAcknowledgements(unittest.IsolatedAsyncioTestCase):
         for call in turn_err.emit.await_args_list:
             self.assertNotEqual(call.args[0], "error")
 
+    async def test_realtime_desktop_steer_continue_restores_lease_and_skips_duplicate_history(self):
+        from backend.app.desktop import DesktopHub, DesktopNodeConnection
+        from backend.app.desktop_tools import build_desktop_tools
+        from backend.app.llm import Completion
+        from backend.app.realtime import RealtimeTurn
+        from backend.app.schemas import TokenUsage
+        from backend.app.service import ChatService
+        from backend.app.tool_gateway import ToolGateway
+
+        planner_calls = []
+        opened_targets = []
+        gui_calls = []
+        first_gui_started = asyncio.Event()
+        first_gui_gate = asyncio.Event()
+        steer_planner_entered = asyncio.Event()
+        steer_planner_gate = asyncio.Event()
+
+        class _SteerPlanner:
+            def __init__(self, cfg):
+                self.cfg = cfg
+
+            async def complete_stream(self, messages, tools=None):
+                tool_names = [t.get("function", t)["name"] for t in (tools or [])]
+                planner_calls.append({"messages": list(messages), "tool_names": tool_names})
+                idx = len(planner_calls)
+                if idx == 1:
+                    # Turn 1: desktop_task_scope MUST NOT be exposed on normal turns.
+                    yield Completion(None, TokenUsage(prompt_tokens=15, completion_tokens=5, total_tokens=20), "tool_calls", tool_calls=[
+                        {"id": "t1_open", "function": {"name": "desktop_open", "arguments": json.dumps({"target": "Notes", "kind": "app"})}},
+                    ])
+                    return
+                if idx == 2:
+                    # Turn 2 after confirmation: inspect_screen succeeds, then gui_action blocks mid-flight.
+                    yield Completion(None, TokenUsage(prompt_tokens=20, completion_tokens=5, total_tokens=25), "tool_calls", tool_calls=[
+                        {"id": "t2_scr", "function": {"name": "desktop_inspect_screen", "arguments": "{}"}},
+                    ])
+                    return
+                if idx == 3:
+                    yield Completion(None, TokenUsage(prompt_tokens=20, completion_tokens=5, total_tokens=25), "tool_calls", tool_calls=[
+                        {"id": "t2_gui", "function": {"name": "desktop_gui_action", "arguments": json.dumps({"action": "click_and_type", "x": 200, "y": 240, "text": "买菜"})}},
+                    ])
+                    return
+                if idx == 4:
+                    # Turn 3 (steer): put desktop_gui_action BEFORE desktop_task_scope to prove executor prioritizes scope first!
+                    steer_planner_entered.set()
+                    await steer_planner_gate.wait()
+                    yield Completion(None, TokenUsage(prompt_tokens=25, completion_tokens=6, total_tokens=31), "tool_calls", tool_calls=[
+                        {"id": "t3_gui", "function": {"name": "desktop_gui_action", "arguments": json.dumps({"action": "click_and_type", "x": 200, "y": 240, "text": "今天要买牛奶"})}},
+                        {"id": "t3_scope", "function": {"name": "desktop_task_scope", "arguments": json.dumps({"relation": "continue"})}},
+                    ])
+                    return
+                if idx == 5:
+                    # Switching to a sensitive app (WeChat) after "continue" MUST still ask confirmation!
+                    yield Completion(None, TokenUsage(prompt_tokens=25, completion_tokens=5, total_tokens=30), "tool_calls", tool_calls=[
+                        {"id": "t3_wechat", "function": {"name": "desktop_open", "arguments": json.dumps({"target": "WeChat", "kind": "app"})}},
+                    ])
+                    return
+                done_msg = "已经把标题改成今天要买牛奶啦。"
+                yield done_msg
+                yield Completion(done_msg, TokenUsage(prompt_tokens=15, completion_tokens=6, total_tokens=21), "stop")
+
+            async def close(self):
+                return None
+
+        tmp_dir = TemporaryDirectory()
+        self.addCleanup(tmp_dir.cleanup)
+        hub = DesktopHub(path=Path(tmp_dir.name) / "desktop_nodes.json")
+        ws_sent = []
+
+        class _NodeWS:
+            async def send_json(self, data):
+                ws_sent.append(data)
+
+            async def close(self, code=1000):
+                return None
+
+        conn = DesktopNodeConnection(
+            ws=_NodeWS(), hub=hub, node_id="mac-steer", name="Mac", os_name="macos",  # type: ignore[arg-type]
+            screen={"width": 1440, "height": 900}, control_mode="confirm",
+        )
+        conn.active_window_info = lambda: {"app": "Notes", "title": "Draft"}
+
+        async def fake_rpc(method, params=None, timeout=15.0):
+            if method == "open":
+                opened_targets.append(params)
+                return {"ok": True, "opened": params}
+            if method == "screenshot":
+                return {
+                    "image_base64": base64.b64encode(b"FAKEJPEG").decode("ascii"),
+                    "mime_type": "image/jpeg",
+                    "image_width": 1024,
+                    "image_height": 640,
+                    "screen_width": 1440,
+                    "screen_height": 900,
+                    "active_window": {"app": "Notes", "title": "Draft"},
+                    "ui_elements": [],
+                }
+            if method == "gui_action":
+                gui_calls.append(params)
+                if params and params.get("text") == "买菜":
+                    first_gui_started.set()
+                    await first_gui_gate.wait()
+                return {"ok": True, "action": params}
+            return {"ok": True}
+
+        conn.rpc = fake_rpc  # type: ignore[method-assign]
+        hub.active["mac-steer"] = conn
+        hub.default_node_id = "mac-steer"
+
+        cfg = Settings(
+            _env_file=None,
+            voice_mode="realtime",
+            rt_provider="bailian",
+            rt_model="qwen-audio-3.1-realtime-flash",
+            rt_api_key="fixture-secret-key",
+            desktop_planner_model="qwen3.8-max-0902",
+            desktop_control_enabled=True,
+            history_db_path=None,
+            usage_log_path=None,
+        )
+        service = ChatService(cfg, None, planner_factory=_SteerPlanner)
+        service.desktop = hub
+        service.tool_gateway = ToolGateway(
+            desktop_mode_getter=hub.get_control_mode,
+            sensitive_guardrail_checker=hub.check_sensitive_guardrail,
+        )
+        service.tools = ToolRegistry(build_desktop_tools(hub))
+
+        sid = service.new_session()
+        events = []
+
+        async def emit(kind, data):
+            events.append((kind, data))
+
+        socket = _RealtimeSocket()
+        await socket.recv()
+        await socket.recv()
+        turn = RealtimeTurn(service, sid, "web_voice", emit, manual=False, config=cfg)
+        turn.continuous = True
+        turn.ws = socket
+        turn.audio = SimpleNamespace(push=AsyncMock(), finish=AsyncMock(), close=AsyncMock())
+
+        receiver = asyncio.create_task(turn.receive())
+        # Turn 1: initial desktop request -> asks confirmation
+        socket.feed("input_audio_buffer.speech_started", item_id="item-1")
+        socket.feed("conversation.item.input_audio_transcription.completed", item_id="item-1", transcript="帮我打开备忘录写一个待办，标题叫买菜")
+        await socket.wait_for_send("response.create")
+        socket.feed("response.created", response={"id": "resp-1"})
+        socket.feed("response.output_audio_transcript.delta", response_id="resp-1", delta="要打开备忘录吗？")
+        socket.feed("response.done", response_id="resp-1", response={"id": "resp-1", "status": "completed"})
+
+        # Turn 2: voice confirmation -> grants 10-min lease, executes open + inspect_screen, pauses inside first gui_action
+        socket.feed("input_audio_buffer.speech_started", item_id="item-2")
+        socket.feed("conversation.item.input_audio_transcription.completed", item_id="item-2", transcript="确认执行")
+        await asyncio.wait_for(first_gui_started.wait(), timeout=3.0)
+        self.assertTrue(service.tool_gateway.confirmations.has_desktop_lease(sid))
+
+        # Turn 3 (STEER mid-task without desktop keywords): change title to 今天要买牛奶
+        socket.feed("input_audio_buffer.speech_started", item_id="item-3")
+        socket.feed("conversation.item.input_audio_transcription.completed", item_id="item-3", transcript="标题改成今天要买牛奶")
+        await asyncio.wait_for(steer_planner_entered.wait(), timeout=3.0)
+
+        # Lease must be suspended when entering steer planner, abort sent to node, _abort_seq bumped.
+        self.assertFalse(service.tool_gateway.confirmations.has_desktop_lease(sid))
+        self.assertTrue(service.tool_gateway.confirmations.has_suspended_steer_lease(sid))
+        self.assertGreaterEqual(conn._abort_seq, 1)
+        self.assertIn({"type": "abort"}, ws_sent)
+        steer_planner_gate.set()
+
+        # Wait for steer turn to hit WeChat sensitive guardrail confirmation prompt.
+        await socket.wait_for_send("response.create")
+        socket.feed("response.created", response={"id": "resp-3"})
+        socket.feed("response.output_audio_transcript.delta", response_id="resp-3", delta="需要确认打开微信吗？")
+        socket.feed("response.done", response_id="resp-3", response={"id": "resp-3", "status": "completed"})
+        socket.feed("input_audio_buffer.speech_started", item_id="item-4")
+        socket.feed("conversation.item.input_audio_transcription.completed", item_id="item-4", transcript="退下")
+        await asyncio.wait_for(receiver, timeout=3.0)
+
+        # Normal turns did NOT expose desktop_task_scope; steer turn DID expose it.
+        self.assertNotIn("desktop_task_scope", planner_calls[0]["tool_names"])
+        self.assertNotIn("desktop_task_scope", planner_calls[1]["tool_names"])
+        self.assertIn("desktop_task_scope", planner_calls[3]["tool_names"])
+
+        # Steer prompt contains original goal, completed steps (open + inspect_screen, NOT cancelled gui_action), and supplement.
+        steer_messages = planner_calls[3]["messages"]
+        steer_user_msg = steer_messages[-1]["content"]
+        self.assertIn("【原任务】帮我打开备忘录写一个待办，标题叫买菜", steer_user_msg)
+        self.assertIn("desktop_open", steer_user_msg)
+        self.assertIn("desktop_inspect_screen", steer_user_msg)
+        self.assertNotIn("desktop_gui_action", steer_user_msg)
+        self.assertIn("【用户中途补充】标题改成今天要买牛奶", steer_user_msg)
+        # Interrupted Turn 2 ("确认执行") must NOT leak into session.messages alongside steer_user_msg.
+        prior_contents = [m["content"] for m in steer_messages[1:-1]]
+        self.assertNotIn("确认执行", prior_contents)
+        self.assertEqual(len(prior_contents), 2)
+
+        # Steer turn's gui_action ("今天要买牛奶") executed without re-confirmation after desktop_task_scope("continue"),
+        # while switching to WeChat still triggered confirmation_required!
+        self.assertTrue(any(g.get("text") == "今天要买牛奶" for g in gui_calls))
+        self.assertEqual(len(opened_targets), 1)
+        notice_texts = [data for kind, data in events if kind == "notice"]
+        self.assertTrue(any("WeChat" in text and "确认" in text for text in notice_texts))
+        self.assertFalse(service.tool_gateway.confirmations.has_desktop_lease(sid))
+
 
 if __name__ == "__main__":
     unittest.main()

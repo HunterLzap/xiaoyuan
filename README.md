@@ -36,7 +36,7 @@
       <h3>🖥️ 跨平台个人电脑操控 & 即时打断</h3>
       <ul>
         <li><strong>SoM 视觉 + 系统控件树</strong>：在 macOS（Swift <code>AXUIElement</code> / <code>CoreGraphics</code>）与 Windows（.NET <code>UIA</code>）自动绘制高亮编号框与控件定位，直连多模态视觉模型精确操控。</li>
-        <li><strong>交互确认 + 3 分钟租约</strong>：打开应用、键鼠操控、写剪贴板与终端命令均受确认卡片 / 语音“确认”门禁保护；支持 3 分钟免重复弹窗租约与连续 3 轮报错熔断。</li>
+        <li><strong>交互确认 + 10 分钟滑动租约</strong>：打开应用、键鼠操控、写剪贴板与终端命令均受确认卡片 / 语音“确认”门禁保护；支持 10 分钟免重复弹窗滑动租约与连续 3 轮报错熔断。</li>
         <li><strong>语音 / 网页随时喊停</strong>：操作桌面时说“停止 / 别动了 / 住手 / 关闭”或点击停止，立即跨会话取消任务、撤回租约并隐藏桌端穿透悬浮 HUD。</li>
       </ul>
     </td>
@@ -53,7 +53,7 @@
     <td width="50%" valign="top">
       <h3>🛡️ 单助手安全与极简设计</h3>
       <ul>
-        <li><strong>单用户极简工作台</strong>：沿用 Codex 灰阶明暗主题与暖琥珀金强调色，模型配置收敛为两张主卡片 + 3 项高级开关。</li>
+        <li><strong>单用户极简工作台</strong>：采用纯浅色 3 套外观系统与暖琥珀金强调色，模型配置收敛为两张主卡片 + 3 项高级开关。</li>
         <li><strong>双重凭据硬拦截</strong>：服务端网关与本地 <code>desktop_node</code> 双重拦截 <code>.env</code>、<code>.ssh</code>、私钥与 Keychains 读取。</li>
         <li><strong>公网与隐私边界</strong>：公网访问自动隐藏桌面节点配对令牌与截屏预览，仅展示只读在线卡片；完整文字历史持久化，不长期保存聊天录音。</li>
       </ul>
@@ -74,7 +74,7 @@ flowchart LR
     end
 
     subgraph Core["FastAPI 单助手核心"]
-        GW["网关与安全门禁\nToolGateway · 300s确认 · 3分钟租约\n跨通道即时打断 abort_all"]
+        GW["网关与安全门禁\nToolGateway · 300s确认 · 10分钟滑动租约\n跨通道即时打断 abort_all"]
         RT["模型编排与记忆\n实时语音 / 文字 / 多模态视觉\n最近6轮·6000字活跃上下文"]
         DB["SQLite WAL\n历史 · Agent轨迹 · 多库KB · system_errors"]
     end

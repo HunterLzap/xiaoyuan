@@ -40,6 +40,7 @@ from .speech_text import normalize_for_speech, function_call_output_payload
 from .prompt_builder import build_system_prompt, build_turn_ephemeral_note
 from .audio_fx import RealtimeAudio
 from .audit_store import redact_value
+from .tool_gateway import _CONFIRM_RE, _WAKE_PREFIX_RE
 
 
 logger = logging.getLogger(__name__)
@@ -133,6 +134,37 @@ def is_qwen_audio_realtime(model: str) -> bool:
     return (model or "").strip().lower().startswith("qwen-audio-")
 
 
+def _build_steer_planner_question(goal: str, summaries: list[dict], supplement: str) -> str:
+    completed_lines: list[str] = []
+    for item in summaries or ():
+        if not isinstance(item, dict) or item.get("status") != "ok":
+            continue
+        tname = str(item.get("tool_name") or "").strip()
+        if not tname or tname == "desktop_task_scope":
+            continue
+        detail = str(item.get("detail") or "").strip()
+        raw_resp = item.get("response")
+        resp: dict = raw_resp if isinstance(raw_resp, dict) else {}
+        raw_win = resp.get("active_window")
+        win: dict = raw_win if isinstance(raw_win, dict) else {}
+        win_app = str(win.get("app") or "").strip()
+        win_title = str(win.get("title") or "").strip()
+        extra = ""
+        if win_app or win_title:
+            win_label = " - ".join(part for part in (win_app, win_title) if part)[:48]
+            extra = f" [窗口: {win_label}]"
+        completed_lines.append(f"- {tname}" + (f"：{detail}" if detail else "") + extra)
+    recent_steps = completed_lines[-6:]
+    steps_text = "\n".join(recent_steps) if recent_steps else "（尚无已完成步骤）"
+    goal_text = (goal or "").strip() or "（继续当前电脑任务）"
+    return (
+        f"【原任务】{goal_text}\n"
+        f"【已完成步骤】\n{steps_text}\n"
+        f"【用户中途补充】{(supplement or '').strip()}\n"
+        "请先结合原任务与已完成步骤，通过 desktop_task_scope 声明 relation='continue' 或 'new'（可与下一步动作同批调用），再继续执行。"
+    )
+
+
 class DirectConnect(connect):
     def process_redirect(self, exc):
         return exc
@@ -192,6 +224,7 @@ class RealtimeTurn:
         self.control_notice = ""
         self._delegating_desktop = False
         self._delegated_cancelled_response = False
+        self._delegation_goal = ""
         self._suppress_late_response = False
         self._compatible_ga = False
         self._last_session_config_hash: str | None = None
@@ -615,6 +648,7 @@ class RealtimeTurn:
         self._voice_tool_selection = None
         self._delegating_desktop = False
         self._delegated_cancelled_response = False
+        self._delegation_goal = ""
         self._suppress_late_response = False
         self.pending_tools.clear()
         if self.active_response:
@@ -674,6 +708,132 @@ class RealtimeTurn:
         self.begun = True
         return True
 
+    async def _handle_transcript_completed(self, event: dict) -> str:
+        transcript = event.get("transcript", "")
+
+        if _is_end_intent(transcript):
+            self.user = transcript
+            self.transcription_done = True
+            self.transcription_ready.set()
+            await self._abort_running_tasks()
+            if self.active_response:
+                self.ignore_responses.add(self.active_response)
+                with suppress(ConnectionClosed, OSError, RuntimeError):
+                    await self.send("response.cancel")
+            self.pending_tools.clear()
+            self.pending_audio.clear()
+            self.reply = ""
+            self.saved = True
+            await self.audio.close()
+            with suppress(ConnectionClosed, OSError, RuntimeError):
+                await self.send("session.update", session={"turn_detection": None})
+            await self.emit("notice", "好的，我先休息了")
+            await self.emit("idle", {"reason": "end_intent"})
+            return "return"
+
+        if _is_abort_task_intent(transcript):
+            self.user = transcript
+            self.transcription_done = True
+            self.transcription_ready.set()
+            await self._abort_running_tasks()
+            if self.active_response:
+                self.ignore_responses.add(self.active_response)
+                self.active_response = None
+                with suppress(ConnectionClosed, OSError, RuntimeError):
+                    await self.send("response.cancel")
+            self.pending_tools.clear()
+            self.pending_audio.clear()
+            self.reply = ""
+            self._response_text = ""
+            self.saved = True
+            self._suppress_late_response = True
+            await self.audio.close()
+            await self.emit("interrupt", {})
+            await self.emit("notice", "好的，已停止操作")
+            if self.continuous:
+                return "continue"
+            await self.emit("idle", {"reason": "abort_task"})
+            return "return"
+
+        interrupted_delegation = False
+        had_cancelled_auto_resp = False
+        steer_goal = ""
+        steer_summaries: list[dict] = []
+        if getattr(self, "_delegating_desktop", False) and self.tool_task is not None and not self.tool_task.done():
+            if len(transcript.strip()) <= 2:
+                return "continue"
+            interrupted_delegation = True
+            had_cancelled_auto_resp = bool(getattr(self, "_delegated_cancelled_response", False))
+            prev_relation = getattr(self.tool_context, "steer_relation", None)
+            steer_goal = (
+                self.user
+                if prev_relation == "new" and self.user
+                else (getattr(self, "_delegation_goal", "") or self.user)
+            )
+            await self._abort_running_tasks(revoke_leases=False)
+            summaries_getter = getattr(self.tool_context, "summaries", None)
+            if callable(summaries_getter):
+                raw_summaries = summaries_getter()
+                if isinstance(raw_summaries, list):
+                    steer_summaries = raw_summaries
+            await self._begin_new_turn(item_id=event.get("item_id"), emit_next=True, refresh=False)
+        elif self.saved and self.continuous:
+            await self._begin_new_turn(item_id=event.get("item_id"), emit_next=True, refresh=False)
+
+        gateway = getattr(self.tool_context, "tool_gateway", None)
+        confirmations = getattr(gateway, "confirmations", None) if gateway is not None else None
+        if confirmations is not None:
+            if interrupted_delegation and hasattr(confirmations, "suspend_general_lease"):
+                confirmations.suspend_general_lease(self.sid)
+            elif not interrupted_delegation and hasattr(confirmations, "discard_steer_lease"):
+                confirmations.discard_steer_lease(self.sid)
+
+        self.user = transcript
+        self.transcription_done = True
+        self.tool_context.question = self.user
+        self.tool_context.begin_order_turn(self.user, self.session.history)
+        if interrupted_delegation and hasattr(self.tool_context, "enable_desktop_steer"):
+            steer_prompt = _build_steer_planner_question(steer_goal, steer_summaries, self.user)
+            self.tool_context.enable_desktop_steer(goal=steer_goal, steer_prompt=steer_prompt)
+        self.control_plan_cache = control_plan(self.user, self.session.messages)
+        self.required_controls = {action["tool"] for action in self.control_plan_cache}
+        self.transcription_ready.set()
+
+        if self._should_delegate_desktop_turn():
+            await self._start_desktop_delegation()
+            return "continue"
+
+        if await self._try_pure_control_fastpath():
+            if not self.continuous or self.input_closed:
+                return "return"
+            return "continue"
+
+        if self._defer_response:
+            if getattr(self.tool_context, "registry", None) is not None:
+                excluded = set() if context_is_desktop_turn(self.tool_context) else set(DESKTOP_TOOL_NAMES)
+                eligible = [
+                    item for item in self.tool_context.definitions()
+                    if item.get("function", item)["name"] not in excluded
+                ]
+                if len(eligible) > 5:
+                    self._voice_tool_selection = TextToolSelection(self.tool_context, exclude=excluded)
+            self._awaiting_session_update_turn_id = self.turn_id
+            await self.refresh_tools(response_turn_id=self.turn_id)
+        else:
+            await self.refresh_tools()
+            if (
+                interrupted_delegation
+                and had_cancelled_auto_resp
+                and self.active_response is None
+                and not self.saved
+                and not self.response_done
+            ):
+                with suppress(ConnectionClosed, OSError, RuntimeError):
+                    await self.send("response.create")
+        await self.emit("user", self.user)
+        await self.release_output()
+        return "proceed"
+
     async def receive(self):
         kind = "awaiting_event"
         try:
@@ -709,106 +869,11 @@ class RealtimeTurn:
                         self.input_closed = True
                     await self.emit("thinking", {})
                 elif kind == "conversation.item.input_audio_transcription.completed":
-                    transcript = event.get("transcript", "")
-
-                    # Check for conversation end intent
-                    if _is_end_intent(transcript):
-                        self.user = transcript
-                        self.transcription_done = True
-                        self.transcription_ready.set()
-                        await self._abort_running_tasks()
-                        if self.active_response:
-                            self.ignore_responses.add(self.active_response)
-                            with suppress(ConnectionClosed, OSError, RuntimeError):
-                                await self.send("response.cancel")
-                        self.pending_tools.clear()
-                        self.pending_audio.clear()
-                        self.reply = ""
-                        self.saved = True
-                        await self.audio.close()
-                        with suppress(ConnectionClosed, OSError, RuntimeError):
-                            await self.send("session.update", session={"turn_detection": None})
-                        await self.emit("notice", "好的，我先休息了")
-                        await self.emit("idle", {"reason": "end_intent"})
+                    action = await self._handle_transcript_completed(event)
+                    if action == "return":
                         return
-
-                    if _is_abort_task_intent(transcript):
-                        self.user = transcript
-                        self.transcription_done = True
-                        self.transcription_ready.set()
-                        await self._abort_running_tasks()
-                        if self.active_response:
-                            self.ignore_responses.add(self.active_response)
-                            self.active_response = None
-                            with suppress(ConnectionClosed, OSError, RuntimeError):
-                                await self.send("response.cancel")
-                        self.pending_tools.clear()
-                        self.pending_audio.clear()
-                        self.reply = ""
-                        self._response_text = ""
-                        self.saved = True
-                        self._suppress_late_response = True
-                        await self.audio.close()
-                        await self.emit("interrupt", {})
-                        await self.emit("notice", "好的，已停止操作")
-                        if self.continuous:
-                            continue
-                        await self.emit("idle", {"reason": "abort_task"})
-                        return
-
-                    interrupted_delegation = False
-                    had_cancelled_auto_resp = False
-                    if getattr(self, "_delegating_desktop", False) and self.tool_task is not None and not self.tool_task.done():
-                        if len(transcript.strip()) <= 2:
-                            continue
-                        interrupted_delegation = True
-                        had_cancelled_auto_resp = bool(getattr(self, "_delegated_cancelled_response", False))
-                        await self._abort_running_tasks()
-                        await self._begin_new_turn(item_id=event.get("item_id"), emit_next=True, refresh=False)
-                    elif self.saved and self.continuous:
-                        await self._begin_new_turn(item_id=event.get("item_id"), emit_next=True, refresh=False)
-
-                    self.user = transcript
-                    self.transcription_done = True
-                    self.tool_context.question = self.user
-                    self.tool_context.begin_order_turn(self.user, self.session.history)
-                    self.control_plan_cache = control_plan(self.user, self.session.messages)
-                    self.required_controls = {action["tool"] for action in self.control_plan_cache}
-                    self.transcription_ready.set()
-
-                    if self._should_delegate_desktop_turn():
-                        await self._start_desktop_delegation()
+                    if action == "continue":
                         continue
-
-                    if await self._try_pure_control_fastpath():
-                        if not self.continuous or self.input_closed:
-                            return
-                        continue
-
-                    if self._defer_response:
-                        if getattr(self.tool_context, "registry", None) is not None:
-                            excluded = set() if context_is_desktop_turn(self.tool_context) else set(DESKTOP_TOOL_NAMES)
-                            eligible = [
-                                item for item in self.tool_context.definitions()
-                                if item.get("function", item)["name"] not in excluded
-                            ]
-                            if len(eligible) > 5:
-                                self._voice_tool_selection = TextToolSelection(self.tool_context, exclude=excluded)
-                        self._awaiting_session_update_turn_id = self.turn_id
-                        await self.refresh_tools(response_turn_id=self.turn_id)
-                    else:
-                        await self.refresh_tools()
-                        if (
-                            interrupted_delegation
-                            and had_cancelled_auto_resp
-                            and self.active_response is None
-                            and not self.saved
-                            and not self.response_done
-                        ):
-                            with suppress(ConnectionClosed, OSError, RuntimeError):
-                                await self.send("response.create")
-                    await self.emit("user",self.user)
-                    await self.release_output()
                 elif kind == "session.updated":
                     if self._defer_response and self._session_update_acks:
                         acknowledged_turn = self._session_update_acks.popleft()
@@ -972,7 +1037,7 @@ class RealtimeTurn:
             if not self.saved:
                 await self.persist("interrupted")
 
-    async def _abort_running_tasks(self) -> int:
+    async def _abort_running_tasks(self, *, revoke_leases: bool = True) -> int:
         aborted = 0
         tool_task = getattr(self, "tool_task", None)
         if tool_task is not None:
@@ -987,16 +1052,17 @@ class RealtimeTurn:
             current = asyncio.current_task()
             sessions = getattr(service, "sessions", None) or {}
             cancelled_other = False
-            for session in list(sessions.values()):
-                task = getattr(session, "active_task", None)
-                if task is not None and task is not current and not task.done() and not task.cancelling():
-                    task.cancel("voice_abort")
-                    cancelled_other = True
-                    aborted += 1
-            gateway = getattr(service, "tool_gateway", None)
-            confirmations = getattr(gateway, "confirmations", None) if gateway is not None else None
-            if confirmations is not None and hasattr(confirmations, "revoke_all_desktop_leases"):
-                confirmations.revoke_all_desktop_leases()
+            if revoke_leases:
+                for session in list(sessions.values()):
+                    task = getattr(session, "active_task", None)
+                    if task is not None and task is not current and not task.done() and not task.cancelling():
+                        task.cancel("voice_abort")
+                        cancelled_other = True
+                        aborted += 1
+                gateway = getattr(service, "tool_gateway", None)
+                confirmations = getattr(gateway, "confirmations", None) if gateway is not None else None
+                if confirmations is not None and hasattr(confirmations, "revoke_all_desktop_leases"):
+                    confirmations.revoke_all_desktop_leases()
             desktop = getattr(service, "desktop", None)
             if desktop is not None and hasattr(desktop, "abort_all"):
                 aborted += await desktop.abort_all()
@@ -1050,10 +1116,34 @@ class RealtimeTurn:
             if not await self.continue_in_session(offline_msg):
                 await self.finish_notice_as_text()
             return
+        gateway = getattr(self.tool_context, "tool_gateway", None)
+        confirmations = getattr(gateway, "confirmations", None) if gateway is not None else None
+        confirmed = confirmations.confirmed_action(self.sid, self.turn_id) if confirmations is not None else None
+        if getattr(self.tool_context, "is_desktop_steer", False):
+            steer_goal = str(getattr(self.tool_context, "steer_goal", "") or "").strip()
+            combined = f"{steer_goal}；{self.user}".strip("；") if steer_goal and steer_goal != self.user else self.user
+            self._delegation_goal = combined if len(combined) <= 500 else f"{steer_goal[:300]}…；{self.user}"
+            planner_question = str(getattr(self.tool_context, "steer_prompt", "") or self.user)
+        else:
+            goal = self.user
+            if confirmed and confirmed.get("tool_name") in DESKTOP_TOOL_NAMES:
+                for msg in reversed(getattr(self.session, "history", ()) or ()):
+                    role = msg.get("role") if isinstance(msg, dict) else getattr(msg, "role", None)
+                    content = msg.get("content") if isinstance(msg, dict) else getattr(msg, "content", "")
+                    text = str(content or "").strip()
+                    if role != "user" or not text:
+                        continue
+                    stripped = _WAKE_PREFIX_RE.sub("", text).strip()
+                    if stripped and _CONFIRM_RE.match(stripped):
+                        continue
+                    goal = text
+                    break
+            self._delegation_goal = goal
+            planner_question = self.user
         self._delegated_cancelled_response = False
         self._delegating_desktop = True
         self.tool_task = asyncio.create_task(
-            self._run_desktop_planner_turn(self.user, self.turn_id)
+            self._run_desktop_planner_turn(planner_question, self.turn_id)
         )
 
     async def _push_tool_ack_if_ready(self, turn_id: UUID) -> None:
@@ -1072,6 +1162,8 @@ class RealtimeTurn:
             return False
         if build_desktop_planner_config(self.config) is None:
             return False
+        if getattr(self.tool_context, "is_desktop_steer", False):
+            return True
         gateway = getattr(self.tool_context, "tool_gateway", None)
         confirmations = getattr(gateway, "confirmations", None) if gateway is not None else None
         if confirmations is not None:

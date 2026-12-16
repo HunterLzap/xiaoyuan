@@ -2298,6 +2298,126 @@ def test_sensitive_guardrail_not_bypassed_by_lease_and_pause_off_no_deadlock(tmp
     asyncio.run(_check_pause_off_and_abort())
 
 
+def test_desktop_steer_lease_new_and_undeclared_require_reconfirmation(tmp_path):
+    from backend.app.desktop import DesktopHub, DesktopNodeConnection
+    from backend.app.desktop_tools import DESKTOP_TASK_SCOPE_NAME, build_desktop_tools
+    from backend.app.llm import Completion
+    from backend.app.tool_dialogue import ToolConversation, TurnTools
+    from backend.app.tool_gateway import SideEffectConfirmationRequired, ToolGateway
+    from backend.app.tools import ToolRegistry
+
+    hub = DesktopHub(path=tmp_path / "desktop-steer-lease.json")
+    open_calls: list[dict] = []
+
+    class _FakeWS:
+        async def send_json(self, _data):
+            return None
+
+    conn = DesktopNodeConnection(
+        ws=_FakeWS(), hub=hub, node_id="mac-steer-unit", name="Mac", os_name="macos",  # type: ignore[arg-type]
+        control_mode="confirm",
+    )
+    conn.active_window_info = lambda: {"app": "Notes", "title": "Draft"}
+
+    async def _fake_rpc(action, params=None, timeout=15.0):
+        if action == "open":
+            open_calls.append(dict(params or {}))
+            return {"ok": True, "opened": (params or {}).get("target")}
+        return {"ok": True}
+
+    conn.rpc = _fake_rpc  # type: ignore[method-assign]
+    hub.active[conn.node_id] = conn
+    hub.default_node_id = conn.node_id
+
+    gw = ToolGateway(
+        desktop_mode_getter=hub.get_control_mode,
+        sensitive_guardrail_checker=hub.check_sensitive_guardrail,
+    )
+    reg = ToolRegistry(build_desktop_tools(hub))
+    sid = uuid4()
+
+    # 1. Normal non-steer turn never exposes desktop_task_scope.
+    ctx_normal = TurnTools(reg, None, [], sid, uuid4(), "voice", "打开备忘录", tool_gateway=gw)
+    assert DESKTOP_TASK_SCOPE_NAME not in {d["name"] for d in ctx_normal.definitions()}
+
+    # 2. Grant both a normal 10-min lease (Notes) and a WeChat sensitive lease, then suspend general lease.
+    t1, t2 = uuid4(), uuid4()
+    assert gw.confirmations.authorize(sid, t1, "desktop_open", {"target": "Notes"}) == "ask"
+    p_notes = gw.confirmations.latest_for_turn(sid, t1)
+    assert p_notes is not None
+    gw.confirmations.decide(p_notes["approval_id"], "approve_desktop_lease", session_id=sid)
+    gw.confirmations.begin_turn(sid, t1, "确认")
+
+    assert gw.confirmations.authorize(sid, t2, "desktop_open", {"target": "WeChat"}, sensitive_tag="wechat") == "ask"
+    p_wx = gw.confirmations.latest_for_turn(sid, t2)
+    assert p_wx is not None
+    gw.confirmations.decide(p_wx["approval_id"], "approve_desktop_lease", session_id=sid)
+    gw.confirmations.begin_turn(sid, t2, "确认")
+
+    gw.confirmations.suspend_general_lease(sid)
+    assert gw.confirmations.has_desktop_lease(sid) is False
+    assert gw.confirmations.has_suspended_steer_lease(sid) is True
+
+    # Switching to another sensitive family (Alipay -> payment) still requires confirmation while suspended.
+    with pytest.raises(SideEffectConfirmationRequired) as alipay_req:
+        asyncio.run(gw.execute_conversational(
+            reg, name="desktop_open", arguments={"target": "Alipay"}, session_id=sid, turn_id=uuid4(),
+        ))
+    assert "高敏应用护栏" in alipay_req.value.summary
+
+    # 3. Undeclared steer turn: planner skips desktop_task_scope -> desktop_open MUST ask for confirmation.
+    class _UndeclaredSteerPlanner:
+        async def complete_stream(self, messages, tools=None):
+            yield Completion(
+                None, None, "tool_calls",
+                tool_calls=[{"id": "u1", "type": "function", "function": {
+                    "name": "desktop_open", "arguments": '{"target": "Calculator"}',
+                }}],
+            )
+
+    ctx_undeclared = TurnTools(reg, None, [], sid, uuid4(), "voice", "算了，打开计算器", tool_gateway=gw)
+    ctx_undeclared.enable_desktop_steer(goal="打开备忘录", steer_prompt="【原任务】打开备忘录\n【用户中途补充】算了，打开计算器")
+    assert DESKTOP_TASK_SCOPE_NAME in {d["name"] for d in ctx_undeclared.definitions()}
+    res_undeclared = asyncio.run(ToolConversation(_UndeclaredSteerPlanner(), ctx_undeclared).complete([
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": ctx_undeclared.steer_prompt},
+    ]))
+    assert res_undeclared.reply == "需要你确认一下：要我帮你打开 Calculator 吗？"
+    assert ctx_undeclared.pending_approval is not None
+    assert gw.confirmations.has_desktop_lease(sid) is False
+    assert open_calls == []
+
+    # 4. Declared "new" steer turn: desktop_task_scope("new") + desktop_open("WeChat") in same batch
+    #    must discard steer lease, clear sensitive_leases, and immediately short-circuit for WeChat confirmation.
+    class _NewTaskSteerPlanner:
+        async def complete_stream(self, messages, tools=None):
+            yield Completion(
+                None, None, "tool_calls",
+                tool_calls=[
+                    {"id": "n1", "type": "function", "function": {
+                        "name": "desktop_task_scope", "arguments": '{"relation": "new"}',
+                    }},
+                    {"id": "n2", "type": "function", "function": {
+                        "name": "desktop_open", "arguments": '{"target": "WeChat"}',
+                    }},
+                ],
+            )
+
+    ctx_new = TurnTools(reg, None, [], sid, uuid4(), "voice", "算了，重开微信", tool_gateway=gw)
+    ctx_new.enable_desktop_steer(goal="打开备忘录", steer_prompt="【原任务】打开备忘录\n【用户中途补充】算了，重开微信")
+    res_new = asyncio.run(ToolConversation(_NewTaskSteerPlanner(), ctx_new).complete([
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": ctx_new.steer_prompt},
+    ]))
+    assert res_new.reply == "需要你确认一下：要我帮你打开 WeChat 吗？"
+    assert ctx_new.steer_relation == "new"
+    assert ctx_new.pending_approval is not None
+    assert gw.confirmations.has_desktop_lease(sid) is False
+    assert gw.confirmations.has_suspended_steer_lease(sid) is False
+    assert gw.confirmations.authorize(sid, uuid4(), "desktop_open", {"target": "Calculator"}) == "ask"
+    assert open_calls == []
+
+
 def test_desktop_node_phase2b2_low_latency_paths(monkeypatch):
     from PIL import Image
     from desktop_node import platform_macos, platform_windows, ui_tree

@@ -20,13 +20,13 @@ android {
             ?.removePrefix("v")
             ?.takeIf { it.isNotEmpty() }
             ?: run {
-                val versionFile = rootProject.file("../desktop_app/version.py")
+                val versionFile = rootProject.file("../desktop_tauri/src-tauri/tauri.conf.json")
                 val match = if (versionFile.exists()) {
-                    Regex("""APP_VERSION\s*=\s*["']([^"']+)["']""").find(versionFile.readText())
+                    Regex(""""version"\s*:\s*"([^"]+)"""").find(versionFile.readText())
                 } else {
                     null
                 }
-                match?.groupValues?.getOrNull(1)?.trim()?.removePrefix("v") ?: "0.1.2"
+                match?.groupValues?.getOrNull(1)?.trim()?.removePrefix("v") ?: "0.2.0"
             }
         val semverParts = resolvedVersionName.substringBefore("-").split(".").mapNotNull { it.toIntOrNull() }
         val major = semverParts.getOrElse(0) { 0 }

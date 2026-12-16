@@ -195,6 +195,7 @@ class _SessionConfirmationState:
     denied_for_turn: UUID | None = None
     denied_tool: str = ""
     desktop_lease_until: float = 0.0
+    steer_lease_until: float = 0.0
     sensitive_leases: dict[str, float] = field(default_factory=dict)
 
 
@@ -255,6 +256,7 @@ class SideEffectConfirmationStore:
             # sliding idle window so multi-step GUI follow-ups don't prompt on every single click.
             if was_pending and not pending.sensitive_tag and pending.tool_name in DESKTOP_LEASE_TOOLS:
                 state.desktop_lease_until = monotonic() + DESKTOP_CONFIRM_WINDOW_SECONDS
+                state.steer_lease_until = 0.0
             state.pending = None
             return
         # New unrelated question clears stale pending confirmation safely.
@@ -343,6 +345,45 @@ class SideEffectConfirmationStore:
         state = self._sessions.get(session_id)
         return state is not None and monotonic() < state.desktop_lease_until
 
+    def has_suspended_steer_lease(self, session_id: UUID) -> bool:
+        state = self._sessions.get(session_id)
+        return state is not None and monotonic() < state.steer_lease_until
+
+    def suspend_general_lease(self, session_id: UUID) -> None:
+        state = self._sessions.get(session_id)
+        if state is None:
+            return
+        now = monotonic()
+        if state.desktop_lease_until > now:
+            state.steer_lease_until = max(state.steer_lease_until, state.desktop_lease_until)
+        elif state.steer_lease_until <= now:
+            state.steer_lease_until = 0.0
+        state.desktop_lease_until = 0.0
+        if state.pending is not None and state.pending.status == "pending":
+            state.pending.status = "superseded"
+            state.pending = None
+
+    def resolve_steer(self, session_id: UUID, relation: str) -> str:
+        state = self._sessions.get(session_id)
+        norm = (relation or "").strip().lower()
+        if state is None:
+            return "continue" if norm == "continue" else "new"
+        now = monotonic()
+        if norm == "continue":
+            if state.steer_lease_until > now:
+                state.desktop_lease_until = max(state.desktop_lease_until, state.steer_lease_until)
+            state.steer_lease_until = 0.0
+            return "continue"
+        state.steer_lease_until = 0.0
+        state.desktop_lease_until = 0.0
+        state.sensitive_leases.clear()
+        return "new"
+
+    def discard_steer_lease(self, session_id: UUID) -> None:
+        state = self._sessions.get(session_id)
+        if state is not None:
+            state.steer_lease_until = 0.0
+
     def approval_status(self, approval_id: str) -> str | None:
         self._prune_approvals()
         action = self._approvals.get(approval_id)
@@ -368,6 +409,7 @@ class SideEffectConfirmationStore:
         if decision == "deny":
             action.status = "denied"
             state.desktop_lease_until = 0.0
+            state.steer_lease_until = 0.0
             state.sensitive_leases.clear()
             if state.pending is action:
                 state.pending = None
@@ -381,6 +423,7 @@ class SideEffectConfirmationStore:
             state.pending = action
             now = monotonic()
             state.desktop_lease_until = now + DESKTOP_CONFIRM_WINDOW_SECONDS
+            state.steer_lease_until = 0.0
             if action.sensitive_tag:
                 # Scoped exclusively to this sensitive app family (never unlocks other sensitive apps).
                 state.sensitive_leases[action.sensitive_tag] = now + DESKTOP_CONFIRM_WINDOW_SECONDS
@@ -391,6 +434,7 @@ class SideEffectConfirmationStore:
     def revoke_all_desktop_leases(self) -> None:
         for state in self._sessions.values():
             state.desktop_lease_until = 0.0
+            state.steer_lease_until = 0.0
             state.sensitive_leases.clear()
             state.pending = None
 

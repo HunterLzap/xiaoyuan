@@ -180,6 +180,26 @@ DESKTOP_RUN_COMMAND_SPEC = ToolSpec(
     permission="write",
 )
 
+DESKTOP_TASK_SCOPE_NAME = "desktop_task_scope"
+
+DESKTOP_TASK_SCOPE_SPEC = ToolSpec(
+    DESKTOP_TASK_SCOPE_NAME,
+    "在电脑任务进行中收到用户中途补充或改口时声明与原任务的关系：仍在原任务已授权范围微调/续跑传 continue；切换全新任务或明确放弃原任务传 new。",
+    {
+        "type": "object",
+        "properties": {
+            "relation": {
+                "type": "string",
+                "enum": ["continue", "new"],
+                "description": "continue 表示仍在原任务已授权范围内微调或续做；new 表示切换为全新任务或已放弃原任务。",
+            },
+        },
+        "required": ["relation"],
+        "additionalProperties": False,
+    },
+    permission="read",
+)
+
 
 class _DesktopBaseTool:
     def __init__(self, hub: DesktopHub):
@@ -409,6 +429,44 @@ class DesktopRunCommandTool(_DesktopBaseTool):
             timeout=float(timeout + 5),
         )
         return {"node_id": conn.node_id, "node_name": conn.name, "os": conn.os_name, **res}
+
+
+class DesktopTaskScopeTool:
+    """Turn-scoped helper declaring whether a mid-task steer continues or replaces the prior goal."""
+
+    spec = DESKTOP_TASK_SCOPE_SPEC
+
+    def __init__(self, confirmations=None, session_id=None, on_resolve=None):
+        self.confirmations = confirmations
+        self.session_id = session_id
+        self.on_resolve = on_resolve
+
+    async def run(self, arguments, *, trace=None):
+        relation = str((arguments or {}).get("relation") or "").strip().lower()
+        if relation not in {"continue", "new"}:
+            raise ProviderError(422, "tool_arguments", "relation 必须为 continue 或 new。")
+        resolved = relation
+        if self.confirmations is not None and self.session_id is not None:
+            resolved = self.confirmations.resolve_steer(self.session_id, relation)
+        if callable(self.on_resolve):
+            self.on_resolve(resolved)
+        lease_active = bool(
+            self.confirmations is not None
+            and self.session_id is not None
+            and self.confirmations.has_desktop_lease(self.session_id)
+        )
+        return {
+            "ok": True,
+            "relation": resolved,
+            "lease_active": lease_active,
+            "note": (
+                "已恢复原任务 10 分钟普通桌面租约，可继续执行（高敏应用仍按类别单独确认）。"
+                if resolved == "continue" and lease_active else
+                "已按新任务作废原有桌面租约，后续写入或敏感操作将重新确认。"
+                if resolved == "new" else
+                "已标记继续原任务，当前无活跃免问租约。"
+            ),
+        }
 
 
 DESKTOP_SPECS = (

@@ -1,6 +1,34 @@
 # 当前进度与证据
 
-更新时间：2026-12-13。**本文件是实跑/测试结果的唯一索引，不是当前执行清单**；当前版本、任务与暂停事项只看 [START](../START.md)。下方按时间保留过程，不删除早期失败，也不把旧“当前/下一步/未部署”当现行要求。
+更新时间：2026-12-16。**本文件是实跑/测试结果的唯一索引，不是当前执行清单**；当前版本、任务与暂停事项只看 [START](../START.md)。下方按时间保留过程，不删除早期失败，也不把旧“当前/下一步/未部署”当现行要求。
+
+## 桌面端精品化 S2：语音电脑任务“边干边微调”与租约保留/失效规则（2026-12-16，Mac 本地回归验证通过，待手工实测）
+
+- **改动范围**：
+  - `backend/app/realtime.py`：`RealtimeTurn._abort_running_tasks(self, *, revoke_leases: bool = True)` 在微调分支传 `False`（显式“停/退下”等保持 `True`），保留 `_abort_seq` 与 `abort_all()` 中止在途步骤；`_start_desktop_delegation` 维护 `_delegation_goal`（含语音确认回合向历史溯源原用户任务）；`interrupted_delegation` 提取 `_handle_transcript_completed`、记录原任务 + 最多 6 条 `status="ok"` 已完成步骤摘要 + 用户补充并调用 `enable_desktop_steer` 续跑规划（已核实 `_begin_new_turn` 中 `persist("interrupted")` 在 `active_context` 不会把被中断回合重复写进 `session.messages`）。
+  - `backend/app/tool_gateway.py`：`SideEffectConfirmationStore` 新增 `steer_lease_until` 与 `suspend_general_lease` / `resolve_steer` / `discard_steer_lease` / `has_suspended_steer_lease`；微调前暂存并清零 `desktop_lease_until`，`continue` 恢复原 10 分钟租约、`new` 丢弃暂存并清空 `sensitive_leases`；冻结期间保留 `sensitive_leases` 按家族隔离不变。
+  - `backend/app/desktop_tools.py`、`backend/app/tool_dialogue.py`：新增只读工具 `desktop_task_scope({"relation": "continue" | "new"})`（不入 `DESKTOP_LEASE_TOOLS`、`build_desktop_tools` 不包含，仅通过 `TurnTools.enable_desktop_steer` 在微调回合暴露）；`context_is_desktop_turn` 识别 `is_desktop_steer`；`ToolConversation.complete_stream` 在同批调用中优先执行 `desktop_task_scope` 并保留确认短回路。
+  - 回归测试：在 `tests/test_realtime_failures.py` 新增 `test_realtime_desktop_steer_continue_restores_lease_and_skips_duplicate_history`，在 `tests/test_desktop_bridge.py` 新增 `test_desktop_steer_lease_new_and_undeclared_require_reconfirmation`。
+- **Mac 本机验证结果（Darwin `.venv` Python 3.12.13）**：
+  - `.venv/bin/python scripts/lint_incremental.py`：通过（`ruff=8, pyright=118, baseline=146, new=0`）。
+  - `.venv/bin/pytest tests/test_realtime_failures.py -v`：**29 passed, 8 subtests passed**（0 skipped）。
+  - `.venv/bin/pytest tests/test_desktop_bridge.py -k "lease or sensitive" -v`：**3 passed, 32 deselected**。
+  - `.venv/bin/pytest tests/test_desktop_bridge.py tests/test_gateway_trace.py -v`：**53 passed**（0 skipped）。
+- **尚未验证**：① 真实上游模型实跑与用户 Mac 网页语音手工实测（备忘录确认托管后中途插话改标题续跑免重弹、中途改口“算了，打开计算器”重新确认、中途说“停”彻底取消）；② 云端部署生效。
+
+## 桌面端精品化 S1：清理 `desktop_app/` 旧壳与全仓库文档零冲突对齐（2026-12-16，Mac 本地验证通过）
+
+- **改动范围**：
+  - 删除废弃 pywebview 旧壳目录 `desktop_app/`（16 个代码/配置/资产文件，事先经 SHA-256 核验 `desktop_app/assets/*` 已 100% 完整存在于 `desktop_tauri/src-tauri/icons/` 与 `backend/app/assets/`）及旧测试 `tests/test_desktop_app.py`。
+  - 版本号单一来源收敛至 `desktop_tauri/src-tauri/tauri.conf.json`：`desktop_tauri/package_release.py` 移除 `desktop_app/version.py` 同步步骤；`android/app/build.gradle.kts` 未传 `-PappVersionName` 时的回退读取改为 `../desktop_tauri/src-tauri/tauri.conf.json`；Rust `APP_VERSION` 已确认取自 `env!("CARGO_PKG_VERSION")`。
+  - 移除 `tests/test_releases_and_auth.py` 对 `desktop_app.updater.is_newer` 的引用与旧断言（已由 Rust `updater.rs::is_newer` 替代）；更新 `desktop_node/client.py` `DesktopNodeController` docstring。
+  - 全仓库活跃文档对齐：`AGENTS.md`、`README.md`、`agent/START.md`、`agent/agent.md`、`agent/code/structure.md`、`agent/docs/{architecture,operations,prd,roadmap,decisions}.md`、`agent/design/assets.md` 统一清理 `desktop_app` 现行引用、将旧“3 分钟租约”统一为与代码/D48 一致的 **10 分钟滑动租约**，并落盘分阶段计划 [desktop-polish-plan.md](desktop-polish-plan.md)（历史记录 `progress.md` 与 `archive/` 未改写）。
+- **Mac 本机验证结果（Darwin `.venv` Python 3.12.13）**：
+  - `.venv/bin/python scripts/lint_incremental.py`：通过（`ruff=8, pyright=118, baseline=146, new=0`）。
+  - `.venv/bin/pytest tests/test_releases_and_auth.py tests/test_desktop_bridge.py -v`：**37 passed**（无失败、无跳过）。
+  - `desktop_tauri/package_release.py --help` 及临时副本 `sync_version("v0.2.1")`：通过（仅更新临时 `tauri.conf.json` 与 `Cargo.toml`，工作树未受污染）。
+  - 活跃代码与文档 `git grep` 检查：`desktop_app` 现行引用 = 0，旧“3 分钟租约”冲突引用 = 0。
+- **尚未验证**：`android/app/build.gradle.kts` 回退读取 `tauri.conf.json` 尚未执行 `./gradlew` 实跑（按本机不装 Android SDK 边界，待 S1b/后续推送走 GitHub Actions 干跑覆盖验证）。
 
 ## 阶段 2A/2B：“一源多薄壳”重构（Android WebView 薄壳 + Tauri v2 桌面薄壳与无头 Sidecar，2026-12-13，目标版本 `v0.2.0`，待提交与 CI 干跑）
 

@@ -32,10 +32,12 @@ from .control_parser import (
     explicit_control_actions as explicit_control_actions,
     is_pure_control_command as is_pure_control_command,
 )
+from .desktop_tools import DESKTOP_TASK_SCOPE_NAME, DesktopTaskScopeTool
 from .llm import Completion, ProviderError
 from .schemas import TokenUsage
 from .speech_text import function_call_output_payload
 from .tool_gateway import SideEffectConfirmationDenied, SideEffectConfirmationRequired, ToolGateway
+from .tools import ToolRegistry
 
 logger = logging.getLogger(__name__)
 TOOL_INSTRUCTIONS = (
@@ -64,8 +66,10 @@ FEISHU_WECHAT_GUIDE = (
 )
 
 
-def desktop_task_guide(question: str, history=(), *, confirmed_tool_name: str = "", skill_store=None) -> str:
-    matched = bool(FEISHU_WECHAT_RE.search(question or ""))
+def desktop_task_guide(
+    question: str, history=(), *, confirmed_tool_name: str = "", skill_store=None, extra_text: str = "",
+) -> str:
+    matched = bool(FEISHU_WECHAT_RE.search(question or "") or FEISHU_WECHAT_RE.search(extra_text or ""))
     if not matched and confirmed_tool_name in DESKTOP_TOOL_NAMES and history:
         for msg in reversed(list(history)):
             if _msg_role(msg) == "user":
@@ -114,6 +118,12 @@ def build_tool_instructions(tool_names=None, channel="text", compact=False):
             "\n电脑操控：操作已在线节点；GUI前先desktop_inspect_screen看坐标，优先传element_index或click_and_type。"
             "打开网页或搜索直接desktop_open(url)一步到位，勿先开空浏览器再重复打开。"
             f"有副作用操作直接发起调用，返回confirmation_required后再请用户确认；不得先说正在打开或已完成。{voice_concise}"
+        )
+    if DESKTOP_TASK_SCOPE_NAME in names:
+        parts.append(
+            "\n任务微调：本轮是中途插话续跑，必须先判断用户补充与原任务的关系，并在首批工具调用中调用 desktop_task_scope"
+            "（可与第一步动作同批并行调用）：仍在原任务已授权范围内微调/补充传 relation='continue'；"
+            "切换全新任务或放弃原任务传 relation='new'。"
         )
     return "".join(parts)
 MAX_TOOL_CALLS = 8
@@ -169,6 +179,8 @@ def _progress_detail(name: str, args: dict) -> str:
         return str(args.get("city") or args.get("location") or "")[:30]
     if name in {"search_personal_knowledge", "search_m5stack"}:
         return str(args.get("query") or "")[:36]
+    if name == DESKTOP_TASK_SCOPE_NAME:
+        return str(args.get("relation") or "")[:16]
     return ""
 
 
@@ -272,12 +284,27 @@ def _normalize_tool_arguments(name: str, raw_args: dict) -> dict:
     return args
 
 
+def _wrap_registry_with_tool(
+    base_current: Callable[[], ToolRegistry | None] | None,
+    scope_tool: DesktopTaskScopeTool,
+    fallback: ToolRegistry,
+) -> Callable[[], ToolRegistry]:
+    if base_current is None:
+        return lambda: fallback
+
+    def _get() -> ToolRegistry:
+        reg = base_current()
+        return reg.with_tool(scope_tool) if reg is not None else ToolRegistry([scope_tool])
+
+    return _get
+
+
 class TurnTools:
     def __init__(self, registry, audit, secrets, session_id, turn_id, source, question="",
                  current_registry=None, tool_gateway: ToolGateway | None = None,
                  skill_store=None, memory_store=None):
         self.registry, self.audit = registry, audit
-        self.current_registry = current_registry
+        self.current_registry: Callable[[], ToolRegistry | None] | None = current_registry
         self.secrets = secrets
         self.session_id, self.turn_id, self.source = session_id, turn_id, source
         self.question = question
@@ -291,6 +318,10 @@ class TurnTools:
         self.direct_vision: bool = False
         self.pending_vision_images: list[dict] = []
         self.on_progress: Callable[[dict], None] | None = None
+        self.is_desktop_steer: bool = False
+        self.steer_goal: str = ""
+        self.steer_prompt: str = ""
+        self.steer_relation: str | None = None
         self.started = perf_counter()
         self.finished = False
         allowed_defs = (
@@ -298,6 +329,24 @@ class TurnTools:
             if self.tool_gateway is not None else (registry.definitions() if registry else [])
         )
         self.allowed = {item["name"] for item in allowed_defs}
+
+    def enable_desktop_steer(self, *, goal: str = "", steer_prompt: str = "") -> None:
+        self.is_desktop_steer = True
+        self.steer_goal = goal
+        self.steer_prompt = steer_prompt
+        self.steer_relation = None
+        confirmations = self.tool_gateway.confirmations if self.tool_gateway is not None else None
+        scope_tool = DesktopTaskScopeTool(
+            confirmations=confirmations,
+            session_id=self.session_id,
+            on_resolve=lambda rel: setattr(self, "steer_relation", rel),
+        )
+        base_registry = self.registry
+        base_current = self.current_registry
+        new_registry = base_registry.with_tool(scope_tool) if base_registry is not None else ToolRegistry([scope_tool])
+        self.registry = new_registry
+        self.current_registry = _wrap_registry_with_tool(base_current, scope_tool, new_registry)
+        self.allowed.add(DESKTOP_TASK_SCOPE_NAME)
 
     def begin_turn(self, question: str, history=None) -> None:
         """在拿到用户本条原话后开启确认轮次；语音路径的 question 晚于工具上下文创建。"""
@@ -361,11 +410,31 @@ class TurnTools:
                     f"本轮用户已取消执行工具 {denied_tool['tool_name']}；"
                     "请简短确认已取消，不得再次调用该工具。"
                 )
+            if self.is_desktop_steer:
+                has_suspended = getattr(self.tool_gateway.confirmations, "has_suspended_steer_lease", None)
+                suspended = bool(callable(has_suspended) and has_suspended(self.session_id))
+                if suspended:
+                    parts.append(
+                        "本轮为任务中途微调：原 10 分钟普通桌面租约已暂时冻结。"
+                        "请先判断用户补充是否在原任务已授权范围内，并在首批工具调用中调用 desktop_task_scope"
+                        "（relation='continue' 恢复原租约，'new' 作废旧租约并重新确认），可与第一步动作同批调用。"
+                    )
+                else:
+                    parts.append(
+                        "本轮为任务中途微调：请在首批工具调用中调用 desktop_task_scope"
+                        "（relation='continue' 续做原任务，'new' 切换全新任务），可与第一步动作同批调用。"
+                    )
+        elif self.is_desktop_steer:
+            parts.append(
+                "本轮为任务中途微调：请在首批工具调用中调用 desktop_task_scope"
+                "（relation='continue' 续做原任务，'new' 切换全新任务），可与第一步动作同批调用。"
+            )
         if self.allowed & DESKTOP_TOOL_NAMES:
             guide = desktop_task_guide(
             self.question, self.history,
             confirmed_tool_name=confirmed_name,
             skill_store=self.skill_store,
+            extra_text=self.steer_goal,
         )
             if guide:
                 parts.append(guide)
@@ -777,6 +846,8 @@ def _strip_dsml(text: str) -> str:
 def context_is_desktop_turn(context) -> bool:
     if context is None:
         return False
+    if getattr(context, "is_desktop_steer", False):
+        return True
     from .text_tool_selection import is_desktop_task_turn
     question = getattr(context, "question", "") or ""
     history = getattr(context, "history", ()) or ()
@@ -1011,28 +1082,53 @@ class ToolConversation:
             if any(call["function"]["name"] in {"desktop_inspect_screen", "desktop_open", "desktop_gui_action"}
                    for call in result.tool_calls):
                 _prune_prior_desktop_ui_elements(messages)
-            if len(result.tool_calls) > 1 and all(
-                is_readonly_tool(self.context, call["function"]["name"]) for call in result.tool_calls
+            scope_indices = [
+                idx for idx, call in enumerate(result.tool_calls)
+                if call["function"]["name"] == DESKTOP_TASK_SCOPE_NAME
+            ]
+            other_indices = [
+                idx for idx, call in enumerate(result.tool_calls)
+                if call["function"]["name"] != DESKTOP_TASK_SCOPE_NAME
+            ]
+            outputs_by_idx: dict[int, Any] = {}
+            for idx in scope_indices:
+                function = result.tool_calls[idx]["function"]
+                outputs_by_idx[idx] = await self.context.execute(
+                    function["name"], function["arguments"], result.tool_calls[idx]["id"],
+                )
+            if len(other_indices) > 1 and all(
+                is_readonly_tool(self.context, result.tool_calls[idx]["function"]["name"])
+                for idx in other_indices
             ):
-                round_outputs = list(await asyncio.gather(*(
-                    self.context.execute(call["function"]["name"], call["function"]["arguments"], call["id"])
-                    for call in result.tool_calls
-                )))
-            else:
-                round_outputs = []
-                for call in result.tool_calls:
-                    function = call["function"]
-                    round_outputs.append(
-                        await self.context.execute(function["name"], function["arguments"], call["id"])
+                other_outputs = list(await asyncio.gather(*(
+                    self.context.execute(
+                        result.tool_calls[idx]["function"]["name"],
+                        result.tool_calls[idx]["function"]["arguments"],
+                        result.tool_calls[idx]["id"],
                     )
+                    for idx in other_indices
+                )))
+                for idx, out in zip(other_indices, other_outputs, strict=True):
+                    outputs_by_idx[idx] = out
+            else:
+                for idx in other_indices:
+                    function = result.tool_calls[idx]["function"]
+                    outputs_by_idx[idx] = await self.context.execute(
+                        function["name"], function["arguments"], result.tool_calls[idx]["id"],
+                    )
+            round_outputs = [outputs_by_idx[idx] for idx in range(len(result.tool_calls))]
             for call, output in zip(result.tool_calls, round_outputs, strict=True):
                 messages.append({"role": "tool", "tool_call_id": call["id"], "content": function_call_output_payload(output)})
                 pending.append(call["id"])
             _fold_prior_tool_messages(messages)
+            non_scope_outputs = [
+                o for call, o in zip(result.tool_calls, round_outputs, strict=True)
+                if call["function"]["name"] != DESKTOP_TASK_SCOPE_NAME
+            ]
             if (
                 self.context.pending_approval
-                and round_outputs
-                and all(isinstance(o, dict) and o.get("error") == "confirmation_required" for o in round_outputs)
+                and non_scope_outputs
+                and all(isinstance(o, dict) and o.get("error") == "confirmation_required" for o in non_scope_outputs)
             ):
                 confirm_msg = _format_confirmation_prompt(self.context.pending_approval)
                 yield confirm_msg

@@ -1,6 +1,6 @@
 # 当前工作入口
 
-更新：2026-12-13。本文只维护当前状态快照与操作边界；历史演进与原始实跑记录见 [progress](docs/progress.md)。
+更新：2026-12-16。本文只维护当前状态快照与操作边界；历史演进与原始实跑记录见 [progress](docs/progress.md)。
 
 ## 1. 版本与环境位置
 
@@ -24,8 +24,7 @@
    - 新建 `backend/app/appearance.css` 作为跨页面组件外观唯一事实来源，移除深色模式并清理 `app.css` 56 行死样式；在「设置 → 助手」顶部提供 **经典 / 悬浮岛 / 瑞士网格** 三套纯浅色外观切换并持久化；复用 `/Users/ryan/Documents/tools/UIHub` 零依赖组件到 `backend/app/ui/`。
    - 顶栏精简为「侧栏开关 + 标题与 `···` 会话菜单（运行中右侧显示暂停接管与停止）」；左下角仅保留唯一一个「设置」按钮；空态移除示例提问按钮；底部输入栏仅留语音、输入框、向上弹出的 Agent「电脑操控权限」胶囊与发送按钮。
    - 「模型」「联网搜索」「设备」「记录（4 页签：对话历史左树右详轨迹 / 知识库 / 工具调用 / 异常）」保持极简结构。
-4. **Mac/Windows 轻量桌面壳与标配体验（Phase 2A 已 Mac 实跑通过，Phase 2B 已通过 53 项回归）**：
-   - 单进程薄壳 `desktop_app/`（`pywebview` 原生窗口直连云端工作台 + macOS 原生菜单栏 / Windows `pystray` 托盘 3 档开关与急停 + 内嵌 `DesktopNodeController` + 首次粘贴令牌 0600 持久化 + 系统权限自检一键跳设置 + 开机自启）；启动命令 `.venv/bin/python -m desktop_app`。
+4. **Mac/Windows 轻量桌面壳与标配体验（已全面迁至 `desktop_tauri/`，废弃 `desktop_app/` 旧壳已于 S1 清理）**：
    - 落地全局快捷键悬浮条（`⌥+Space` / `Alt+Space` 呼出 Quick Bar）、操控中「暂停接管 / 继续操控」（`POST /api/desktop/pause` + 菜单栏/网页双入口）与高敏应用护栏（微信/飞书/钉钉/支付/邮件/钥匙串等在 `auto` 模式下自动降级强制确认）。
 5. **全端视觉形象与图标统一替换（2026-12-11 本地浏览器与回归实测通过）**：
    - **工作台居中主形象**：本地集成零依赖 `@bot-avatar/core@0.1.1`（MIT，`backend/app/ui/bot-avatar/bot-avatar.js`）+ 512×512 无损 WebP 4 层大圆脸形象包 `backend/app/assets/xiaoyuan-pack.json`（37.7 KB），实现 WebGL 2.5D 立体转头、全页追眼、自然眨眼与点击轮播互动。
@@ -40,6 +39,7 @@
 ## 3. 待实机 / 待落地与暂缓事项
 
 - **下一步近期事项（见 [roadmap](docs/roadmap.md)）**：
+  - **桌面端开源精品化分阶段改造（S1、S2 代码与回归已完成，待 S2 手工实测与 S1b / S3a）**：详见 [desktop-polish-plan.md](docs/desktop-polish-plan.md)。S1（清理 `desktop_app/` 旧壳、版本号收口至 `tauri.conf.json` 与全仓库文档对齐）与 S2（语音电脑任务“边干边微调”及租约保留/失效规则）已于 2026-12-16 完成代码落地并通过 Mac 本地增量 Lint 与定向回归（S2 尚待 Mac 网页语音手工验收）；后续按阶段推进 S1b（签名掉授权验证）→ S3a/S3b（HUD 迁入 Tauri）→ S4（两段式让权与急停）→ S5（`guide` 指路模式）→ S6（本地隐私遮罩）→ S7（无硬件 5 分钟上手）→ S8（语音与 HUD 分工）。
   - **提交推送、Actions 干跑验证与云端发布**：提交 `v0.2.0` 阶段 2A/2B 代码并双推 `main`，先以 `workflow_dispatch(upload=false)` 干跑验证 GitHub Actions 三端（macOS ARM64 Tauri v2 + sidecar、Windows x64 Tauri v2 + sidecar、Android Gradle 单测 + APK）100% 编绿，随后云端跑 `release_from_git.sh` 并打 `v0.2.0` 标签正式发版。
   - **三端真机验收**：复验 Tauri v2 桌面端重启保留 30 天 Cookie / Quick Bar / 托盘实时状态 / sidecar NDJSON 联动 / Windows 无黑框与自更新、Android WebView 零闪烁隐藏按钮 / Cookie 双向同步 / 原生语音面板与物理返回键 / 会话自动刷新、AtomS3R 硬件真机连续对话，以及云端每日独立自动备份定时任务与恢复校验。
 - **用户明确暂缓**：云端语音回复整段随机卡顿暂不排查；固件新表情/动画实验暂不接入与重刷。

@@ -1,12 +1,12 @@
 # 单助手语音与桌面 Agent 架构
 
-更新：2026-12-13。本文说明当前生效架构及明确标注的未实现项；线上版本与实测边界见 [START](../START.md)，历史测试证据见 [progress](progress.md)。
+更新：2026-12-16。本文说明当前生效架构及明确标注的未实现项；线上版本与实测边界见 [START](../START.md)，历史测试证据见 [progress](progress.md)。
 
 ## 1. 整体结构
 
 ```text
 设备语音 (AtomS3R) / 网页语音 (WebSocket + AudioWorklet) / 网页文字 (SSE POST /chat/stream)
- / 桌面薄壳 (desktop_app pywebview + 托盘 + Quick Bar) / Android 客户端 (Kotlin Compose)
+ / 桌面薄壳 (desktop_tauri Tauri v2 + 托盘 + Quick Bar) / Android 客户端 (Kotlin Compose)
                  ↓
 公网边界与口令门禁：Caddy HTTPS/WSS + X-Assistant-Admin + PasscodeGate (30 天 HttpOnly Cookie / 下载票据)
                  ↓
@@ -27,7 +27,7 @@ ToolRegistry / TurnTools
 SQLite & 文件持久化：聊天历史与消息轨迹 / 多库知识 / desktop_nodes.json / releases (三端安装包) / system_errors (≤300脱敏) / data/ack_cache/
 ```
 
-技术栈为 FastAPI + 原生 HTML/CSS/JavaScript（纯浅色 3 套外观 + WebGL BotAvatar + 15 态硬件同源精灵表）+ SQLite + `desktop_app`（pywebview 薄壳）+ Android 原生 Kotlin/Compose；只有一个助手，无多助手实体，无每轮强制前置规划模型。
+技术栈为 FastAPI + 原生 HTML/CSS/JavaScript（纯浅色 3 套外观 + WebGL BotAvatar + 15 态硬件同源精灵表）+ SQLite + `desktop_tauri`（Tauri v2 Rust 薄壳）+ Android 原生 Kotlin/Compose；只有一个助手，无多助手实体，无每轮强制前置规划模型。
 
 ## 2. 实时主线与模型兼容（2026-11-25 更新）
 
@@ -59,7 +59,7 @@ SQLite & 文件持久化：聊天历史与消息轨迹 / 多库知识 / desktop_
 
 ## 5. “一源多薄壳”客户端、口令门禁与发版体系（已实现，`v0.2.0`）
 
-- **Tauri v2 桌面伴侣壳 + 独立无头 Sidecar（`desktop_tauri/` + `desktop_node/sidecar.py`，Mac / Windows）**：Rust 薄壳提供原生系统托盘（3 档开关/暂停接管/急停/自启/检查更新）、全局快捷键悬浮条（macOS `⌥+Space` / Windows `Alt+Shift+Space` Quick Bar，原生 `WebviewWindow::eval` 直调 `window.xiaoyuanSubmitPrompt` 不受 CSP 限制）、持久 `webview_storage`（保留 30 天 Cookie）、`XiaoyuanDesktop` UA + `?desktop_shell=1` 零闪烁隐藏「获取应用」与本地 `setup`/`quickbar` 最小 IPC 能力隔离；通过 stdin/stdout NDJSON 管理独立无头 `xiaoyuan-node` 进程（仅依赖 `websockets` + `pillow`，EOF 优雅退出杜绝孤儿进程，旧版 `desktop_app/` 保留兼容参考）。
+- **Tauri v2 桌面伴侣壳 + 独立无头 Sidecar（`desktop_tauri/` + `desktop_node/sidecar.py`，Mac / Windows）**：Rust 薄壳提供原生系统托盘（3 档开关/暂停接管/急停/自启/检查更新）、全局快捷键悬浮条（macOS `⌥+Space` / Windows `Alt+Shift+Space` Quick Bar，原生 `WebviewWindow::eval` 直调 `window.xiaoyuanSubmitPrompt` 不受 CSP 限制）、持久 `webview_storage`（保留 30 天 Cookie）、`XiaoyuanDesktop` UA + `?desktop_shell=1` 零闪烁隐藏「获取应用」与本地 `setup`/`quickbar` 最小 IPC 能力隔离；通过 stdin/stdout NDJSON 管理独立无头 `xiaoyuan-node` 进程（仅依赖 `websockets` + `pillow`，EOF 优雅退出杜绝孤儿进程）。
 - **Android WebView 薄壳 + 原生语音保活（`android/`，Kotlin + Jetpack Compose）**：全屏 WebView 直接承载云端工作台（UA 含 `XiaoyuanAndroid` 配合后端首屏注入 `data-android-shell="1"` 零闪烁隐藏「获取应用」），与 `PersistentCookieJar` 按基路径双向同步 30 天 `HttpOnly` Cookie；通过 `window.XiaoyuanAndroid` 桥接原生 `voice/`（16k/24k `PcmRecorder`/`PcmStreamPlayer`/`VoiceTurnClient`/`VoicePlaybackService` 锁屏续播 + `PttHoldButton` + `BackHandler`）与端内检查更新，回合完成自动调用 `window.xiaoyuanRefreshSession`。
 - **30 天访问口令与三端自动发版（`releases.py` + `main.py` + `.github/workflows/release-clients.yml`）**：`PasscodeGate` 以 30 天 `HttpOnly` HMAC Cookie 保护工作台、API、`/api/voice/realtime` WS 与下载页，并为移动下载器签发 5 分钟下载票据；`ReleaseStore` 支持流式上传校验、每平台保留最近 3 版与回滚；GitHub Actions 支持 `workflow_dispatch(upload=false)` 干跑验证与 `v*` 标签自动构建 Mac / Windows (Tauri v2 + sidecar) / Android 安装包并上传云端。
 - **纯浅色 3 套外观与全端形象**：`appearance.css` 提供经典 / 悬浮岛 / 瑞士网格 3 套纯浅色外观；工作台空态集成零依赖 WebGL 2.5D `bot-avatar`，语音模式接入与硬件同源的 15 态透明精灵表（均随隐藏/后台自动暂停省电）。

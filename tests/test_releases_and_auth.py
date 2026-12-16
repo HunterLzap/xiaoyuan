@@ -1,4 +1,4 @@
-"""Unit tests for 30-day passcode gate, ReleaseStore, download routes, and desktop updater."""
+"""Unit tests for 30-day passcode gate, ReleaseStore, and download routes."""
 from __future__ import annotations
 
 import hashlib
@@ -9,7 +9,6 @@ from fastapi.testclient import TestClient
 from backend.app.config import Settings
 from backend.app.desktop import DesktopHub
 from backend.app.main import create_app
-from desktop_app.updater import is_newer
 
 
 def _make_app(tmp_path: Path, *, passcode: str = "", upload_token: str = ""):
@@ -149,14 +148,6 @@ def test_passcode_gate_cookie_login_and_client_token_access(tmp_path: Path):
             r_dm = dm_client.get(ticketed_url)
             assert r_dm.status_code == 200 and r_dm.content == payload
             assert dm_client.get(f"{dl_url}?ticket=123.invalid").status_code == 401
-
-
-def test_updater_semver_comparison():
-    assert is_newer("0.1.1", "0.1.0") is True
-    assert is_newer("v0.2.0", "0.1.9") is True
-    assert is_newer("0.1.0", "0.1.0") is False
-    assert is_newer("0.1.0", "0.1.0-beta.1") is True
-    assert is_newer("0.1.0-beta.1", "0.1.0") is False
 
 
 def test_passcode_gate_ws_devices_health_desktop_shell_and_cache(tmp_path: Path):
