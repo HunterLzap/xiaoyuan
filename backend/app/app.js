@@ -700,6 +700,23 @@ window.atoms3rVoiceMessages = {
     if (article && latest) renderMessageReferences(article, latest);
     article?.removeAttribute("aria-busy");
     if (data.history_persisted === false) notice("回答已收到，但历史未能写入本机。", "error");
+    const hadPriorPending = Boolean(state.detail?.messages?.slice(0, -1).some(m => m.pending_approval?.status === "pending"));
+    if (hadPriorPending && (data.session_id || state.active)) {
+      const sid = data.session_id || state.active;
+      request(`/sessions/${sid}`).then(detail => {
+        if (state.active !== sid) return;
+        state.detail = detail;
+        if (!document.body.classList.contains("voice-mode")) {
+          renderMessages();
+        } else {
+          const articles = Array.from(el("messages").children);
+          detail.messages.forEach((msg, idx) => {
+            const nodeEl = articles[idx];
+            if (nodeEl && msg.pending_approval) renderApprovalCard(nodeEl, msg);
+          });
+        }
+      }).catch(() => {});
+    }
     loadSessions().catch(() => notice("回答已保存，会话列表暂时无法刷新。", "error"));
   },
   appendExchange(text, status) {
@@ -909,9 +926,15 @@ async function sendMessage(value, useKnowledge = state.useKnowledge) {
     }, controller.signal);
     state.active = data.session_id; remember("atoms3r.active", data.session_id);
     if (!state.detail) state.detail = {session_id:data.session_id, title:message.slice(0,40), messages:[]};
+    const hadPriorPending = Boolean(state.detail.messages.some(m => m.pending_approval?.status === "pending"));
     const now = new Date().toISOString();
     state.detail.messages.push({role:"user",content:message,created_at:now}, {role:"assistant",content:data.reply,created_at:now,model:data.model,provider:data.provider,usage:data.usage,estimated_cost:data.estimated_cost,currency:data.currency,finish_reason:data.finish_reason,elapsed_ms:data.elapsed_ms ?? data.ms ?? null,first_response_ms:data.first_response_ms ?? null,knowledge:data.knowledge,sources:data.sources,tool_calls:data.tool_calls,pending_approval:data.pending_approval || null});
     state.pending = null; state.pendingSteps = []; state.pendingText = ""; state.failure = null; renderMessages();
+    if (hadPriorPending && data.session_id) {
+      request(`/sessions/${data.session_id}`).then(detail => {
+        if (state.active === data.session_id) { state.detail = detail; renderMessages(); }
+      }).catch(() => {});
+    }
     if (state.view === "chat") { el("view-title").textContent = state.detail.title; document.title = `${state.detail.title} · 小圆`; }
     if (data.history_persisted === false) notice("已收到回答，但历史记录未能写入本机；当前对话仅保留在内存。", "error");
     // A sidebar refresh failure must never turn a successful paid call into a retry.

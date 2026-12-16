@@ -712,7 +712,10 @@
   <section id="voice-panel" class="voice-workspace" aria-label="语音对话" hidden>
     <header class="voice-header">
       <div class="voice-wordmark"><span class="xy-avatar xs" aria-hidden="true"><img src="__APP_BASE_PATH__/assets/brand-silhouette.svg?v=__ASSET_VERSION__" alt="" width="24" height="24" decoding="async"></span><span>小圆语音</span></div>
-      <span id="voice-session-title" class="voice-session-title">当前对话</span>
+      <div class="voice-header-right">
+        <span id="voice-session-title" class="voice-session-title">当前对话</span>
+        <button id="voice-exit" type="button" class="voice-header-close" aria-label="返回文字对话" title="返回文字对话"><svg aria-hidden="true"><use href="#i-close"/></svg></button>
+      </div>
     </header>
     <div class="voice-center">
       <div class="orb-stage">
@@ -722,19 +725,17 @@
           <canvas id="voice-hw-canvas" width="128" height="128"></canvas>
         </div>
       </div>
-      <p id="voice-stage" class="voice-stage" role="status" aria-live="polite">正在开启麦克风…</p>
+      <p id="voice-stage" class="voice-stage" role="status" aria-live="polite">点击开始对话</p>
       <div class="voice-transcript">
         <p id="voice-current-user" class="voice-user-line" hidden></p>
         <p id="voice-current-assistant" class="voice-assistant-line" hidden></p>
       </div>
     </div>
     <div class="voice-dock">
-      <button id="voice-record" type="button" class="voice-record">开始录音</button>
-      <div class="voice-dock-actions">
-        <button id="voice-stop" type="button" class="voice-circle-button voice-stop-button" aria-label="停止回答" title="停止回答" hidden disabled><svg aria-hidden="true"><use href="#i-stop"/></svg></button>
-        <button id="voice-keyboard" type="button" class="voice-circle-button" aria-label="切换到文字输入" title="文字输入"><svg aria-hidden="true"><use href="#i-keyboard"/></svg></button>
-        <button id="voice-exit" type="button" class="voice-circle-button voice-exit-button" aria-label="结束语音模式" title="结束语音模式"><svg aria-hidden="true"><use href="#i-close"/></svg></button>
-      </div>
+      <button id="voice-record" type="button" class="voice-record" aria-label="开始对话">
+        <span class="voice-record-label">开始对话</span>
+        <span id="voice-wave" class="voice-wave" aria-hidden="true"><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span><span></span></span>
+      </button>
     </div>
   </section>
 
