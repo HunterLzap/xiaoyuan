@@ -15,6 +15,8 @@
   let audioContext = null;
   let playAnalyser = null;
   let micAnalyser = null;
+  let micStream = null;
+  let muted = false;
   let waveRaf = 0;
   let orbState = "idle";
   let playHead = 0;
@@ -103,7 +105,7 @@
         return;
       }
       const t = now / 1000;
-      const micLevel = sampleAnalyserLevel(micAnalyser);
+      const micLevel = muted ? 0 : sampleAnalyserLevel(micAnalyser);
       const outLevel = sources.size ? sampleAnalyserLevel(playAnalyser) : 0;
       const liveLevel = Math.max(micLevel, outLevel);
       for (let i = 0; i < waveBars.length; i += 1) {
@@ -115,6 +117,8 @@
         } else if (liveLevel > 0.045) {
           const ripple = 0.72 + 0.28 * Math.sin(t * 11.5 + i * 1.15);
           target = 6 + liveLevel * 22 * w * ripple;
+        } else if (muted) {
+          target = 6;
         } else {
           const idleRipple = 0.5 + 0.5 * Math.sin(t * 3.4 - i * 0.55);
           target = 6 + idleRipple * 4.2 * (0.55 + 0.45 * w);
@@ -169,29 +173,59 @@
     el("voice-stop").disabled = !active;
     el("voice-stop").hidden = !active;
   }
+  function setMuted(next) {
+    muted = Boolean(next);
+    if (micStream) {
+      micStream.getAudioTracks().forEach((track) => { track.enabled = !muted; });
+    }
+    const muteBtn = el("voice-mute");
+    if (muteBtn) {
+      muteBtn.classList.toggle("muted", muted);
+      muteBtn.setAttribute("aria-pressed", String(muted));
+      muteBtn.setAttribute("aria-label", muted ? "取消静音" : "静音");
+      muteBtn.title = muted ? "取消静音" : "静音";
+      muteBtn.querySelector("use")?.setAttribute("href", muted ? "#i-mic-off" : "#i-mic");
+    }
+    el("voice-record")?.classList.toggle("muted", muted);
+    if (recording && !sources.size && orbState !== "thinking" && orbState !== "connecting") {
+      setStage(muted ? "已静音" : "正在听…");
+    }
+  }
+  function syncDockControls(live) {
+    const cancelBtn = el("voice-cancel");
+    const muteBtn = el("voice-mute");
+    if (cancelBtn) cancelBtn.hidden = !live;
+    if (muteBtn) muteBtn.hidden = !live;
+  }
   function setRecordActive(active) {
     starting = false;
     recording = active;
     const btn = el("voice-record");
     btn.classList.toggle("active", active);
+    btn.classList.toggle("realtime-live", Boolean(active && realtime));
     btn.classList.remove("connecting");
     btn.disabled = false;
     btn.removeAttribute("aria-busy");
-    btn.setAttribute("aria-label", active ? "结束对话" : "开始对话");
+    btn.setAttribute("aria-label", active ? (realtime ? "对话中" : "结束并发送") : "开始对话");
     btn.setAttribute("aria-pressed", String(active));
+    syncDockControls(active);
     if (active) startWave();
-    else stopWave();
+    else {
+      setMuted(false);
+      stopWave();
+    }
   }
   function setRecordStarting() {
     starting = true;
     recording = false;
     const btn = el("voice-record");
-    btn.classList.remove("active");
+    btn.classList.remove("active", "realtime-live");
     btn.classList.add("connecting");
     btn.disabled = false;
     btn.setAttribute("aria-busy", "true");
-    btn.setAttribute("aria-label", "取消连接");
+    btn.setAttribute("aria-label", "正在连接");
     btn.setAttribute("aria-pressed", "true");
+    syncDockControls(true);
     setOrbState("connecting");
     startWave();
   }
@@ -282,6 +316,8 @@
     if (recorder && recorder.state !== "inactive") recorder.stop();
     recorder = null;
     micAnalyser = null;
+    micStream = null;
+    setMuted(false);
     setRecordActive(false);
     stopPlayback();
     audioFailed = false;
@@ -350,7 +386,7 @@
     else {
       setStage(audioFailed ? "文字已完成，语音未完整播放" :
         (lastPlay || realtime) ? "回答播放完成" : "文字已完成，未收到语音");
-      if (realtime && recording) setStage("正在听…");
+      if (realtime && recording) setStage(muted ? "已静音" : "正在听…");
       setStopActive(false);
       progress?.article?.querySelector(".voice-inline-stop")?.remove();
       if (lastPlay) lastPlay.hidden = false;
@@ -358,10 +394,11 @@
       setOrbState(audioFailed ? "error" : realtime && recording ? "listening" : "idle");
       reportPlayback(audioFailed || (!lastPlay && !realtime) ? "failed" : "played");
       if (pendingRotate && voiceMode) {
+        const keepMuted = muted;
         pendingRotate = false;
         realtime = null;
         setRecordActive(false);
-        startRecording();
+        startRecording({ preserveMuted: keepMuted });
       }
     }
   }
@@ -420,6 +457,7 @@
       stream.getTracks().forEach(track => track.stop());
       source?.disconnect(); mic?.disconnect(); analyser?.disconnect();
       if (micAnalyser === analyser) micAnalyser = null;
+      if (micStream === stream) micStream = null;
       if (capture.state !== "closed") capture.close().catch(()=>{});
     };
     realtime = {
@@ -440,6 +478,7 @@
       ws = new WebSocket(url);
       mic.port.onmessage = ({data}) => {
         if (id !== generation || ws.readyState !== WebSocket.OPEN) return;
+        if (muted && data !== "finish") return;
         ws.send(data);
         if (data === "finish") { ready = false; closeCapture(); }
       };
@@ -514,7 +553,7 @@
         if (type === "ready") {
           ready = true; serverTurn = data;
           source.connect(mic); mic.connect(capture.destination);
-          setRecordActive(true); setOrbState("listening"); setStage("正在听…");
+          setRecordActive(true); setOrbState("listening"); setStage(muted ? "已静音" : "正在听…");
         } else if (type === "thinking") {
           if (!ready) setRecordActive(false);
           setStopActive(true); setOrbState("thinking"); setStage("正在回答…");
@@ -562,9 +601,10 @@
           if (sources.size > 0) {
             pendingRotate = true;
           } else {
+            const keepMuted = muted;
             realtime = null;
             setRecordActive(false);
-            startRecording();
+            startRecording({ preserveMuted: keepMuted });
           }
           return;
         }
@@ -574,12 +614,14 @@
       if (id === generation) fail(error,id);
     }
   }
-  async function startRecording() {
+  async function startRecording(options = {}) {
     if (recording || starting || resetting || !voiceMode) return;
+    const preserveMuted = Boolean(options?.preserveMuted);
     cancelTurn();
     const currentId = generation;
     controller = new AbortController();
     setRecordStarting();
+    if (preserveMuted) setMuted(true);
     setStage("正在开启麦克风…请在浏览器中允许使用");
     let stream;
     try {
@@ -593,6 +635,8 @@
         }),
       ]);
       if (currentId !== generation || !starting) return;
+      micStream = stream;
+      if (muted) stream.getAudioTracks().forEach((track) => { track.enabled = false; });
       if (window.atoms3rVoiceMessages.realtime()) {
         await startRealtime(stream,currentId);
         return;
@@ -643,8 +687,12 @@
   }
 
   function toggleRecording() {
-    if (recording || starting) stopRecording();
-    else startRecording();
+    if (recording || starting) {
+      if (realtime || starting) return;
+      stopRecording();
+    } else {
+      startRecording();
+    }
   }
 
   async function finishRecording(chunks, id, signal) {
@@ -808,6 +856,13 @@
 
   el("voice-toggle").addEventListener("click", () => setMode(!voiceMode));
   el("voice-record").addEventListener("click", toggleRecording);
+  el("voice-cancel")?.addEventListener("click", () => {
+    cancelTurn();
+    setStage("对话已结束");
+  });
+  el("voice-mute")?.addEventListener("click", () => {
+    if (recording || starting) setMuted(!muted);
+  });
   el("voice-stop")?.addEventListener("click", () => stopCurrent());
   el("voice-keyboard")?.addEventListener("click", () => setMode(false));
   el("voice-exit")?.addEventListener("click", () => setMode(false));
