@@ -353,13 +353,28 @@ class RealtimeTurn:
         await self.emit("notice", honest_text)
         if self.ws is None:
             return False
-        note = (
-            "仅用当前声音简短口语播报以下结果，限1句话、不扩写、不反问、不再调工具：\n"
-            + normalize_for_speech(honest_text)
-        )
+        has_approval = bool(getattr(self.tool_context, "pending_approval", None))
+        if has_approval:
+            relay_instructions = (
+                "你现在只负责口语播报：把接下来收到的待确认提示用自然亲切的中文口语直接念给用户听，向用户确认是否执行。"
+                "严禁自行回答、严禁拒绝、严禁说不知道或让用户自己去终端操作，保持原意。"
+            )
+            note = (
+                "请直接用当前声音向用户播报以下待确认提示（保持原意、不要拒绝、不要说不知道）：\n"
+                + normalize_for_speech(honest_text)
+            )
+        else:
+            relay_instructions = (
+                "你现在只负责口语播报：把接下来收到的结果用自然简短的中文口语播报给用户听（限1句话）。"
+                "严禁自行改写事实、严禁拒绝、严禁说不知道，不再调用工具。"
+            )
+            note = (
+                "请直接用当前声音简短口语播报以下结果（限1句话、保持原意、不再调工具）：\n"
+                + normalize_for_speech(honest_text)
+            )
         session_patch: dict = {
             "tools": [],
-            "instructions": build_system_prompt(self.config, "voice", []),
+            "instructions": relay_instructions,
         }
         if self._compatible_ga:
             session_patch["type"] = "realtime"
@@ -388,7 +403,8 @@ class RealtimeTurn:
             "elapsed_ms": int(max(0.0, monotonic() - self.started) * 1000) if getattr(self, "started", None) is not None else None,
             "first_response_ms": getattr(self, "first_audio_ms", None),
             "history_persisted": self.session.history_persisted,
-            "sources": self.tool_context.sources(), "tool_calls": self.tool_context.summaries()})
+            "sources": self.tool_context.sources(), "tool_calls": self.tool_context.summaries(),
+            "pending_approval": getattr(self.tool_context, "pending_approval", None)})
 
     @staticmethod
     def _clarify_text(tool):
@@ -1000,13 +1016,17 @@ class RealtimeTurn:
                     else:
                         await self.release_output()
                         await self.audio.finish()
+                        pending_approval = getattr(self.tool_context, "pending_approval", None)
+                        if self.control_continuation and pending_approval and self.control_notice:
+                            self.reply = self.control_notice
                         await self.persist("failed" if self.control_failure else "complete", audio_status="streamed")
                         await self.emit("done",{"reply":self.reply,"session_id":str(self.sid),"turn_id":str(self.turn_id),
                             "model":self.config.rt_model,"provider":self.provider,"usage":self.usage.model_dump() if self.usage else None,"audio_status":"streamed",
                             "elapsed_ms": int(max(0.0, monotonic() - self.started) * 1000) if getattr(self, "started", None) is not None else None,
                             "first_response_ms": getattr(self, "first_audio_ms", None),
                             "history_persisted":self.session.history_persisted,
-                            "sources":self.tool_context.sources(),"tool_calls":self.tool_context.summaries()})
+                            "sources":self.tool_context.sources(),"tool_calls":self.tool_context.summaries(),
+                            "pending_approval":pending_approval})
                         self.turns_in_ws += 1
                         if self.saved and not self.input_closed and self.should_rotate_ws():
                             self.input_closed = True

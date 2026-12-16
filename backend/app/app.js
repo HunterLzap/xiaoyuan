@@ -697,7 +697,10 @@ window.atoms3rVoiceMessages = {
     });
     const footer = article?.querySelector(".message-footer > span");
     if (footer && latest) footer.textContent = assistantInfo(latest);
-    if (article && latest) renderMessageReferences(article, latest);
+    if (article && latest) {
+      renderMessageReferences(article, latest);
+      renderApprovalCard(article, latest);
+    }
     article?.removeAttribute("aria-busy");
     if (data.history_persisted === false) notice("回答已收到，但历史未能写入本机。", "error");
     const hadPriorPending = Boolean(state.detail?.messages?.slice(0, -1).some(m => m.pending_approval?.status === "pending"));
@@ -726,8 +729,8 @@ window.atoms3rVoiceMessages = {
     assistant.classList.add("voice-assistant");
     state.detail ||= {session_id:null, title:text.slice(0,40), messages:[]};
     state.detail.messages.push(
-      {role:"user", content:text, created_at:new Date().toISOString(), voiceExchange:true},
-      {role:"assistant", content:status, created_at:new Date().toISOString(), voiceExchange:true},
+      {role:"user", source:"web_voice", content:text, created_at:new Date().toISOString(), voiceExchange:true},
+      {role:"assistant", source:"web_voice", content:status, created_at:new Date().toISOString(), voiceExchange:true},
     );
     if (state.view === "chat") {
       el("view-title").textContent = state.detail.title;

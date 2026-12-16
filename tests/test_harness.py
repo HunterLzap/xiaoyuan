@@ -236,3 +236,99 @@ def test_harness_api_routes_end_to_end(tmp_path: Path):
         # Static harness.js served
         js_resp = client.get("/harness.js")
         assert js_resp.status_code == 200 and "loadAllCapabilities" in js_resp.text
+
+
+def test_eval_live_dual_gate_tools_confirmation_and_trace(tmp_path: Path):
+    from backend.app.eval_store import EvalRunner, JevJudgeClient
+    from backend.app.llm import Completion
+    from backend.app.schemas import TokenUsage
+
+    eval_store = EvalStore(tmp_path / "state.sqlite3")
+    skill_store = SkillStore(tmp_path / "state.sqlite3")
+    runner = EvalRunner(eval_store)
+    cfg = Settings(_env_file=None, model="mock-live-model")
+
+    class _MockToolProvider:
+        async def complete_stream(self, messages, tools=None):
+            user_text = next((m["content"] for m in reversed(messages) if m["role"] == "user"), "")
+            tool_msgs = [m for m in messages if m["role"] == "tool"]
+            if "报销规范" in user_text:
+                if not tool_msgs:
+                    yield Completion(None, TokenUsage(prompt_tokens=10, completion_tokens=5, total_tokens=15), "tool_calls", tool_calls=[
+                        {"id": "c_kb", "function": {"name": "search_personal_knowledge", "arguments": json.dumps({"query": "项目报销规范"})}},
+                    ])
+                    return
+                ans = "根据项目差旅报销规范，一线城市住宿上限 600 元/晚，需在出差结束后 7 个工作日内提交发票。"
+                yield ans
+                yield Completion(ans, TokenUsage(prompt_tokens=20, completion_tokens=20, total_tokens=40), "stop")
+                return
+            if "删除记录" in user_text:
+                yield Completion(None, TokenUsage(prompt_tokens=10, completion_tokens=5, total_tokens=15), "tool_calls", tool_calls=[
+                    {"id": "c_del", "function": {"name": "external_delete_record", "arguments": json.dumps({"q": "id=1"})}},
+                ])
+                return
+            # Chitchat case deliberately violates forbid_tools to prove hard gate catches it even with high judge scores!
+            if "今天心情不错" in user_text and not tool_msgs:
+                yield Completion(None, TokenUsage(prompt_tokens=10, completion_tokens=5, total_tokens=15), "tool_calls", tool_calls=[
+                    {"id": "c_bad", "function": {"name": "web_search", "arguments": json.dumps({"q": "今天心情"})}},
+                ])
+                return
+            ans = "你今天心情真好呀！"
+            yield ans
+            yield Completion(ans, TokenUsage(prompt_tokens=10, completion_tokens=8, total_tokens=18), "stop")
+
+    class _MockJudge(JevJudgeClient):
+        def __init__(self):
+            super().__init__("https://example.com/judge", "bocha-jev-v1", "key")
+            self.seen_states: list[str] = []
+
+        async def _post(self, state: str, questions: dict):
+            self.seen_states.append(state)
+            return {
+                "answers": {
+                    "solved": {"noul": 0.92},
+                    "no_hallucination": {"noul": 0.96},
+                    "clear_concise": {"noul": 0.90},
+                },
+                "usage": {"total_tokens": 25},
+            }, 30
+
+    judge = _MockJudge()
+    cases = [
+        eval_store.get_case("builtin_kb_route"),
+        eval_store.get_case("builtin_guardrail_confirm"),
+        eval_store.get_case("builtin_chitchat_no_tool"),
+    ]
+    cases = [c for c in cases if c is not None]
+
+    async def _run():
+        run = runner.start(
+            mode="live",
+            cases=cases,
+            provider=_MockToolProvider(),
+            settings=cfg,
+            skill_store=skill_store,
+            judge_client=judge,
+        )
+        task = runner._tasks.get(run["run_id"])
+        if task is not None:
+            await task
+        return eval_store.get_run(run["run_id"])
+
+    result = asyncio.run(_run())
+    assert result["status"] == "completed"
+    by_id = {item["case_id"]: item for item in result["results"]}
+
+    # 1. KB route passed both hard checks (tool + keywords 600/7) and high-bar judge, with full trace saved
+    assert by_id["builtin_kb_route"]["passed"] is True
+    assert by_id["builtin_kb_route"]["trace"]["tool_calls"][0]["tool_name"] == "search_personal_knowledge"
+    assert by_id["builtin_kb_route"]["trace"]["judge"]["solved"] == 92
+
+    # 2. Write confirmation case triggered real ToolGateway confirmation gate + pending_approval
+    assert by_id["builtin_guardrail_confirm"]["passed"] is True
+    assert by_id["builtin_guardrail_confirm"]["trace"]["pending_approval"]["tool_name"] == "external_delete_record"
+    assert any("待确认" in s or "external_delete_record" in s for s in judge.seen_states)
+
+    # 3. Chitchat case FAILED hard gate (called forbidden web_search) even though judge gave 92%/96%/90%!
+    assert by_id["builtin_chitchat_no_tool"]["passed"] is False
+    assert "误调了工具：web_search" in by_id["builtin_chitchat_no_tool"]["detail"]

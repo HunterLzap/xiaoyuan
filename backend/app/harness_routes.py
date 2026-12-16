@@ -276,6 +276,7 @@ def register_harness_routes(app: FastAPI, *, refresh_tools: Callable[[], None]) 
             cases=cases,
             provider=provider,
             settings=service.settings,
+            service=service,
             skill_store=app.state.skill_store,
             memory_store=app.state.memory_store,
             judge_client=judge_client,

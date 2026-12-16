@@ -982,6 +982,99 @@
     if ($("eval-stat-tokens")) $("eval-stat-tokens").textContent = String(run.total_tokens || 0);
   }
 
+  function formatEvalDiagnostic(r, detail) {
+    const t = r.trace || {};
+    const lines = [
+      `## 评测用例：${r.case_name}（${r.passed ? "通过" : "未通过"}）`,
+      `- 模型：${detail?.model || "—"} · 耗时 ${r.elapsed_ms}ms · ${r.tokens || 0} tok`,
+    ];
+    if (t.prompt) lines.push(`- 提问：${t.prompt}`);
+    if (t.rubric) lines.push(`- 验收标准：${t.rubric}`);
+    if (Array.isArray(t.hard_checks) && t.hard_checks.length) {
+      lines.push("- 硬指标：");
+      for (const hc of t.hard_checks) {
+        lines.push(`  - [${hc.passed ? "✓" : "✗"}] ${hc.label}：${hc.detail || ""}`);
+      }
+    }
+    const calls = Array.isArray(t.tool_calls) ? t.tool_calls : [];
+    if (calls.length || t.native_search) {
+      lines.push("- 工具轨迹：");
+      if (t.native_search) lines.push(`  - 原生联网检索（来源 ${t.sources_count || 0} 条）`);
+      for (const c of calls) {
+        const argStr = c.request?.arguments ? JSON.stringify(c.request.arguments) : "{}";
+        lines.push(`  - ${c.tool_name} [${c.status}${c.error_code ? ` / ${c.error_code}` : ""}] ${c.elapsed_ms || 0}ms args=${argStr}`);
+      }
+    }
+    const replyText = t.reply || r.output_preview || "";
+    if (replyText) lines.push(`- 助手回复：\n${replyText}`);
+    if (r.detail) lines.push(`- 裁判结论：${r.detail}`);
+    return lines.join("\n");
+  }
+
+  function buildEvalDetailBody(r, detail) {
+    const body = h("div", "eval-result-detail");
+    const t = r.trace || {};
+    const addBlock = (label, contentNode) => {
+      const block = h("div", "eval-detail-block");
+      block.append(h("div", "eval-detail-label", label), contentNode);
+      body.append(block);
+    };
+    if (t.prompt) addBlock("提问", h("div", "eval-detail-text", t.prompt));
+    if (t.rubric) addBlock("验收标准", h("div", "eval-detail-text", t.rubric));
+    if (Array.isArray(t.hard_checks) && t.hard_checks.length) {
+      const list = h("div", "eval-check-list");
+      for (const hc of t.hard_checks) {
+        const item = h("div", `eval-check-item ${hc.passed ? "is-ok" : "is-err"}`);
+        item.append(
+          h("span", "eval-check-mark", hc.passed ? "✓" : "✗"),
+          h("span", "eval-check-text", `${hc.label}：${hc.detail || ""}`),
+        );
+        list.append(item);
+      }
+      addBlock("硬指标核验", list);
+    }
+    const calls = Array.isArray(t.tool_calls) ? t.tool_calls : [];
+    if (calls.length || t.native_search) {
+      const list = h("div", "eval-tool-list");
+      if (t.native_search) {
+        list.append(h("div", "eval-tool-item", `原生联网检索 · 来源 ${t.sources_count || 0} 条`));
+      }
+      for (const c of calls) {
+        const argStr = c.request?.arguments ? JSON.stringify(c.request.arguments) : "";
+        const statusTag = c.error_code === "confirmation_required" ? "拦截待确认" : (c.status || "ok");
+        const text = `${c.tool_name} · ${statusTag} · ${c.elapsed_ms || 0}ms${argStr && argStr !== "{}" ? ` · ${argStr}` : ""}`;
+        list.append(h("div", `eval-tool-item ${c.error_code === "confirmation_required" ? "is-warn" : ""}`, text));
+      }
+      addBlock("工具调用轨迹", list);
+    }
+    const replyText = t.reply || r.output_preview || "";
+    if (replyText) {
+      addBlock("助手回复", h("pre", "eval-detail-reply", replyText));
+    }
+    if (t.judge) {
+      const j = t.judge;
+      const th = j.thresholds || { solved: 75, no_hallucination: 80, clear_concise: 75, avg: 80 };
+      const summary = `准确 ${j.solved ?? "—"}%（≥${th.solved}%） · 真实 ${j.no_hallucination ?? "—"}%（≥${th.no_hallucination}%） · 清晰 ${j.clear_concise ?? "—"}%（≥${th.clear_concise}%） · 均分 ${j.avg ?? "—"}%（≥${th.avg}%）`;
+      addBlock(`裁判标准（${j.model || "Jev"}）`, h("div", "eval-detail-text", summary));
+    }
+    const actions = h("div", "eval-detail-actions");
+    const copyBtn = h("button", "btn-soft sm", "复制诊断");
+    copyBtn.type = "button";
+    copyBtn.addEventListener("click", async () => {
+      const text = formatEvalDiagnostic(r, detail);
+      try {
+        await navigator.clipboard.writeText(text);
+        copyBtn.textContent = "已复制";
+        setTimeout(() => { copyBtn.textContent = "复制诊断"; }, 1400);
+      } catch {
+        showEvalNotice("复制失败，请手动选中复制", true);
+      }
+    });
+    actions.append(copyBtn);
+    body.append(actions);
+    return body;
+  }
+
   async function loadEvalRunDetail(runId) {
     const view = $("eval-results-view");
     if (!view || !runId) return;
@@ -995,15 +1088,20 @@
       }
       const frag = document.createDocumentFragment();
       for (const r of results) {
-        const row = h("div", "slim-row slim-row-compact");
+        const item = h("details", "eval-result-item");
+        const summary = h("summary", "slim-row slim-row-compact eval-result-summary");
         const dot = h("span", r.passed ? "slim-dot is-ok" : "slim-dot is-err");
         const main = h("div", "slim-row-main");
         main.append(h("div", "slim-row-title", r.case_name));
         if (r.detail) main.append(h("div", "slim-row-desc", r.detail));
         const right = h("div", "slim-row-right");
-        right.append(h("span", "slim-row-meta", r.tokens ? `${r.elapsed_ms}ms · ${r.tokens} tok` : `${r.elapsed_ms}ms`));
-        row.append(dot, main, right);
-        frag.append(row);
+        right.append(
+          h("span", "slim-row-meta", r.tokens ? `${r.elapsed_ms}ms · ${r.tokens} tok` : `${r.elapsed_ms}ms`),
+          h("span", "eval-result-caret", "▾"),
+        );
+        summary.append(dot, main, right);
+        item.append(summary, buildEvalDetailBody(r, detail));
+        frag.append(item);
       }
       view.replaceChildren(frag);
     } catch (err) {

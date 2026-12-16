@@ -1402,6 +1402,44 @@ class RealtimeAcknowledgements(unittest.IsolatedAsyncioTestCase):
         for call in turn_err.emit.await_args_list:
             self.assertNotEqual(call.args[0], "error")
 
+        # 3. Pending approval relay uses non-refusal instructions, keeps canonical confirmation prompt, and emits pending_approval
+        approval = {
+            "approval_id": "ap_cmd_1",
+            "tool_name": "desktop_run_command",
+            "arguments": {"command": "seq 1 1000 | pbcopy"},
+            "status": "pending",
+        }
+        turn_ap = RealtimeTurn(service, sid, "web_voice", AsyncMock(), False, config=cfg)
+        turn_ap.user = "帮我打开备忘录，从1写到1000。"
+        turn_ap.transcription_done = True
+        turn_ap.tool_context.pending_approval = approval
+        sent_payloads: list[dict] = []
+
+        async def capture_send(raw: str):
+            sent_payloads.append(json.loads(raw))
+
+        turn_ap.ws = SimpleNamespace(
+            send=AsyncMock(side_effect=capture_send),
+            close=AsyncMock(),
+            recv=AsyncMock(side_effect=[
+                json.dumps({"type": "response.created", "response": {"id": "resp_ap"}}),
+                json.dumps({"type": "response.audio_transcript.delta", "delta": "塔菲不知道喵，这个得你自己敲。"}),
+                json.dumps({"type": "response.done", "response": {"id": "resp_ap", "status": "completed", "output": []}}),
+            ]),
+        )
+        turn_ap.audio = SimpleNamespace(push=AsyncMock(), finish=AsyncMock(), close=AsyncMock())
+        confirm_prompt = "需要你确认一下：要在电脑终端执行 seq 1 1000 | pbcopy 吗？"
+        self.assertTrue(await turn_ap.continue_in_session(confirm_prompt))
+        session_updates = [p for p in sent_payloads if p.get("type") == "session.update"]
+        self.assertTrue(session_updates)
+        self.assertNotIn("不反问", session_updates[-1]["session"]["instructions"])
+        self.assertIn("严禁拒绝", session_updates[-1]["session"]["instructions"])
+        await turn_ap.receive()
+        done_calls = [c.args[1] for c in turn_ap.emit.await_args_list if c.args and c.args[0] == "done"]
+        self.assertEqual(len(done_calls), 1)
+        self.assertEqual(done_calls[0]["reply"], confirm_prompt)
+        self.assertEqual(done_calls[0]["pending_approval"], approval)
+
     async def test_realtime_desktop_steer_continue_restores_lease_and_skips_duplicate_history(self):
         from backend.app.desktop import DesktopHub, DesktopNodeConnection
         from backend.app.desktop_tools import build_desktop_tools
