@@ -1,9 +1,7 @@
 use serde::Serialize;
-use std::sync::atomic::{AtomicBool, Ordering};
 use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 pub const HUD_WINDOW_LABEL: &str = "hud";
-static HUD_DEMO_VISIBLE: AtomicBool = AtomicBool::new(false);
 
 #[derive(Debug, Clone, Serialize)]
 pub struct HudPayload {
@@ -81,31 +79,5 @@ pub fn emit_hud(app: &AppHandle, payload: HudPayload) {
         let _ = win.set_content_protected(true);
         let _ = win.show();
         let _ = win.emit("hud-event", &payload);
-    }
-}
-
-pub fn toggle_hud_demo(app: &AppHandle) {
-    let next_visible = !HUD_DEMO_VISIBLE.load(Ordering::SeqCst);
-    HUD_DEMO_VISIBLE.store(next_visible, Ordering::SeqCst);
-    if next_visible {
-        emit_hud(
-            app,
-            HudPayload {
-                op: "point".to_string(),
-                label: "正在操作".to_string(),
-                tone: "active".to_string(),
-                rect: Some([120.0, 120.0, 220.0, 80.0]),
-            },
-        );
-    } else {
-        emit_hud(
-            app,
-            HudPayload {
-                op: "hide".to_string(),
-                label: String::new(),
-                tone: "idle".to_string(),
-                rect: None,
-            },
-        );
     }
 }

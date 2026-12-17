@@ -1,7 +1,6 @@
 """Set-of-Mark (SoM) visual bounding-box annotator for desktop screenshots."""
 from __future__ import annotations
 
-import hashlib
 import importlib.util
 import json
 import os
@@ -9,7 +8,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-from pathlib import Path
 
 _PALETTE_RGB = (
     (225, 29, 72),   # rose-600
@@ -21,152 +19,6 @@ _PALETTE_RGB = (
     (190, 24, 93),   # pink-700
     (22, 163, 74),   # green-600
 )
-
-_MACOS_SOM_SWIFT = r"""
-import AppKit
-import CoreGraphics
-import Foundation
-import ImageIO
-
-struct BoxItem: Decodable {
-    let idx: Int
-    let left: Double
-    let top: Double
-    let width: Double
-    let height: Double
-    let r: Double
-    let g: Double
-    let b: Double
-}
-
-let args = CommandLine.arguments
-if args.count < 4 {
-    fputs("usage: som <in.jpg> <boxes.json> <out.jpg>\n", stderr)
-    exit(2)
-}
-let inURL = URL(fileURLWithPath: args[1])
-let jsonURL = URL(fileURLWithPath: args[2])
-let outURL = URL(fileURLWithPath: args[3])
-
-guard let imgData = try? Data(contentsOf: jsonURL),
-      let boxes = try? JSONDecoder().decode([BoxItem].self, from: imgData),
-      let src = CGImageSourceCreateWithURL(inURL as CFURL, nil),
-      let cgImg = CGImageSourceCreateImageAtIndex(src, 0, nil) else {
-    fputs("failed to load screenshot or boxes\n", stderr)
-    exit(1)
-}
-
-let width = cgImg.width
-let height = cgImg.height
-guard let rep = NSBitmapImageRep(
-    bitmapDataPlanes: nil,
-    pixelsWide: width,
-    pixelsHigh: height,
-    bitsPerSample: 8,
-    samplesPerPixel: 4,
-    hasAlpha: true,
-    isPlanar: false,
-    colorSpaceName: .deviceRGB,
-    bytesPerRow: 0,
-    bitsPerPixel: 0
-) else {
-    fputs("failed to allocate bitmap\n", stderr)
-    exit(1)
-}
-
-guard let nsCtx = NSGraphicsContext(bitmapImageRep: rep) else {
-    fputs("failed to create graphics context\n", stderr)
-    exit(1)
-}
-
-NSGraphicsContext.saveGraphicsState()
-let rawCtx = nsCtx.cgContext
-// Draw base image upright in native bottom-up CoreGraphics coordinates first.
-rawCtx.draw(cgImg, in: CGRect(x: 0, y: 0, width: width, height: height))
-
-// Flip CTM once so top-left is (0, 0) for SoM boxes, and mark flipped=true so AppKit draws text upright.
-rawCtx.translateBy(x: 0, y: CGFloat(height))
-rawCtx.scaleBy(x: 1, y: -1)
-let flippedCtx = NSGraphicsContext(cgContext: rawCtx, flipped: true)
-NSGraphicsContext.current = flippedCtx
-
-let font = NSFont.boldSystemFont(ofSize: 13)
-let attrs: [NSAttributedString.Key: Any] = [
-    .font: font,
-    .foregroundColor: NSColor.white,
-]
-
-var placedBadges: [CGRect] = []
-func overlapsPlaced(_ cand: CGRect) -> Bool {
-    for p in placedBadges {
-        let inter = p.intersection(cand)
-        if !inter.isNull && inter.width > 6 && inter.height > 6 {
-            return true
-        }
-    }
-    return false
-}
-
-for item in boxes {
-    let color = NSColor(
-        calibratedRed: CGFloat(item.r / 255.0),
-        green: CGFloat(item.g / 255.0),
-        blue: CGFloat(item.b / 255.0),
-        alpha: 0.94
-    )
-    let rect = CGRect(x: item.left, y: item.top, width: item.width, height: item.height)
-    let boxPath = NSBezierPath(roundedRect: rect, xRadius: 3, yRadius: 3)
-    boxPath.lineWidth = 2.0
-    color.setStroke()
-    boxPath.stroke()
-
-    let label = "\(item.idx)" as NSString
-    let textSize = label.size(withAttributes: attrs)
-    let bw = max(18.0, ceil(textSize.width) + 8.0)
-    let bh = max(17.0, ceil(textSize.height) + 2.0)
-
-    let candidates: [CGPoint] = [
-        CGPoint(x: max(1.0, min(CGFloat(width) - bw - 1.0, rect.minX)),
-                y: max(1.0, rect.minY - bh + 2.0)),
-        CGPoint(x: max(1.0, min(CGFloat(width) - bw - 1.0, rect.maxX - bw)),
-                y: max(1.0, rect.minY - bh + 2.0)),
-        CGPoint(x: max(1.0, min(CGFloat(width) - bw - 1.0, rect.minX + 2.0)),
-                y: min(CGFloat(height) - bh - 1.0, rect.minY + 2.0)),
-        CGPoint(x: max(1.0, min(CGFloat(width) - bw - 1.0, rect.minX)),
-                y: min(CGFloat(height) - bh - 1.0, rect.maxY - 2.0)),
-    ]
-    var badgeRect = CGRect(origin: candidates[0], size: CGSize(width: bw, height: bh))
-    for candOrigin in candidates {
-        let cand = CGRect(origin: candOrigin, size: CGSize(width: bw, height: bh))
-        if !overlapsPlaced(cand) {
-            badgeRect = cand
-            break
-        }
-    }
-    placedBadges.append(badgeRect)
-
-    let badgePath = NSBezierPath(roundedRect: badgeRect, xRadius: 3, yRadius: 3)
-    color.setFill()
-    badgePath.fill()
-    NSColor.white.withAlphaComponent(0.9).setStroke()
-    badgePath.lineWidth = 1.0
-    badgePath.stroke()
-
-    let textPoint = CGPoint(
-        x: badgeRect.minX + (bw - textSize.width) / 2.0,
-        y: badgeRect.minY + (bh - textSize.height) / 2.0 - 0.5
-    )
-    label.draw(at: textPoint, withAttributes: attrs)
-}
-
-NSGraphicsContext.restoreGraphicsState()
-
-guard let outData = rep.representation(using: .jpeg, properties: [.compressionFactor: 0.82]) else {
-    fputs("failed to encode jpeg\n", stderr)
-    exit(1)
-}
-try outData.write(to: outURL)
-"""
 
 _WINDOWS_SOM_PS = r"""
 param(
@@ -242,8 +94,6 @@ try {
 }
 """
 
-_MACOS_SOM_BIN: Path | None = None
-_MACOS_SOM_FAILED = False
 
 
 def build_som_boxes(
@@ -293,32 +143,6 @@ def build_som_boxes(
         })
     return boxes
 
-
-def _ensure_macos_som_bin() -> Path | None:
-    global _MACOS_SOM_BIN, _MACOS_SOM_FAILED
-    if _MACOS_SOM_BIN is not None and _MACOS_SOM_BIN.exists():
-        return _MACOS_SOM_BIN
-    if _MACOS_SOM_FAILED or sys.platform != "darwin" or not shutil.which("swiftc"):
-        return None
-    digest = hashlib.sha256(_MACOS_SOM_SWIFT.encode("utf-8")).hexdigest()[:12]
-    cache_dir = Path.home() / ".cache" / "xiaodan"
-    try:
-        cache_dir.mkdir(parents=True, exist_ok=True)
-    except OSError:
-        return None
-    src = cache_dir / f"desktop-som-{digest}.swift"
-    bin_path = cache_dir / f"desktop-som-{digest}"
-    if not bin_path.exists():
-        src.write_text(_MACOS_SOM_SWIFT, encoding="utf-8")
-        res = subprocess.run(
-            ["swiftc", "-O", str(src), "-o", str(bin_path)],
-            capture_output=True, text=True, check=False, timeout=60,
-        )
-        if res.returncode != 0 or not bin_path.exists():
-            _MACOS_SOM_FAILED = True
-            return None
-    _MACOS_SOM_BIN = bin_path
-    return bin_path
 
 
 def _load_pil_badge_font(image_font_mod):
@@ -452,17 +276,6 @@ def annotate_screenshot_som(
     pil_out = _annotate_pil(image_bytes, boxes, pil_image=pil_image)
     if pil_out:
         return pil_out, True
-
-    if sys.platform == "darwin":
-        som_bin = _ensure_macos_som_bin()
-        if som_bin is not None:
-            out = _run_external_annotator(
-                lambda i, b, o, _d: [str(som_bin), i, b, o],
-                image_bytes,
-                boxes,
-            )
-            if out:
-                return out, True
 
     if sys.platform == "win32":
         def _win_cmd(i: str, b: str, o: str, tmp_dir: str) -> list[str]:

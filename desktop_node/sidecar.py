@@ -20,13 +20,6 @@ VALID_MODES = frozenset({"off", "confirm", "auto"})
 logger = logging.getLogger("desktop_node.sidecar")
 
 
-def _maybe_run_hud_worker(argv: list[str]) -> int | None:
-    if "--hud-worker" not in argv:
-        return None
-    from desktop_node.overlay import main as overlay_main
-    return overlay_main(argv)
-
-
 def _normalize_web_url(raw: str | None) -> str:
     text = (raw or "").strip()
     if not text:
@@ -174,6 +167,7 @@ class SidecarHost:
                     control_mode=cfg["control_mode"],
                     idle_timeout_seconds=cfg["idle_timeout_seconds"],
                     controller=ctrl,
+                    hud_emit=self.emit,
                 ))
             except Exception as err:
                 logger.warning("sidecar_node_stopped err=%s", err)
@@ -251,9 +245,6 @@ class SidecarHost:
 
 def main(argv: list[str] | None = None) -> int:
     raw_argv = list(sys.argv[1:] if argv is None else argv)
-    hud_rc = _maybe_run_hud_worker(raw_argv)
-    if hud_rc is not None:
-        return hud_rc
 
     logging.basicConfig(
         level=logging.INFO,

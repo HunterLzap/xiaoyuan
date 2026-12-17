@@ -54,6 +54,14 @@ struct SidecarEvent {
     paired: bool,
     #[serde(default)]
     last_error: String,
+    #[serde(default)]
+    op: String,
+    #[serde(default)]
+    label: String,
+    #[serde(default)]
+    tone: String,
+    #[serde(default)]
+    rect: Option<[f64; 4]>,
 }
 
 #[derive(Clone)]
@@ -167,6 +175,16 @@ impl SidecarManager {
                                     *st = updated.clone();
                                 }
                                 crate::tray::refresh_tray(&app, &updated);
+                            } else if ev.event == "hud" {
+                                crate::hud::emit_hud(
+                                    &app,
+                                    crate::hud::HudPayload {
+                                        op: if ev.op.is_empty() { "status".to_string() } else { ev.op },
+                                        label: ev.label,
+                                        tone: if ev.tone.is_empty() { "active".to_string() } else { ev.tone },
+                                        rect: ev.rect,
+                                    },
+                                );
                             }
                         }
                     }
@@ -184,6 +202,15 @@ impl SidecarManager {
                 if let Ok(mut st) = mgr.state.lock() {
                     st.connected = false;
                 }
+                crate::hud::emit_hud(
+                    &app,
+                    crate::hud::HudPayload {
+                        op: "hide".to_string(),
+                        label: String::new(),
+                        tone: "idle".to_string(),
+                        rect: None,
+                    },
+                );
                 crate::tray::refresh_tray(&app, &mgr.current_state());
 
                 if mgr.stopping.load(Ordering::SeqCst) {

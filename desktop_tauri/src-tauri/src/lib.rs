@@ -285,18 +285,37 @@ pub fn run() {
             let handle = app.handle();
             let cfg = load_config();
 
-            // Register OS-appropriate global shortcut (Option+Space on macOS, Alt+Shift+Space on Windows).
-            let hotkey = if cfg!(target_os = "macos") {
+            // Register OS-appropriate global shortcuts:
+            // Quick Bar (Option+Space on macOS, Alt+Shift+Space on Windows) + Global Abort (Ctrl+Alt+Esc).
+            let quickbar_hotkey = if cfg!(target_os = "macos") {
                 "Alt+Space"
             } else {
                 "Alt+Shift+Space"
             };
-            if let Ok(shortcut_builder) =
-                tauri_plugin_global_shortcut::Builder::new().with_shortcuts([hotkey])
+            let abort_hotkey = "Control+Alt+Escape";
+            if let Ok(shortcut_builder) = tauri_plugin_global_shortcut::Builder::new()
+                .with_shortcuts([quickbar_hotkey, abort_hotkey])
             {
                 let plugin = shortcut_builder
-                    .with_handler(|app_handle, _shortcut, event| {
-                        if event.state() == ShortcutState::Pressed {
+                    .with_handler(|app_handle, shortcut, event| {
+                        if event.state() != ShortcutState::Pressed {
+                            return;
+                        }
+                        if shortcut.key == tauri_plugin_global_shortcut::Code::Escape {
+                            if let Some(sidecar) = app_handle.try_state::<SidecarManager>() {
+                                sidecar.abort();
+                                tray::refresh_tray(app_handle, &sidecar.current_state());
+                            }
+                            hud::emit_hud(
+                                app_handle,
+                                hud::HudPayload {
+                                    op: "hide".to_string(),
+                                    label: String::new(),
+                                    tone: "idle".to_string(),
+                                    rect: None,
+                                },
+                            );
+                        } else {
                             toggle_quickbar(app_handle);
                         }
                     })

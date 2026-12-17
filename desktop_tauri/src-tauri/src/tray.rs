@@ -98,8 +98,12 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
         true,
         None::<&str>,
     )?;
-    let abort_item = MenuItem::with_id(app, "abort", "紧急停止操控", true, None::<&str>)?;
-    let hud_demo_item = MenuItem::with_id(app, "hud_demo", "HUD 测试（显示/隐藏）", true, None::<&str>)?;
+    let abort_label = if cfg!(target_os = "macos") {
+        "紧急停止操控 (⌃⌥Esc)"
+    } else {
+        "紧急停止操控 (Ctrl+Alt+Esc)"
+    };
+    let abort_item = MenuItem::with_id(app, "abort", abort_label, true, None::<&str>)?;
     let sep3 = PredefinedMenuItem::separator(app)?;
 
     let autostart_item = CheckMenuItem::with_id(
@@ -134,7 +138,6 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
             &mode_auto,
             &pause_item,
             &abort_item,
-            &hud_demo_item,
             &sep3,
             &autostart_item,
             &check_update,
@@ -224,8 +227,16 @@ fn handle_menu_event(app: &AppHandle, id: &str) {
                 sidecar.abort();
                 refresh_tray(app, &sidecar.current_state());
             }
+            crate::hud::emit_hud(
+                app,
+                crate::hud::HudPayload {
+                    op: "hide".to_string(),
+                    label: String::new(),
+                    tone: "idle".to_string(),
+                    rect: None,
+                },
+            );
         }
-        "hud_demo" => crate::hud::toggle_hud_demo(app),
         "autostart" => {
             let currently_enabled = app.autolaunch().is_enabled().unwrap_or(false);
             let next_enabled = !currently_enabled;

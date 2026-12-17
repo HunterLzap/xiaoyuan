@@ -864,9 +864,9 @@ def test_chat_stream_sse_progress_and_multistep_desktop_limit(tmp_path, monkeypa
 
 
 def test_desktop_node_hud_description_and_handle_request():
-    assert _describe_rpc_for_hud("open", {"target": "飞书"}) == ("打开应用或链接", "飞书")
-    assert _describe_rpc_for_hud("gui_action", {"action": "type_text", "text": "top-secret"}) == ("输入文字", "10 字")
-    assert _describe_rpc_for_hud("gui_action", {"action": "hotkey", "keys": ["command", "k"]}) == ("触发快捷键", "command+k")
+    assert _describe_rpc_for_hud("open", {"target": "飞书"}) == ("正在打开", "")
+    assert _describe_rpc_for_hud("gui_action", {"action": "type_text", "text": "top-secret"}) == ("正在输入", "")
+    assert _describe_rpc_for_hud("gui_action", {"action": "hotkey", "keys": ["command", "k"]}) == ("正在操作", "")
 
     events = []
 
@@ -902,22 +902,18 @@ def test_desktop_node_hud_description_and_handle_request():
         allow_gui=True,
         hud=_FakeHud(),
     ))
-    assert events[0] == ("show", "观察电脑屏幕", "")
+    assert events[0] == ("show", "正在查看屏幕", "")
     assert events[1][0] == "schedule_hide"
     assert ws.sent[0]["ok"] is True
 
-    # Verify HUD branding uses "小圆正在操作电脑" (no legacy "小安")
+    # Verify Tauri NDJSON HUD event channel (replaces legacy Swift/Tk overlay)
     sent_payloads = []
     from desktop_node.overlay import ScreenOverlayHUD
-    hud = ScreenOverlayHUD(enabled=False)
-
-    def _capture(payload):
-        sent_payloads.append(payload)
-
-    hud._send = _capture  # type: ignore[method-assign]
-    hud.show("打开应用或链接", "飞书")
-    assert sent_payloads[0]["text"].startswith("小圆正在操作电脑")
-    assert "小安" not in sent_payloads[0]["text"]
+    hud = ScreenOverlayHUD(enabled=True, emit=sent_payloads.append)
+    hud.show("正在打开")
+    assert sent_payloads[0] == {"event": "hud", "op": "status", "label": "正在打开", "tone": "active"}
+    hud.hide()
+    assert sent_payloads[1] == {"event": "hud", "op": "hide", "label": "", "tone": "idle"}
 
 
 def test_ui_tree_element_index_and_click_and_type(tmp_path, monkeypatch):

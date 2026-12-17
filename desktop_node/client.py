@@ -211,41 +211,27 @@ def execute_rpc(
 
 def _describe_rpc_for_hud(action: str, params: dict) -> tuple[str, str]:
     if action == "screenshot":
-        return ("观察电脑屏幕", "")
+        return ("正在查看屏幕", "")
     if action == "open":
-        target = str(params.get("target") or "").strip()
-        return ("打开应用或链接", target[:32])
+        return ("正在打开", "")
     if action == "gui_action":
         sub = str(params.get("action") or "").strip()
         if sub in {"click", "double_click", "right_click", "move"}:
-            return ("鼠标点击操作", f"{sub} ({params.get('x')}, {params.get('y')})")
-        if sub == "type_text":
-            count = len(str(params.get("text") or ""))
-            return ("输入文字", f"{count} 字" if count else "")
-        if sub == "paste_text":
-            count = len(str(params.get("text") or ""))
-            return ("粘贴文字", f"{count} 字" if count else "")
-        if sub == "click_and_type":
-            count = len(str(params.get("text") or ""))
-            return ("点击并输入", f"{count} 字" if count else "")
+            return ("正在点击", "")
+        if sub in {"type_text", "paste_text", "click_and_type"}:
+            return ("正在输入", "")
         if sub == "hotkey":
-            keys = params.get("keys")
-            combo = "+".join(str(k) for k in keys[:4]) if isinstance(keys, list) else ""
-            return ("触发快捷键", combo)
+            return ("正在操作", "")
         if sub == "scroll":
-            return ("滚动页面", "")
-        return ("界面操控", sub)
-    if action == "clipboard_get":
-        return ("读取剪贴板", "")
-    if action == "clipboard_set":
-        return ("写入剪贴板", f"{len(str(params.get('text') or ''))} 字")
-    if action == "list_dir":
-        return ("浏览目录", "")
-    if action == "read_file":
-        return ("读取文件内容", "")
+            return ("正在滚动", "")
+        return ("正在操作", "")
+    if action in {"clipboard_get", "clipboard_set"}:
+        return ("正在操作", "")
+    if action in {"list_dir", "read_file"}:
+        return ("正在查看文件", "")
     if action == "run_command":
-        return ("执行终端命令", "")
-    return ("处理操作", action)
+        return ("正在执行", "")
+    return ("正在操作", "")
 
 
 async def _handle_request(
@@ -486,6 +472,7 @@ async def run_node(
     idle_timeout_seconds: float = 600.0,
     controller: DesktopNodeController | None = None,
     lock_path: Path | None = None,
+    hud_emit=None,
 ) -> None:
     try:
         import websockets
@@ -512,7 +499,7 @@ async def run_node(
                     "macOS 缺少权限 [%s]！请前往 系统设置 → 隐私与安全性 授权当前终端，否则无法看清应用窗口或点击输入。",
                     "、".join(missing),
                 )
-    hud = ScreenOverlayHUD(enabled=show_hud)
+    hud = ScreenOverlayHUD(enabled=show_hud, emit=hud_emit)
     hostname = socket.gethostname()
     resolved_id = (node_id or default_node_id(adapter.os_name, hostname)).strip()
     resolved_name = (name or f"{hostname} ({'Mac' if adapter.os_name == 'macos' else 'Windows'})").strip()
@@ -591,7 +578,7 @@ async def run_node(
                             is_paused = bool(msg.get("paused"))
                             mode_state["paused"] = is_paused
                             if is_paused:
-                                hud.show("已暂停操控", "可人工接管，完成后点击继续")
+                                hud.show("已暂停", tone="paused")
                             else:
                                 hud.hide()
                             if controller is not None:
