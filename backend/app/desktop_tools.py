@@ -211,6 +211,26 @@ DESKTOP_RUN_COMMAND_SPEC = ToolSpec(
 )
 
 DESKTOP_TASK_SCOPE_NAME = "desktop_task_scope"
+DESKTOP_NOTE_NAME = "desktop_note"
+
+DESKTOP_NOTE_SPEC = ToolSpec(
+    DESKTOP_NOTE_NAME,
+    "在超长电脑任务中更新置顶工作便签（≤500字），用于跨步记住查到的关键数据、已完成阶段清单与待办；历史轮次压缩时该便签永久置顶不丢失。",
+    {
+        "type": "object",
+        "properties": {
+            "content": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 600,
+                "description": "最新的置顶便签全文（覆盖旧便签，建议用短条目记录阶段进度与关键中间数据）。",
+            },
+        },
+        "required": ["content"],
+        "additionalProperties": False,
+    },
+    permission="read",
+)
 
 DESKTOP_TASK_SCOPE_SPEC = ToolSpec(
     DESKTOP_TASK_SCOPE_NAME,
@@ -562,6 +582,26 @@ class DesktopTaskScopeTool:
         }
 
 
+class DesktopNoteTool:
+    """Turn-scoped pinned scratchpad so long-running desktop tasks never lose key facts across compaction."""
+
+    spec = DESKTOP_NOTE_SPEC
+
+    async def run(self, arguments, *, trace=None):
+        content = str((arguments or {}).get("content") or "").strip()
+        if not content:
+            raise ProviderError(422, "tool_arguments", "desktop_note 的 content 不能为空。")
+        note = content[:600]
+        if isinstance(trace, dict) and callable(trace.get("set_desktop_note")):
+            trace["set_desktop_note"](note)
+        return {
+            "ok": True,
+            "note": note,
+            "length": len(note),
+            "pinned": True,
+        }
+
+
 DESKTOP_SPECS = (
     DESKTOP_CAPABILITY_SPEC,
     DESKTOP_LIST_NODES_SPEC,
@@ -573,6 +613,7 @@ DESKTOP_SPECS = (
     DESKTOP_OPEN_SPEC,
     DESKTOP_GUI_ACTION_SPEC,
     DESKTOP_RUN_COMMAND_SPEC,
+    DESKTOP_NOTE_SPEC,
 )
 DESKTOP_BUILTIN_NAMES = {spec.name for spec in DESKTOP_SPECS}
 
@@ -590,4 +631,5 @@ def build_desktop_tools(hub: DesktopHub | None):
         DesktopOpenTool(hub),
         DesktopGuiActionTool(hub),
         DesktopRunCommandTool(hub),
+        DesktopNoteTool(),
     ]

@@ -250,3 +250,205 @@ def test_bocha_jev_decider_reuses_live_eval_judge_config():
     assert res.high_risk is True
     assert res.degraded is False
     assert res.backend == "bocha-jev-v1"
+
+
+def test_long_running_desktop_compaction_and_stagnation_guard():
+    from backend.app.llm import Completion
+    from backend.app.tool_dialogue import (
+        DESKTOP_TOOL_NAMES,
+        ToolConversation,
+        TurnTools,
+        _DESKTOP_MILESTONE_TAG,
+        _compact_desktop_messages,
+        turn_limits,
+    )
+
+    rounds_cap, calls_cap = turn_limits(set(DESKTOP_TOOL_NAMES))
+    assert rounds_cap >= 200 and calls_cap >= 400
+
+    # 1. Compaction keeps prompt bounded across 25 rounds
+    msgs: list[dict] = [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "执行一个 25 步长任务"},
+    ]
+    for i in range(25):
+        cid = f"c{i}"
+        msgs.append({
+            "role": "assistant",
+            "content": None,
+            "tool_calls": [{"id": cid, "type": "function", "function": {"name": "desktop_gui_action", "arguments": json.dumps({"action": "click", "x": 10 + i, "y": 20})}}],
+        })
+        msgs.append({"role": "tool", "tool_call_id": cid, "content": json.dumps({"ok": True})})
+        _compact_desktop_messages(msgs)
+
+    assert msgs[0]["role"] == "system"
+    assert msgs[1]["content"] == "执行一个 25 步长任务"
+    milestone_msgs = [m for m in msgs if isinstance(m.get("content"), str) and m["content"].startswith(_DESKTOP_MILESTONE_TAG)]
+    assert len(milestone_msgs) == 1
+    assert len(msgs) <= 18  # system + user + 1 milestone + <= 7 recent rounds * 2
+
+    # 2. Stagnation guard stops after 4 identical clicks on unchanged window
+    class _LoopingProvider:
+        def __init__(self):
+            self.calls = 0
+
+        async def complete_stream(self, messages, tools=None):
+            self.calls += 1
+            if not tools:
+                yield "连续点击无反应，已停止。"
+                yield Completion("连续点击无反应，已停止。", None, "stop")
+                return
+            yield Completion(
+                "",
+                None,
+                "tool_calls",
+                tool_calls=[{
+                    "id": f"dup-{self.calls}",
+                    "type": "function",
+                    "function": {"name": "desktop_gui_action", "arguments": '{"action": "click", "x": 50, "y": 60}'},
+                }],
+            )
+
+    class _DummyGui:
+        spec = DesktopGuiActionTool.spec
+
+        async def run(self, arguments, *, trace=None):
+            return {"ok": True, "active_window": {"app": "Safari", "title": "FrozenPage"}}
+
+    registry = ToolRegistry([_DummyGui()])
+    gw = ToolGateway(desktop_mode_getter=lambda _nid=None: "auto")
+    ctx = TurnTools(
+        registry,
+        audit=None,
+        secrets=(),
+        session_id=uuid4(),
+        turn_id=uuid4(),
+        source="text",
+        question="在电脑上点一下按钮",
+        tool_gateway=gw,
+    )
+    provider = _LoopingProvider()
+    conv = ToolConversation(provider, ctx)
+    res = asyncio.run(conv.complete([
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "点一下按钮"},
+    ]))
+    assert "已停止" in res.reply
+    assert provider.calls == 5  # 4 identical tool rounds + 1 forced final summary
+
+    # 3. Distinct 20-step desktop workflow runs past the old 16-round cap cleanly
+    class _LongWorkflowProvider:
+        def __init__(self):
+            self.step = 0
+
+        async def complete_stream(self, messages, tools=None):
+            self.step += 1
+            if self.step <= 20:
+                yield Completion(
+                    "",
+                    None,
+                    "tool_calls",
+                    tool_calls=[{
+                        "id": f"step-{self.step}",
+                        "type": "function",
+                        "function": {"name": "desktop_gui_action", "arguments": json.dumps({"action": "click", "x": 100 + self.step * 5, "y": 200})},
+                    }],
+                )
+                return
+            yield "20步长任务全部完成。"
+            yield Completion("20步长任务全部完成。", None, "stop")
+
+    ctx_long = TurnTools(
+        registry,
+        audit=None,
+        secrets=(),
+        session_id=uuid4(),
+        turn_id=uuid4(),
+        source="text",
+        question="在电脑上执行20步长任务",
+        tool_gateway=gw,
+    )
+    res_long = asyncio.run(ToolConversation(_LongWorkflowProvider(), ctx_long).complete([
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "执行20步长任务"},
+    ]))
+    assert "20步长任务全部完成" in res_long.reply
+    assert len(ctx_long.calls) == 20
+
+
+def test_desktop_note_stays_pinned_across_25_rounds_of_compaction():
+    from backend.app.desktop_tools import DesktopNoteTool
+    from backend.app.llm import Completion
+    from backend.app.tool_dialogue import ToolConversation, TurnTools, _DESKTOP_PINNED_NOTE_TAG
+
+    class _DummyGui:
+        spec = DesktopGuiActionTool.spec
+
+        async def run(self, arguments, *, trace=None):
+            return {"ok": True, "active_window": {"app": "Numbers", "title": "Sheet"}}
+
+    seen_pinned_on_final = {"ok": False}
+
+    class _NoteWorkflowProvider:
+        def __init__(self):
+            self.step = 0
+
+        async def complete_stream(self, messages, tools=None):
+            self.step += 1
+            if self.step == 1:
+                yield Completion(
+                    "",
+                    None,
+                    "tool_calls",
+                    tool_calls=[{
+                        "id": "note-1",
+                        "type": "function",
+                        "function": {
+                            "name": "desktop_note",
+                            "arguments": json.dumps({"content": "[x] 报价已查：A=120, B=350\n[ ] 待填入汇总表"}),
+                        },
+                    }],
+                )
+                return
+            if self.step <= 18:
+                yield Completion(
+                    "",
+                    None,
+                    "tool_calls",
+                    tool_calls=[{
+                        "id": f"act-{self.step}",
+                        "type": "function",
+                        "function": {
+                            "name": "desktop_gui_action",
+                            "arguments": json.dumps({"action": "click", "x": 10 + self.step * 4, "y": 40}),
+                        },
+                    }],
+                )
+                return
+            # On final turn after many compactions, pinned note must still be intact in messages.
+            for m in messages:
+                content = m.get("content")
+                if isinstance(content, str) and _DESKTOP_PINNED_NOTE_TAG in content and "A=120, B=350" in content:
+                    seen_pinned_on_final["ok"] = True
+            yield "已按便签报价填入汇总表。"
+            yield Completion("已按便签报价填入汇总表。", None, "stop")
+
+    registry = ToolRegistry([_DummyGui(), DesktopNoteTool()])
+    gw = ToolGateway(desktop_mode_getter=lambda _nid=None: "auto")
+    ctx = TurnTools(
+        registry,
+        audit=None,
+        secrets=(),
+        session_id=uuid4(),
+        turn_id=uuid4(),
+        source="text",
+        question="在电脑上查报价并跨表填入",
+        tool_gateway=gw,
+    )
+    res = asyncio.run(ToolConversation(_NoteWorkflowProvider(), ctx).complete([
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "在电脑上查报价并跨表填入"},
+    ]))
+    assert "填入汇总表" in res.reply
+    assert ctx.desktop_note.startswith("[x] 报价已查")
+    assert seen_pinned_on_final["ok"] is True
