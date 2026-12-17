@@ -14,6 +14,7 @@ import argparse
 import asyncio
 import json
 import logging
+from logging.handlers import RotatingFileHandler
 import os
 from pathlib import Path
 import platform
@@ -589,9 +590,17 @@ class TrayCompanion:
 
 def main(argv: list[str] | None = None) -> int:
     raw_argv = list(sys.argv[1:] if argv is None else argv)
+    handlers: list[logging.Handler] = [logging.StreamHandler()]
+    try:
+        log_path = Path.home() / ".xiaoyuan" / "tray.log"
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        handlers.append(RotatingFileHandler(log_path, maxBytes=256 * 1024, backupCount=1, encoding="utf-8"))
+    except OSError:
+        pass
     logging.basicConfig(
         level=logging.INFO,
         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
+        handlers=handlers,
     )
     parser = argparse.ArgumentParser(description="Xiaoyuan minimal system-tray companion")
     parser.add_argument("--config", default="", help="Path to desktop client config JSON")

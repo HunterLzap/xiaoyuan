@@ -54,6 +54,8 @@ def main(argv: list[str] | None = None) -> int:
         str(ROOT),
         "--collect-submodules",
         "desktop_node",
+        "--collect-data",
+        "certifi",
         "--add-data",
         f"{ASSETS_DIR}{data_sep}desktop_node/assets",
         "--distpath",

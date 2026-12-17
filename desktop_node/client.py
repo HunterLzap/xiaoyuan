@@ -12,7 +12,9 @@ from pathlib import Path
 import platform
 import re
 import socket
+import ssl
 import sys
+from typing import Any
 import time
 
 from .overlay import ScreenOverlayHUD
@@ -458,6 +460,20 @@ async def _controller_loop(
                     return
 
 
+def _build_wss_ssl_context(server: str) -> ssl.SSLContext | None:
+    if not str(server or "").strip().lower().startswith("wss://"):
+        return None
+    try:
+        import certifi
+
+        cafile = certifi.where()
+        if cafile and Path(cafile).is_file():
+            return ssl.create_default_context(cafile=cafile)
+    except Exception:
+        pass
+    return ssl.create_default_context()
+
+
 async def run_node(
     *,
     server: str,
@@ -524,14 +540,17 @@ async def run_node(
             ctrl_task: asyncio.Task | None = None
             try:
                 logger.info("Connecting desktop node [%s / %s] -> %s", resolved_id, adapter.os_name, server)
-                async with websockets.connect(
-                    server,
-                    additional_headers=headers,
-                    proxy=True if use_system_proxy else None,
-                    max_size=8 * 1024 * 1024,
-                    ping_interval=20,
-                    ping_timeout=20,
-                ) as ws:
+                ssl_ctx = _build_wss_ssl_context(server)
+                connect_kwargs: dict[str, Any] = {
+                    "additional_headers": headers,
+                    "proxy": True if use_system_proxy else None,
+                    "max_size": 8 * 1024 * 1024,
+                    "ping_interval": 20,
+                    "ping_timeout": 20,
+                }
+                if ssl_ctx is not None:
+                    connect_kwargs["ssl"] = ssl_ctx
+                async with websockets.connect(server, **connect_kwargs) as ws:
                     backoff = 2.0
                     mode_state["paused"] = False
                     screen = await asyncio.to_thread(adapter.screen_size)
