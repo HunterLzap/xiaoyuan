@@ -1070,7 +1070,13 @@ def supports_native_vision(model_name: str) -> bool:
     lowered = (model_name or "").strip().lower()
     if not lowered:
         return False
-    return lowered.startswith((
+    # Magpie routing groups (e.g. group/desktop-vision or custom group with vision/desktop hint)
+    if lowered.startswith("group/"):
+        return "text-only" not in lowered and "text_only" not in lowered
+    base = lowered.rsplit("/", 1)[-1]
+    if any(token in base for token in ("vision", "-vl", "_vl")):
+        return True
+    return base.startswith((
         "qwen3.5",
         "qwen3.8",
         "qwen4",
@@ -1079,6 +1085,14 @@ def supports_native_vision(model_name: str) -> bool:
         "qwen-vl",
         "qvq",
         "deepseek-v4",
+        "minimax-m4",
+        "hy4-flash",
+        "glm-5",
+        "kimi-k3",
+        "kimi-latest",
+        "mimo-v2.6",
+        "step-5",
+        "doubao-seed-2",
         "gpt-4o",
         "gpt-4.1",
         "gpt-5",
@@ -1088,12 +1102,20 @@ def supports_native_vision(model_name: str) -> bool:
         "gemini",
         "claude-3",
         "claude-4",
-        "kimi-latest",
     ))
 
 
 def _is_bailian_model_name(model_name: str) -> bool:
-    return (model_name or "").strip().lower().startswith(("qwen", "qvq", "deepseek-v4"))
+    lowered = (model_name or "").strip().lower()
+    # Prefixed gateway IDs (e.g. workbuddy/deepseek-v4.1-flash, group/desktop-vision) stay on user's gateway.
+    if "/" in lowered:
+        return False
+    return lowered.startswith(("qwen", "qvq", "deepseek-v4"))
+
+
+def _is_loopback_base_url(base_url: str) -> bool:
+    lowered = (base_url or "").strip().lower()
+    return lowered.startswith(("http://127.0.0.1", "http://localhost", "http://[::1]"))
 
 
 def _has_bailian_key(settings: Settings) -> bool:
@@ -1126,9 +1148,11 @@ def _bailian_planner_copy(config: Settings, model_name: str) -> Settings:
 def build_desktop_planner_config(config: Settings) -> Settings | None:
     """Returns OpenAI-compatible multimodal/text-model Settings for desktop control, or None to keep default."""
     planner = (getattr(config, "desktop_planner_model", "") or "").strip()
-    has_text = bool(config.model.strip() and config.api_key.get_secret_value().strip() and config.base_url.strip())
+    is_local_gateway = _is_loopback_base_url(config.base_url)
+    has_key_or_local = bool(config.api_key.get_secret_value().strip() or is_local_gateway)
+    has_text = bool(config.model.strip() and has_key_or_local and config.base_url.strip())
     if _has_bailian_key(config):
-        if planner and _is_bailian_model_name(planner) and (
+        if planner and _is_bailian_model_name(planner) and not is_local_gateway and (
                 "aliyuncs.com" not in config.base_url.lower()
                 or not has_text
                 or config.voice_mode == "realtime"):
@@ -1140,10 +1164,10 @@ def build_desktop_planner_config(config: Settings) -> Settings | None:
             if not has_text and _has_bailian_key(config):
                 return _bailian_planner_copy(config, planner or "qwen3.5-plus")
             return None
-        if config.api_key.get_secret_value().strip() and config.base_url.strip():
+        if has_key_or_local and config.base_url.strip():
             return config.model_copy(update={"model": planner})
         return _bailian_planner_copy(config, planner) if _has_bailian_key(config) else None
-    if has_text:
+    if has_text or (planner and has_key_or_local and config.base_url.strip()):
         return config.model_copy(update={
             "voice_mode": "pipeline",
             "model": planner or config.model.strip(),

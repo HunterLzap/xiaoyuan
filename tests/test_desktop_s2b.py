@@ -452,3 +452,46 @@ def test_desktop_note_stays_pinned_across_25_rounds_of_compaction():
     assert "填入汇总表" in res.reply
     assert ctx.desktop_note.startswith("[x] 报价已查")
     assert seen_pinned_on_final["ok"] is True
+
+
+def test_magpie_routing_group_and_prefixed_vision_models_stay_on_local_gateway(tmp_path):
+    from backend.app.config import Settings
+    from backend.app.desktop import (
+        build_desktop_planner_config,
+        desktop_planner_uses_direct_vision,
+        supports_native_vision,
+    )
+
+    assert supports_native_vision("workbuddy/deepseek-v4.1-flash") is True
+    assert supports_native_vision("workbuddy/minimax-m4") is True
+    assert supports_native_vision("opencode-zen-free/hy4-flash-free") is True
+    assert supports_native_vision("group/desktop-vision") is True
+    assert supports_native_vision("group/text-only") is False
+
+    # Even with Bailian realtime configured, a Magpie local gateway + prefixed/group planner stays on 127.0.0.1:3425
+    cfg = Settings(
+        _env_file=None,
+        voice_mode="realtime",
+        rt_provider="bailian",
+        rt_api_key="rt-secret",
+        base_url="http://127.0.0.1:3425/v1",
+        api_key="",
+        model="",
+        desktop_planner_model="group/desktop-vision",
+        desktop_enabled=True,
+        usage_log_path=None,
+        history_db_path=tmp_path / "conv.sqlite3",
+        assistant_db_path=tmp_path / "state.sqlite3",
+    )
+    planned = build_desktop_planner_config(cfg)
+    assert planned is not None
+    assert planned.base_url == "http://127.0.0.1:3425/v1"
+    assert planned.model == "group/desktop-vision"
+    assert desktop_planner_uses_direct_vision(cfg) is True
+
+    cfg_wb = cfg.model_copy(update={"desktop_planner_model": "workbuddy/deepseek-v4.1-flash"})
+    planned_wb = build_desktop_planner_config(cfg_wb)
+    assert planned_wb is not None
+    assert planned_wb.base_url == "http://127.0.0.1:3425/v1"
+    assert planned_wb.model == "workbuddy/deepseek-v4.1-flash"
+    assert desktop_planner_uses_direct_vision(cfg_wb) is True
