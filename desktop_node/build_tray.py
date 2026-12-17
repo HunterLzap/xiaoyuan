@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 import platform
+import plistlib
 import shutil
 import subprocess
 import sys
@@ -82,9 +83,17 @@ def main(argv: list[str] | None = None) -> int:
             app_bundle = dist_dir / "XiaoyuanTray.app"
             if not app_bundle.is_dir():
                 raise RuntimeError(f"macOS app bundle was not created: {app_bundle}")
-            subprocess.run(["codesign", "--force", "--deep", "--sign", "-", str(app_bundle)], check=False)
+            info_plist = app_bundle / "Contents" / "Info.plist"
+            if info_plist.is_file():
+                plist_data = plistlib.loads(info_plist.read_bytes())
+                plist_data["LSUIElement"] = True
+                plist_data["CFBundleShortVersionString"] = version
+                plist_data["CFBundleVersion"] = version
+                info_plist.write_bytes(plistlib.dumps(plist_data))
+            subprocess.run(["codesign", "--force", "--deep", "--sign", "-", str(app_bundle)], check=True)
             zip_path = out_dir / f"xiaoyuan-{version}-macos-arm64.zip"
-            _zip_directory(app_bundle, zip_path)
+            # Use macOS native ditto so symlinks, permissions, and codesign metadata stay intact.
+            subprocess.run(["ditto", "-c", "-k", "--keepParent", str(app_bundle), str(zip_path)], check=True)
         elif sys_name == "windows":
             exe_path = dist_dir / "XiaoyuanTray.exe"
             if not exe_path.is_file():
