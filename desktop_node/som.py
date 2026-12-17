@@ -293,3 +293,68 @@ def annotate_screenshot_som(
             return out, True
 
     return image_bytes, False
+
+
+def redact_password_fields(
+    image_bytes: bytes,
+    password_rects: list[dict] | None,
+    *,
+    image_width: int,
+    image_height: int,
+    screen_width: int,
+    screen_height: int,
+    pil_image=None,
+    quality: int = 65,
+) -> tuple[bytes, int, object | None]:
+    """Black out password input rectangles locally before frames leave the machine.
+
+    Returns `(redacted_jpeg_bytes, count, updated_pil_image)`.
+    """
+    if not password_rects or (not image_bytes and pil_image is None):
+        return image_bytes, 0, pil_image
+    if image_width <= 0 or image_height <= 0:
+        return image_bytes, 0, pil_image
+
+    sx = (image_width / float(screen_width)) if screen_width > 0 else 1.0
+    sy = (image_height / float(screen_height)) if screen_height > 0 else 1.0
+    rects: list[tuple[float, float, float, float]] = []
+    for item in password_rects:
+        if not isinstance(item, dict):
+            continue
+        try:
+            cx = float(item["x"]) * sx
+            cy = float(item["y"]) * sy
+            bw = float(item.get("width") or 120.0) * sx
+            bh = float(item.get("height") or 28.0) * sy
+        except (KeyError, TypeError, ValueError):
+            continue
+        if bw < 4.0 or bh < 4.0:
+            continue
+        pad = 3.0
+        x0 = max(0.0, cx - bw / 2.0 - pad)
+        y0 = max(0.0, cy - bh / 2.0 - pad)
+        x1 = min(float(image_width), cx + bw / 2.0 + pad)
+        y1 = min(float(image_height), cy + bh / 2.0 + pad)
+        if x1 - x0 >= 4.0 and y1 - y0 >= 4.0:
+            rects.append((x0, y0, x1, y1))
+
+    if not rects:
+        return image_bytes, 0, pil_image
+
+    if importlib.util.find_spec("PIL") is not None:
+        from io import BytesIO
+        from PIL import Image, ImageDraw
+
+        if pil_image is not None:
+            rgb = pil_image.copy() if pil_image.mode == "RGB" else pil_image.convert("RGB")
+        else:
+            with Image.open(BytesIO(image_bytes)) as img:
+                rgb = img.convert("RGB")
+        draw = ImageDraw.Draw(rgb)
+        for x0, y0, x1, y1 in rects:
+            draw.rectangle([x0, y0, x1, y1], fill=(0, 0, 0))
+        buf = BytesIO()
+        rgb.save(buf, format="JPEG", quality=max(40, min(int(quality), 95)))
+        return buf.getvalue(), len(rects), rgb
+
+    return image_bytes, 0, pil_image

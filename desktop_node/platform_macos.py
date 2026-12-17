@@ -237,6 +237,7 @@ class MacOSDesktopAdapter(DesktopAdapter):
                 "active_window": active,
                 "focused_element": ui.get("focused"),
                 "ui_elements": ui.get("elements") or [],
+                "password_rects": ui.get("password_rects") or [],
             }
             if pil_image is not None:
                 result["_pil_image"] = pil_image

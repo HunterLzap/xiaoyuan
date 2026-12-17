@@ -270,6 +270,10 @@ class _DesktopBaseTool:
         out["som_annotated"] = ingested["som_annotated"]
         out["captured_at"] = ingested["captured_at"]
         out["screenshot_url"] = ingested["screenshot_url"]
+        if "screen_changed" in ingested:
+            out["screen_changed"] = ingested["screen_changed"]
+        if ingested.get("password_fields_redacted"):
+            out["password_fields_redacted"] = ingested["password_fields_redacted"]
         if isinstance(trace, dict) and trace.get("direct_vision"):
             frame = self.hub.latest_vision_frame(conn.node_id)
             if frame is not None:
@@ -431,7 +435,9 @@ class DesktopGuiActionTool(_DesktopBaseTool):
         elif element_index is not None:
             scr_x, scr_y, matched_element = self.hub.resolve_ui_element(conn, int(element_index))
         else:
-            coord_space = step.get("coord_space") or "image"
+            default_space_fn = getattr(self.hub, "default_coord_space", None)
+            default_space = str(default_space_fn()) if callable(default_space_fn) else "image"
+            coord_space = str(step.get("coord_space") or default_space)
             scr_x, scr_y = self.hub.convert_coordinates(conn, x, y, coord_space=coord_space)
         payload: dict = {"action": action, "capture_after": capture_after}
         if scr_x is not None and scr_y is not None:
@@ -448,6 +454,46 @@ class DesktopGuiActionTool(_DesktopBaseTool):
         if step.get("submit") is not None:
             payload["submit"] = bool(step["submit"])
         return payload, scr_x, scr_y, matched_element
+
+    @staticmethod
+    def _action_signature(steps: list[dict], coords: dict | None) -> str:
+        parts = []
+        for s in steps:
+            act = str(s.get("action") or "")
+            keys = "+".join(str(k) for k in (s.get("keys") or ()))
+            el_idx = s.get("element_index")
+            txt = str(s.get("text") or "")[:32]
+            parts.append(f"{act}:{el_idx}:{keys}:{txt}:{s.get('scroll_y')}")
+        c_part = f"@{coords.get('x')},{coords.get('y')}" if isinstance(coords, dict) else ""
+        return "|".join(parts) + c_part
+
+    def _apply_change_feedback(self, conn, out: dict, steps: list[dict]) -> dict:
+        action_names = {str(s.get("action") or "") for s in steps}
+        interactive = bool(action_names - {"wait", "move"})
+        if not interactive or "screen_changed" not in out:
+            return out
+        sig = self._action_signature(steps, out.get("screen_coords"))
+        if out["screen_changed"] is False:
+            prev_sig = getattr(conn, "last_gui_action_sig", "")
+            prev_cnt = int(getattr(conn, "repeat_no_change_count", 0) or 0)
+            streak = (prev_cnt + 1) if (prev_sig == sig) else 1
+            conn.last_gui_action_sig = sig
+            conn.repeat_no_change_count = streak
+            if streak >= 2:
+                out["repeat_no_change_warning"] = True
+                out["next_step_note"] = (
+                    f"警告：已连续 {streak} 次执行相同操作且屏幕与焦点均无变化，请勿重复相同操作或宣称已完成；"
+                    "请更换目标坐标/控件索引、先聚焦目标窗口，或向用户说明当前界面限制。"
+                )
+            else:
+                out["next_step_note"] = (
+                    "注意：本次操作后屏幕画面与焦点未检测到明显变化，请勿直接认定操作已生效；"
+                    "请对照最新画面与 ui_elements 核实目标位置，必要时换用 element_index 或调整坐标。"
+                )
+        else:
+            conn.last_gui_action_sig = sig
+            conn.repeat_no_change_count = 0
+        return out
 
     async def run(self, arguments, *, trace=None):
         batch = arguments.get("actions")
@@ -484,7 +530,8 @@ class DesktopGuiActionTool(_DesktopBaseTool):
             }
             if matched_element is not None:
                 out["matched_element"] = matched_element
-            return self._consume_after_screenshot(conn, out, trace)
+            out = self._consume_after_screenshot(conn, out, trace)
+            return self._apply_change_feedback(conn, out, steps)
 
         # Multi-step batch: validate all steps before firing, only capture screenshot on the final step.
         prepared = [
@@ -523,7 +570,8 @@ class DesktopGuiActionTool(_DesktopBaseTool):
         }
         if last_matched is not None:
             out["matched_element"] = last_matched
-        return self._consume_after_screenshot(conn, out, trace)
+        out = self._consume_after_screenshot(conn, out, trace)
+        return self._apply_change_feedback(conn, out, steps)
 
 
 class DesktopRunCommandTool(_DesktopBaseTool):

@@ -38,6 +38,20 @@ _SAFE_HOTKEYS = frozenset({
     ("ctrl", "tab"), ("ctrl", "shift", "tab"),
 })
 
+# Hard-denied hotkeys: lock screen, log out, force quit, Ctrl+Alt+Delete (never executed).
+_FORBIDDEN_HOTKEYS = frozenset({
+    ("ctrl", "cmd", "q"),
+    ("cmd", "ctrl", "q"),
+    ("cmd", "alt", "esc"),
+    ("cmd", "option", "esc"),
+    ("cmd", "shift", "q"),
+    ("win", "l"),
+    ("meta", "l"),
+    ("ctrl", "alt", "delete"),
+    ("ctrl", "alt", "del"),
+})
+_MAX_DIRECT_TYPE_CHARS = 1000
+
 # Floor rules: risky target element labels or destructive hotkeys must ALWAYS ask.
 _RISKY_LABEL_RE = re.compile(
     r"(?:发送|删除|永久删除|清空|支付|付款|购买|下单|提交订单|确认支付|转账|注销|退出登录|关闭账户"
@@ -48,10 +62,24 @@ _DESTRUCTIVE_HOTKEYS = frozenset({
     ("cmd", "backspace"),
     ("shift", "delete"),
     ("cmd", "q"),
+    ("cmd", "w"),
+    ("ctrl", "w"),
+    ("ctrl", "q"),
+    ("ctrl", "f4"),
     ("alt", "f4"),
+    ("win", "r"),
+    ("meta", "r"),
     ("cmd", "return"),
     ("ctrl", "return"),
+    ("cmd", "enter"),
+    ("ctrl", "enter"),
 })
+_RETURN_KEYS = frozenset({"return", "enter"})
+_TEXT_INPUT_ROLE_RE = re.compile(r"(?:text|edit|document|search|combobox|input|secure)", re.I)
+_CHAT_APP_RE = re.compile(
+    r"(?:wechat|微信|feishu|lark|飞书|dingtalk|钉钉|slack|discord|telegram|messages|信息|mail|邮件|qq|teams|whatsapp)",
+    re.I,
+)
 
 _RISK_QUESTION_INSTRUCTIONS = (
     "Is executing this desktop action right now irreversible and high-risk? "
@@ -96,19 +124,60 @@ def has_newline_text_input(tool_name: str, arguments: dict | None) -> bool:
     return False
 
 
-def has_floor_risk(tool_name: str, arguments: dict | None, *, element_label: str = "") -> str:
+def has_hard_deny(tool_name: str, arguments: dict | None) -> str:
+    """Hard deny rules that are unconditionally refused without asking."""
+    if tool_name != "desktop_gui_action":
+        return ""
+    for step in _iter_gui_steps(arguments):
+        action = str(step.get("action") or "").strip().lower()
+        if action == "hotkey":
+            keys = tuple(str(k).strip().lower() for k in (step.get("keys") or ()) if str(k).strip())
+            if keys in _FORBIDDEN_HOTKEYS:
+                return f"禁止执行系统锁屏/注销/强制退出快捷键({'+'.join(keys)})"
+        if action in {"type_text", "click_and_type"}:
+            text = str(step.get("text") or "")
+            if len(text) > _MAX_DIRECT_TYPE_CHARS:
+                return f"单次逐字输入超过 {_MAX_DIRECT_TYPE_CHARS} 字符，请改用 paste_text 或分段输入"
+    return ""
+
+
+def _is_text_focus(focused_element: dict | None, active_window: dict | None) -> bool:
+    if isinstance(focused_element, dict):
+        role = str(focused_element.get("role") or "")
+        if role and _TEXT_INPUT_ROLE_RE.search(role):
+            return True
+    if isinstance(active_window, dict):
+        win_text = " ".join(str(active_window.get(k) or "") for k in ("app", "process", "title"))
+        if win_text and _CHAT_APP_RE.search(win_text):
+            return True
+    return False
+
+
+def has_floor_risk(
+    tool_name: str,
+    arguments: dict | None,
+    *,
+    element_label: str = "",
+    focused_element: dict | None = None,
+    active_window: dict | None = None,
+) -> str:
     """Hard floor rules that a low decider score may NEVER override."""
     if has_newline_text_input(tool_name, arguments):
         return "文本包含换行符（可能直接触发发送/提交）"
     if element_label and _RISKY_LABEL_RE.search(element_label):
         return f"高风险目标控件({element_label[:32]})"
+    focused_is_pwd = isinstance(focused_element, dict) and bool(focused_element.get("is_password"))
     if tool_name == "desktop_gui_action":
         for step in _iter_gui_steps(arguments):
             action = str(step.get("action") or "").strip().lower()
+            if focused_is_pwd and action in {"type_text", "paste_text", "click_and_type"}:
+                return "当前焦点位于密码输入框"
             if action == "hotkey":
                 keys = tuple(str(k).strip().lower() for k in (step.get("keys") or ()) if str(k).strip())
                 if keys in _DESTRUCTIVE_HOTKEYS:
                     return f"高风险快捷键({'+'.join(keys)})"
+                if len(keys) == 1 and keys[0] in _RETURN_KEYS and _is_text_focus(focused_element, active_window):
+                    return "在输入框或聊天窗口中按回车（可能直接发送消息或提交表单）"
     return ""
 
 

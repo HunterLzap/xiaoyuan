@@ -7,6 +7,7 @@ from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import base64
+import hashlib
 import json
 import logging
 import os
@@ -49,6 +50,48 @@ def match_sensitive_app(app_name: str = "", window_title: str = "", target: str 
     return ""
 
 
+_NORM1000_MODEL_RE = re.compile(r"(?:qwen(?:\d+(?:\.\d+)?)?-?vl|qwen3\.5|qwen3\.8|holo3)", re.I)
+
+
+def default_coord_space_for_model(model_name: str | None) -> str:
+    """Return 'norm1000' for vision models whose native pointing grid is 0..1000."""
+    name = (model_name or "").strip()
+    if name and _NORM1000_MODEL_RE.search(name):
+        return "norm1000"
+    return "image"
+
+
+def _compute_frame_signature(
+    raw_bytes: bytes | None,
+    active_window: dict | None,
+    focused_element: dict | None,
+) -> str:
+    """Compute a lightweight perceptual signature to detect whether a GUI action changed the screen."""
+    win = active_window if isinstance(active_window, dict) else {}
+    foc = focused_element if isinstance(focused_element, dict) else {}
+    meta = "|".join((
+        str(win.get("app") or win.get("process") or ""),
+        str(win.get("title") or ""),
+        str(foc.get("role") or ""),
+        str(foc.get("name") or ""),
+        str(foc.get("value") or "")[:40],
+        str(foc.get("x") or ""),
+        str(foc.get("y") or ""),
+    ))
+    img_sig = ""
+    if raw_bytes:
+        try:
+            from io import BytesIO
+            from PIL import Image
+
+            with Image.open(BytesIO(raw_bytes)) as img:
+                tiny = img.convert("L").resize((24, 16))
+                # Quantize luminance into 16 buckets so tiny sub-pixel / JPEG jitter won't fake a change.
+                quantized = bytes(b >> 4 for b in tiny.tobytes())
+            img_sig = hashlib.sha256(quantized).hexdigest()[:16]
+        except Exception:
+            img_sig = hashlib.sha256(raw_bytes).hexdigest()[:16]
+    return f"{meta}#{img_sig}"
 def normalize_control_mode(raw: str | None, default: str = "confirm") -> str:
     mode = (raw or "").strip().lower()
     return mode if mode in DESKTOP_CONTROL_MODES else default
@@ -113,6 +156,10 @@ class DesktopNodeConnection:
     last_screenshot: dict | None = None
     last_som_screenshot: dict | None = None
     last_ui_elements: list[dict] = field(default_factory=list)
+    last_focused_element: dict | None = None
+    last_frame_sig: str = ""
+    last_gui_action_sig: str = ""
+    repeat_no_change_count: int = 0
 
     def __post_init__(self) -> None:
         if not self.paused:
@@ -358,6 +405,7 @@ def _ingest_screenshot_payload(conn: DesktopNodeConnection, raw_shot: dict) -> d
                 item["height"] = int(elem["height"])
         clean_elements.append(item)
     conn.last_ui_elements = clean_elements.copy()
+    conn.last_focused_element = dict(focused_element) if isinstance(focused_element, dict) else None
     model_elements = [
         {
             "index": item["index"],
@@ -369,6 +417,7 @@ def _ingest_screenshot_payload(conn: DesktopNodeConnection, raw_shot: dict) -> d
         for item in clean_elements
     ]
     captured_at = _utc_now()
+    raw_bytes: bytes | None = None
     if b64:
         with suppress(ValueError, TypeError):
             raw_bytes = base64.b64decode(b64)
@@ -382,6 +431,12 @@ def _ingest_screenshot_payload(conn: DesktopNodeConnection, raw_shot: dict) -> d
                 "active_window": active_window,
                 "captured_at": captured_at,
             }
+    prev_sig = getattr(conn, "last_frame_sig", "") or ""
+    next_sig = _compute_frame_signature(raw_bytes, active_window, focused_element) if (raw_bytes or active_window or focused_element) else ""
+    screen_changed: bool | None = (next_sig != prev_sig) if (prev_sig and next_sig) else None
+    if next_sig:
+        conn.last_frame_sig = next_sig
+    password_fields_redacted = int(shot.get("password_fields_redacted") or 0)
     vision_b64 = som_b64 or b64
     vision_mime = som_mime if som_b64 else mime
     if vision_b64:
@@ -396,7 +451,7 @@ def _ingest_screenshot_payload(conn: DesktopNodeConnection, raw_shot: dict) -> d
         }
     else:
         conn.last_som_screenshot = None
-    return {
+    out_ingested = {
         "active_window": active_window,
         "focused_element": focused_element,
         "screen": {"width": scr_w, "height": scr_h},
@@ -408,6 +463,11 @@ def _ingest_screenshot_payload(conn: DesktopNodeConnection, raw_shot: dict) -> d
         "_vision_b64": vision_b64,
         "_vision_mime": vision_mime,
     }
+    if screen_changed is not None:
+        out_ingested["screen_changed"] = screen_changed
+    if password_fields_redacted > 0:
+        out_ingested["password_fields_redacted"] = password_fields_redacted
+    return out_ingested
 
 
 class DesktopHub:
@@ -692,8 +752,14 @@ class DesktopHub:
         return match_sensitive_app(app_name=app_name, window_title=title, target=target)
 
     def action_context(self, *, node_id: str | None = None, element_index: int | None = None) -> dict:
-        """Return active window, OS, and optional matched UI element label/role for risk checks."""
-        ctx: dict = {"active_window": {}, "os_name": "", "element_label": "", "element_role": ""}
+        """Return active window, OS, focused element, and optional matched UI element label/role for risk checks."""
+        ctx: dict = {
+            "active_window": {},
+            "focused_element": None,
+            "os_name": "",
+            "element_label": "",
+            "element_role": "",
+        }
         if not self.active:
             return ctx
         try:
@@ -705,9 +771,14 @@ class DesktopHub:
         win = win_getter() if callable(win_getter) else {}
         if isinstance(win, dict):
             ctx["active_window"] = dict(win)
+        foc = getattr(conn, "last_focused_element", None)
+        if isinstance(foc, dict):
+            ctx["focused_element"] = dict(foc)
         if element_index is not None:
-            shot = getattr(conn, "last_screenshot", None)
-            elements = shot.get("ui_elements") if isinstance(shot, dict) else None
+            elements = getattr(conn, "last_ui_elements", None)
+            if not isinstance(elements, list) or not elements:
+                shot = getattr(conn, "last_screenshot", None)
+                elements = shot.get("ui_elements") if isinstance(shot, dict) else None
             if isinstance(elements, list):
                 for el in elements:
                     if isinstance(el, dict) and el.get("index") == element_index:
@@ -885,6 +956,20 @@ class DesktopHub:
             err_msg = f"屏幕视觉解析请求失败：{type(error).__name__}"
             self.record_error("desktop_vision_error", err_msg, detail={"model": model})
             return {"vision_analysis": None, "vision_error": err_msg}
+
+    def default_coord_space(self) -> str:
+        """Infer default coordinate space ('norm1000' vs 'image') from the active vision model."""
+        settings: Settings | None = self.settings_getter() if self.settings_getter is not None else None
+        if settings is None:
+            return "image"
+        configured_model = (getattr(settings, "desktop_vision_model", "") or "").strip()
+        if _has_bailian_key(settings) and (
+                settings.voice_mode == "realtime" or not settings.model.strip()
+                or (_is_bailian_model_name(configured_model) and "aliyuncs.com" not in settings.base_url.lower())):
+            model = configured_model or "qwen3-vl-plus"
+        else:
+            model = configured_model or (getattr(settings, "model", "") or "").strip()
+        return default_coord_space_for_model(model)
 
     def convert_coordinates(
         self, conn: DesktopNodeConnection, x: int | None, y: int | None, coord_space: str = "image",

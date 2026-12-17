@@ -2584,3 +2584,121 @@ def test_desktop_node_phase2b2_low_latency_paths(monkeypatch):
         assert r2 is not None and len(r2["elements"]) == 1 and r2["elements"][0]["name"] == "OK"
     finally:
         worker.close()
+
+
+def test_freefall_v030_adopted_safety_redaction_and_coord_improvements(tmp_path, monkeypatch):
+    from io import BytesIO
+    from PIL import Image
+
+    from backend.app.desktop import DesktopHub, DesktopNodeConnection, default_coord_space_for_model
+    from backend.app.desktop_decider import has_floor_risk, has_hard_deny
+    from desktop_node.som import redact_password_fields
+
+    # 1. Password field local blackout
+    img = Image.new("RGB", (200, 100), color=(240, 240, 240))
+    buf = BytesIO()
+    img.save(buf, format="JPEG", quality=90)
+    redacted_bytes, count, redacted_img = redact_password_fields(
+        buf.getvalue(),
+        [{"x": 100, "y": 50, "width": 80, "height": 24}],
+        image_width=200,
+        image_height=100,
+        screen_width=200,
+        screen_height=100,
+        pil_image=img,
+    )
+    assert count == 1 and redacted_bytes and redacted_img is not None
+    with Image.open(BytesIO(redacted_bytes)) as check_img:
+        r, g, b = check_img.getpixel((100, 50))
+        assert r < 15 and g < 15 and b < 15
+        or_, og, ob = check_img.getpixel((10, 10))
+        assert or_ > 200 and og > 200 and ob > 200
+
+    # 2. Hard deny & expanded floor rules
+    assert has_hard_deny("desktop_gui_action", {"action": "hotkey", "keys": ["ctrl", "cmd", "q"]})
+    assert has_hard_deny("desktop_gui_action", {"action": "hotkey", "keys": ["win", "l"]})
+    assert has_hard_deny("desktop_gui_action", {"action": "type_text", "text": "a" * 1001})
+    assert has_floor_risk("desktop_gui_action", {"action": "hotkey", "keys": ["cmd", "w"]})
+    assert has_floor_risk("desktop_gui_action", {"action": "hotkey", "keys": ["ctrl", "w"]})
+    assert has_floor_risk(
+        "desktop_gui_action",
+        {"action": "hotkey", "keys": ["return"]},
+        focused_element={"role": "AXTextField", "name": "输入消息"},
+    )
+    assert has_floor_risk(
+        "desktop_gui_action",
+        {"action": "hotkey", "keys": ["enter"]},
+        active_window={"app": "WeChat", "title": "微信"},
+    )
+    assert has_floor_risk(
+        "desktop_gui_action",
+        {"action": "type_text", "text": "secret"},
+        focused_element={"role": "AXSecureTextField", "is_password": True},
+    )
+
+    # 3. Default norm1000 coordinate space for Qwen3.5 / Qwen3-VL / Holo3
+    assert default_coord_space_for_model("qwen3.5-plus") == "norm1000"
+    assert default_coord_space_for_model("qwen3-vl-plus") == "norm1000"
+    assert default_coord_space_for_model("qwen3.8-max-0902") == "norm1000"
+    assert default_coord_space_for_model("holo3-7b") == "norm1000"
+    assert default_coord_space_for_model("gpt-4o") == "image"
+
+    # 4. No-change detection, repeat streak warning, and automatic norm1000 mapping
+    cfg = _base_settings(tmp_path).model_copy(update={"desktop_vision_model": "qwen3.5-plus"})
+    hub = DesktopHub(path=tmp_path / "desktop_nodes.json", settings_getter=lambda: cfg)
+    same_b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+    rpc_payloads: list[dict] = []
+
+    class _DummyWS:
+        async def send_json(self, _data):
+            return None
+
+        async def close(self, code=1000):
+            return None
+
+    conn = DesktopNodeConnection(
+        ws=_DummyWS(), hub=hub, node_id="mac-nc", name="Mac",  # type: ignore[arg-type]
+        os_name="macos", screen={"width": 1000, "height": 500},
+    )
+
+    async def _fake_rpc(action, params=None, timeout=15.0):
+        rpc_payloads.append(dict(params or {}))
+        return {
+            "ok": True,
+            "action": "click",
+            "after_screenshot": {
+                "image_base64": same_b64,
+                "mime_type": "image/jpeg",
+                "image_width": 200,
+                "image_height": 100,
+                "screen_width": 1000,
+                "screen_height": 500,
+                "active_window": {"app": "Safari", "title": "Home"},
+                "focused_element": {"role": "AXButton", "name": "Go"},
+                "ui_elements": [],
+                "password_fields_redacted": 1,
+            },
+        }
+
+    monkeypatch.setattr(conn, "rpc", _fake_rpc)
+    hub.active["mac-nc"] = conn
+    hub.default_node_id = "mac-nc"
+
+    async def _run_clicks():
+        tool = DesktopGuiActionTool(hub)
+        r1 = await tool.run({"action": "click", "x": 500, "y": 500})
+        assert rpc_payloads[-1]["x"] == 500 and rpc_payloads[-1]["y"] == 250
+        assert r1["password_fields_redacted"] == 1
+        assert "screen_changed" not in r1  # first baseline frame
+
+        r2 = await tool.run({"action": "click", "x": 500, "y": 500})
+        assert r2["screen_changed"] is False
+        assert "未检测到明显变化" in r2["next_step_note"]
+        assert not r2.get("repeat_no_change_warning")
+
+        r3 = await tool.run({"action": "click", "x": 500, "y": 500})
+        assert r3["screen_changed"] is False
+        assert r3.get("repeat_no_change_warning") is True
+        assert "连续 2 次" in r3["next_step_note"]
+
+    asyncio.run(_run_clicks())

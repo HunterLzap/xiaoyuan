@@ -39,21 +39,33 @@ func rectAttr(_ el: AXUIElement) -> CGRect? {
     return nil
 }
 
+func isPasswordEl(_ el: AXUIElement, _ role: String) -> Bool {
+    if role == "AXSecureTextField" { return true }
+    let sub = strAttr(el, kAXSubroleAttribute)
+    return sub == "AXSecureTextField"
+}
+
 func focusSummary(_ appEl: AXUIElement) -> [String: Any]? {
     var fObj: AnyObject?
     guard AXUIElementCopyAttributeValue(appEl, kAXFocusedUIElementAttribute as CFString, &fObj) == .success,
           let fObj = fObj else { return nil }
     let fEl = fObj as! AXUIElement
     let role = strAttr(fEl, kAXRoleAttribute)
+    let isPwd = isPasswordEl(fEl, role)
     let title = strAttr(fEl, kAXTitleAttribute)
     let desc = strAttr(fEl, kAXDescriptionAttribute)
     let ph = strAttr(fEl, kAXPlaceholderValueAttribute)
-    let val = strAttr(fEl, kAXValueAttribute)
+    let val = isPwd ? "" : strAttr(fEl, kAXValueAttribute)
     let name = [title, desc, ph].first(where: { !$0.isEmpty }) ?? ""
     var info: [String: Any] = ["role": role, "name": String(name.prefix(60)), "value": String(val.prefix(120))]
+    if isPwd {
+        info["is_password"] = true
+    }
     if let r = rectAttr(fEl), r.width >= 4 && r.height >= 4 {
         info["x"] = Int(r.midX)
         info["y"] = Int(r.midY)
+        info["width"] = Int(r.width)
+        info["height"] = Int(r.height)
     }
     return info
 }
@@ -65,7 +77,7 @@ if let idx = args.firstIndex(of: "--max"), idx + 1 < args.count, let parsed = In
     maxItems = max(10, min(parsed, 150))
 }
 
-var output: [String: Any] = ["app": "", "focused": NSNull(), "elements": []]
+var output: [String: Any] = ["app": "", "focused": NSNull(), "elements": [], "password_rects": []]
 if let app = NSWorkspace.shared.frontmostApplication {
     output["app"] = app.localizedName ?? ""
     let appEl = AXUIElementCreateApplication(app.processIdentifier)
@@ -73,8 +85,14 @@ if let app = NSWorkspace.shared.frontmostApplication {
     AXUIElementSetAttributeValue(appEl, "AXEnhancedUserInterface" as CFString, kCFBooleanTrue)
 
     let focused = focusSummary(appEl)
+    var pwdRects: [[String: Any]] = []
     if let focused = focused {
         output["focused"] = focused
+        if (focused["is_password"] as? Bool) == true,
+           let fx = focused["x"] as? Int, let fy = focused["y"] as? Int,
+           let fw = focused["width"] as? Int, let fh = focused["height"] as? Int {
+            pwdRects.append(["x": fx, "y": fy, "width": fw, "height": fh])
+        }
     }
     let focusX = (focused?["x"] as? Int) ?? -9999
     let focusY = (focused?["y"] as? Int) ?? -9999
@@ -108,32 +126,40 @@ if let app = NSWorkspace.shared.frontmostApplication {
             let (cur, depth) = queue.removeFirst()
             visited += 1
             let role = strAttr(cur, kAXRoleAttribute)
+            let isPwd = isPasswordEl(cur, role)
             let title = strAttr(cur, kAXTitleAttribute)
             let desc = strAttr(cur, kAXDescriptionAttribute)
             let ph = strAttr(cur, kAXPlaceholderValueAttribute)
-            let val = strAttr(cur, kAXValueAttribute)
+            let val = isPwd ? "" : strAttr(cur, kAXValueAttribute)
             let rawName = [title, desc, ph].first(where: { !$0.isEmpty }) ?? val
             if let r = rectAttr(cur), r.width >= 6 && r.height >= 6 && r.width < 1400 && r.height < 900 && r.midX > 0 && r.midY > 0 {
+                if isPwd {
+                    pwdRects.append(["x": Int(r.midX), "y": Int(r.midY), "width": Int(r.width), "height": Int(r.height)])
+                }
                 let isInput = role.contains("Text") || role.contains("Search") || role == "AXComboBox"
                 let isLabeledCard = role == "AXGroup" && !rawName.isEmpty && r.width >= 24 && r.height >= 18 && r.width <= 760 && r.height <= 160
-                if (interactive.contains(role) || isLabeledCard) && (!rawName.isEmpty || isInput) {
+                if (interactive.contains(role) || isPwd || isLabeledCard) && (!rawName.isEmpty || isInput || isPwd) {
                     let cx = Int(r.midX)
                     let cy = Int(r.midY)
                     let shortName = String(rawName.replacingOccurrences(of: "\n", with: " ").prefix(64))
                     let dedupKey = "\(role)|\(shortName)|\(cx / 8)|\(cy / 8)"
                     if !seen.contains(dedupKey) {
                         seen.insert(dedupKey)
-                        results.append([
+                        var entry: [String: Any] = [
                             "index": results.count,
                             "role": role,
                             "name": shortName,
-                            "value": isInput ? String(val.prefix(80)) : "",
+                            "value": (isInput && !isPwd) ? String(val.prefix(80)) : "",
                             "x": cx,
                             "y": cy,
                             "width": Int(r.width),
                             "height": Int(r.height),
                             "focused": abs(cx - focusX) <= 4 && abs(cy - focusY) <= 4,
-                        ])
+                        ]
+                        if isPwd {
+                            entry["is_password"] = true
+                        }
+                        results.append(entry)
                     }
                 }
             }
@@ -149,6 +175,7 @@ if let app = NSWorkspace.shared.frontmostApplication {
         }
         output["elements"] = results
     }
+    output["password_rects"] = pwdRects
 }
 
 if let data = try? JSONSerialization.data(withJSONObject: output, options: []),
@@ -204,7 +231,7 @@ def _ensure_macos_uitree_binary() -> Path | None:
 
 
 def _inspect_macos_ui(*, focus_only: bool = False, max_elements: int = 70) -> dict:
-    empty = {"app": "", "focused": None, "elements": []}
+    empty = {"app": "", "focused": None, "elements": [], "password_rects": []}
     if os.environ.get("PYTEST_CURRENT_TEST"):
         return empty
     binary = _ensure_macos_uitree_binary()
@@ -223,6 +250,7 @@ def _inspect_macos_ui(*, focus_only: bool = False, max_elements: int = 70) -> di
                 "app": str(data.get("app") or ""),
                 "focused": data.get("focused") if isinstance(data.get("focused"), dict) else None,
                 "elements": data.get("elements") if isinstance(data.get("elements"), list) else [],
+                "password_rects": data.get("password_rects") if isinstance(data.get("password_rects"), list) else [],
             }
     except (OSError, subprocess.SubprocessError, ValueError) as error:
         logger.debug("macos uitree inspect error: %s", error)
@@ -247,12 +275,16 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
     $maxN = 70
     if ($req.max_elements) { $maxN = [Math]::Max(10, [Math]::Min([int]$req.max_elements, 150)) }
     $focusedObj = $null
+    $pwdRects = New-Object System.Collections.ArrayList
     $el = [System.Windows.Automation.AutomationElement]::FocusedElement
     if ($el) {
+        $isPwd = [bool]$el.Current.IsPassword
         $valText = ""
-        $vp = $null
-        if ($el.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp)) {
-            $valText = [string]$vp.Current.Value
+        if (-not $isPwd) {
+            $vp = $null
+            if ($el.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp)) {
+                $valText = [string]$vp.Current.Value
+            }
         }
         $fr = $el.Current.BoundingRectangle
         $focusedObj = @{
@@ -260,9 +292,15 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
             name = ([string]$el.Current.Name).Substring(0, [Math]::Min(60, ([string]$el.Current.Name).Length))
             value = $valText.Substring(0, [Math]::Min(120, $valText.Length))
         }
+        if ($isPwd) { $focusedObj.is_password = $true }
         if (-not [double]::IsInfinity($fr.Width) -and $fr.Width -gt 0) {
             $focusedObj.x = [int][Math]::Round($fr.Left + $fr.Width / 2)
             $focusedObj.y = [int][Math]::Round($fr.Top + $fr.Height / 2)
+            $focusedObj.width = [int][Math]::Round($fr.Width)
+            $focusedObj.height = [int][Math]::Round($fr.Height)
+            if ($isPwd) {
+                [void]$pwdRects.Add(@{ x = $focusedObj.x; y = $focusedObj.y; width = $focusedObj.width; height = $focusedObj.height })
+            }
         }
     }
     $items = New-Object System.Collections.ArrayList
@@ -289,22 +327,31 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
                 $rect = $c.BoundingRectangle
                 if (-not $c.IsOffscreen -and -not [double]::IsInfinity($rect.Width) -and $rect.Width -ge 6 -and $rect.Height -ge 6 -and $rect.Width -lt 1800) {
                     $role = [string]$c.ControlType.ProgrammaticName
+                    $isPwd = [bool]$c.IsPassword
                     $name = ([string]$c.Name) -replace "[\r\n]+", " "
                     $isInput = ($role -like "*Edit*" -or $role -like "*Document*" -or $role -like "*ComboBox*")
                     $valTxt = ""
-                    if ($isInput) {
+                    if ($isInput -and -not $isPwd) {
                         $vp2 = $null
                         if ($cur.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp2)) {
                             $valTxt = [string]$vp2.Current.Value
                         }
                     }
-                    if (($name.Length -gt 0 -or $isInput) -and ($role -match "Button|Edit|Document|Text|ListItem|TreeItem|MenuItem|Hyperlink|TabItem|ComboBox|CheckBox")) {
+                    if ($isPwd) {
+                        [void]$pwdRects.Add(@{
+                            x = [int][Math]::Round($rect.Left + $rect.Width / 2)
+                            y = [int][Math]::Round($rect.Top + $rect.Height / 2)
+                            width = [int][Math]::Round($rect.Width)
+                            height = [int][Math]::Round($rect.Height)
+                        })
+                    }
+                    if (($name.Length -gt 0 -or $isInput -or $isPwd) -and ($role -match "Button|Edit|Document|Text|ListItem|TreeItem|MenuItem|Hyperlink|TabItem|ComboBox|CheckBox" -or $isPwd)) {
                         $cx = [int][Math]::Round($rect.Left + $rect.Width / 2)
                         $cy = [int][Math]::Round($rect.Top + $rect.Height / 2)
                         $sn = $name.Substring(0, [Math]::Min(64, $name.Length))
                         $key = "$role|$sn|$([int]($cx/8))|$([int]($cy/8))"
                         if ($seen.Add($key)) {
-                            [void]$items.Add(@{
+                            $entry = @{
                                 index = $items.Count
                                 role = $role
                                 name = $sn
@@ -314,7 +361,9 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
                                 width = [int][Math]::Round($rect.Width)
                                 height = [int][Math]::Round($rect.Height)
                                 focused = ($el -and $cur -eq $el)
-                            })
+                            }
+                            if ($isPwd) { $entry.is_password = $true }
+                            [void]$items.Add($entry)
                         }
                     }
                 }
@@ -330,7 +379,7 @@ while ($null -ne ($line = [Console]::In.ReadLine())) {
             }
         }
     }
-    $out = @{ app = $appName; focused = $focusedObj; elements = $items } | ConvertTo-Json -Depth 4 -Compress
+    $out = @{ app = $appName; focused = $focusedObj; elements = $items; password_rects = $pwdRects } | ConvertTo-Json -Depth 4 -Compress
     [Console]::Out.WriteLine($out)
     [Console]::Out.Flush()
 }
@@ -439,6 +488,7 @@ class _WindowsUIWorker:
                     "app": str(data.get("app") or ""),
                     "focused": data.get("focused") if isinstance(data.get("focused"), dict) else None,
                     "elements": data.get("elements") if isinstance(data.get("elements"), list) else [],
+                    "password_rects": data.get("password_rects") if isinstance(data.get("password_rects"), list) else [],
                 }
             return None
 
@@ -448,7 +498,7 @@ atexit.register(_WINDOWS_UI_WORKER.close)
 
 
 def _inspect_windows_ui(*, focus_only: bool = False, max_elements: int = 70) -> dict:
-    empty = {"app": "", "focused": None, "elements": []}
+    empty = {"app": "", "focused": None, "elements": [], "password_rects": []}
     if os.environ.get("PYTEST_CURRENT_TEST"):
         return empty
     max_n = max(10, min(int(max_elements), 150))
@@ -465,12 +515,16 @@ try {{
 Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes
 $ErrorActionPreference = 'SilentlyContinue'
 $focusedObj = $null
+$pwdRects = New-Object System.Collections.ArrayList
 $el = [System.Windows.Automation.AutomationElement]::FocusedElement
 if ($el) {{
+    $isPwd = [bool]$el.Current.IsPassword
     $valText = ""
-    $vp = $null
-    if ($el.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp)) {{
-        $valText = [string]$vp.Current.Value
+    if (-not $isPwd) {{
+        $vp = $null
+        if ($el.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp)) {{
+            $valText = [string]$vp.Current.Value
+        }}
     }}
     $fr = $el.Current.BoundingRectangle
     $focusedObj = @{{
@@ -478,9 +532,15 @@ if ($el) {{
         name = ([string]$el.Current.Name).Substring(0, [Math]::Min(60, ([string]$el.Current.Name).Length))
         value = $valText.Substring(0, [Math]::Min(120, $valText.Length))
     }}
+    if ($isPwd) {{ $focusedObj.is_password = $true }}
     if (-not [double]::IsInfinity($fr.Width) -and $fr.Width -gt 0) {{
         $focusedObj.x = [int][Math]::Round($fr.Left + $fr.Width / 2)
         $focusedObj.y = [int][Math]::Round($fr.Top + $fr.Height / 2)
+        $focusedObj.width = [int][Math]::Round($fr.Width)
+        $focusedObj.height = [int][Math]::Round($fr.Height)
+        if ($isPwd) {{
+            [void]$pwdRects.Add(@{{ x = $focusedObj.x; y = $focusedObj.y; width = $focusedObj.width; height = $focusedObj.height }})
+        }}
     }}
 }}
 $items = New-Object System.Collections.ArrayList
@@ -507,22 +567,31 @@ if (-not {focus_flag} -and $el) {{
             $rect = $c.BoundingRectangle
             if (-not $c.IsOffscreen -and -not [double]::IsInfinity($rect.Width) -and $rect.Width -ge 6 -and $rect.Height -ge 6 -and $rect.Width -lt 1800) {{
                 $role = [string]$c.ControlType.ProgrammaticName
+                $isPwd = [bool]$c.IsPassword
                 $name = ([string]$c.Name) -replace "[\\r\\n]+", " "
                 $isInput = ($role -like "*Edit*" -or $role -like "*Document*" -or $role -like "*ComboBox*")
                 $valTxt = ""
-                if ($isInput) {{
+                if ($isInput -and -not $isPwd) {{
                     $vp2 = $null
                     if ($cur.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$vp2)) {{
                         $valTxt = [string]$vp2.Current.Value
                     }}
                 }}
-                if (($name.Length -gt 0 -or $isInput) -and ($role -match "Button|Edit|Document|Text|ListItem|TreeItem|MenuItem|Hyperlink|TabItem|ComboBox|CheckBox")) {{
+                if ($isPwd) {{
+                    [void]$pwdRects.Add(@{{
+                        x = [int][Math]::Round($rect.Left + $rect.Width / 2)
+                        y = [int][Math]::Round($rect.Top + $rect.Height / 2)
+                        width = [int][Math]::Round($rect.Width)
+                        height = [int][Math]::Round($rect.Height)
+                    }})
+                }}
+                if (($name.Length -gt 0 -or $isInput -or $isPwd) -and ($role -match "Button|Edit|Document|Text|ListItem|TreeItem|MenuItem|Hyperlink|TabItem|ComboBox|CheckBox" -or $isPwd)) {{
                     $cx = [int][Math]::Round($rect.Left + $rect.Width / 2)
                     $cy = [int][Math]::Round($rect.Top + $rect.Height / 2)
                     $sn = $name.Substring(0, [Math]::Min(64, $name.Length))
                     $key = "$role|$sn|$([int]($cx/8))|$([int]($cy/8))"
                     if ($seen.Add($key)) {{
-                        [void]$items.Add(@{{
+                        $entry = @{{
                             index = $items.Count
                             role = $role
                             name = $sn
@@ -532,7 +601,9 @@ if (-not {focus_flag} -and $el) {{
                             width = [int][Math]::Round($rect.Width)
                             height = [int][Math]::Round($rect.Height)
                             focused = ($el -and $cur -eq $el)
-                        }})
+                        }}
+                        if ($isPwd) {{ $entry.is_password = $true }}
+                        [void]$items.Add($entry)
                     }}
                 }}
             }}
@@ -548,7 +619,7 @@ if (-not {focus_flag} -and $el) {{
         }}
     }}
 }}
-@{{ app = $appName; focused = $focusedObj; elements = $items }} | ConvertTo-Json -Depth 4 -Compress
+@{{ app = $appName; focused = $focusedObj; elements = $items; password_rects = $pwdRects }} | ConvertTo-Json -Depth 4 -Compress
 '''
     try:
         run_kwargs: dict = {
@@ -572,6 +643,7 @@ if (-not {focus_flag} -and $el) {{
                 "app": str(data.get("app") or ""),
                 "focused": data.get("focused") if isinstance(data.get("focused"), dict) else None,
                 "elements": data.get("elements") if isinstance(data.get("elements"), list) else [],
+                "password_rects": data.get("password_rects") if isinstance(data.get("password_rects"), list) else [],
             }
     except (OSError, subprocess.SubprocessError, ValueError) as error:
         logger.debug("windows uitree inspect error: %s", error)
@@ -584,4 +656,4 @@ def inspect_ui_tree(*, os_name: str | None = None, focus_only: bool = False, max
         return _inspect_macos_ui(focus_only=focus_only, max_elements=max_elements)
     if target_os == "windows":
         return _inspect_windows_ui(focus_only=focus_only, max_elements=max_elements)
-    return {"app": "", "focused": None, "elements": []}
+    return {"app": "", "focused": None, "elements": [], "password_rects": []}

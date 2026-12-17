@@ -303,6 +303,7 @@ class WindowsDesktopAdapter(DesktopAdapter):
                 "active_window": active,
                 "focused_element": ui.get("focused"),
                 "ui_elements": ui.get("elements") or [],
+                "password_rects": ui.get("password_rects") or [],
                 "_pil_image": pil_image,
             }
 
@@ -363,6 +364,7 @@ class WindowsDesktopAdapter(DesktopAdapter):
             "active_window": active,
             "focused_element": ui.get("focused"),
             "ui_elements": ui.get("elements") or [],
+            "password_rects": ui.get("password_rects") or [],
         }
 
     def clipboard_get(self) -> dict[str, str]:

@@ -19,7 +19,7 @@ import time
 
 from .overlay import ScreenOverlayHUD
 from .platform_base import DesktopAdapter, DesktopRpcError
-from .som import annotate_screenshot_som
+from .som import annotate_screenshot_som, redact_password_fields
 
 logger = logging.getLogger("desktop_node")
 
@@ -95,16 +95,39 @@ def _capture_som_screenshot(adapter: DesktopAdapter, params: dict | None = None)
         quality=int(opts.get("quality") or 65),
     )
     pil_image = shot.pop("_pil_image", None) if isinstance(shot, dict) else None
+    password_rects = shot.pop("password_rects", None) if isinstance(shot, dict) else None
+    img_w = int(shot.get("image_width") or shot.get("width") or 0)
+    img_h = int(shot.get("image_height") or shot.get("height") or 0)
+    scr_w = int(shot.get("screen_width") or 0)
+    scr_h = int(shot.get("screen_height") or 0)
+    if password_rects and (shot.get("image_base64") or pil_image is not None):
+        try:
+            raw_bytes = b"" if pil_image is not None else base64.b64decode(shot["image_base64"])
+            redacted_bytes, redacted_count, pil_image = redact_password_fields(
+                raw_bytes,
+                password_rects,
+                image_width=img_w,
+                image_height=img_h,
+                screen_width=scr_w,
+                screen_height=scr_h,
+                pil_image=pil_image,
+                quality=int(opts.get("quality") or 65),
+            )
+            if redacted_count > 0:
+                shot["image_base64"] = base64.b64encode(redacted_bytes).decode("ascii")
+                shot["password_fields_redacted"] = redacted_count
+        except Exception as err:
+            logger.debug("password_redact_skipped err=%s", type(err).__name__)
     if opts.get("som", True) and (shot.get("image_base64") or pil_image is not None) and shot.get("ui_elements"):
         try:
             raw_bytes = b"" if pil_image is not None else base64.b64decode(shot["image_base64"])
             som_bytes, annotated = annotate_screenshot_som(
                 raw_bytes,
                 shot["ui_elements"],
-                image_width=int(shot.get("image_width") or shot.get("width") or 0),
-                image_height=int(shot.get("image_height") or shot.get("height") or 0),
-                screen_width=int(shot.get("screen_width") or 0),
-                screen_height=int(shot.get("screen_height") or 0),
+                image_width=img_w,
+                image_height=img_h,
+                screen_width=scr_w,
+                screen_height=scr_h,
                 pil_image=pil_image,
             )
             if annotated:

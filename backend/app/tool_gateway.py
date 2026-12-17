@@ -10,7 +10,7 @@ from typing import Any
 from uuid import UUID, uuid4
 
 from .audit_store import redact_value
-from .desktop_decider import has_floor_risk, is_fast_safe_desktop_action
+from .desktop_decider import has_floor_risk, has_hard_deny, is_fast_safe_desktop_action
 from .llm import ProviderError
 
 _WAKE_PREFIX_RE = re.compile(r"^(?:(?:小?(?:塔|太)[菲妃]|小?菲|taffy)[，,、\s]*)+", re.I)
@@ -572,9 +572,18 @@ class ToolGateway:
                         raw_ctx = self.desktop_context_getter()
                     if isinstance(raw_ctx, dict):
                         action_ctx = raw_ctx
+                hard_deny = has_hard_deny(name, arguments)
+                if hard_deny:
+                    raise ProviderError(403, "desktop_action_denied", hard_deny)
                 element_label = str(action_ctx.get("element_label") or "")
                 element_role = str(action_ctx.get("element_role") or "")
-                floor_hit = has_floor_risk(name, arguments, element_label=element_label)
+                floor_hit = has_floor_risk(
+                    name,
+                    arguments,
+                    element_label=element_label,
+                    focused_element=action_ctx.get("focused_element"),
+                    active_window=action_ctx.get("active_window"),
+                )
                 if callable(self.sensitive_guardrail_checker):
                     target_parts = []
                     if isinstance(arguments, dict):
