@@ -59,6 +59,7 @@ class Settings(BaseSettings):
     desktop_enabled: bool = False
     desktop_vision_model: str = Field(default="", max_length=200)
     desktop_planner_model: str = Field(default="", max_length=200)
+    desktop_planner_base_url: str = Field(default="", max_length=500)
     input_price_per_million: Decimal | None = Field(default=None, ge=0)
     output_price_per_million: Decimal | None = Field(default=None, ge=0)
     currency: str = "CNY"

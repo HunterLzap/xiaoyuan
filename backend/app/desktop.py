@@ -1148,6 +1148,22 @@ def _bailian_planner_copy(config: Settings, model_name: str) -> Settings:
 def build_desktop_planner_config(config: Settings) -> Settings | None:
     """Returns OpenAI-compatible multimodal/text-model Settings for desktop control, or None to keep default."""
     planner = (getattr(config, "desktop_planner_model", "") or "").strip()
+    custom_base_url = (getattr(config, "desktop_planner_base_url", "") or "").strip()
+    if custom_base_url and planner:
+        from pydantic import SecretStr
+        is_local_custom = _is_loopback_base_url(custom_base_url)
+        key = config.api_key if config.api_key.get_secret_value().strip() else (
+            SecretStr("local-gateway") if is_local_custom else config.api_key
+        )
+        return config.model_copy(update={
+            "voice_mode": "pipeline",
+            "provider": "magpie" if is_local_custom else (config.provider or "custom"),
+            "base_url": custom_base_url,
+            "api_key": key,
+            "model": planner,
+            "input_price_per_million": None,
+            "output_price_per_million": None,
+        })
     is_local_gateway = _is_loopback_base_url(config.base_url)
     has_key_or_local = bool(config.api_key.get_secret_value().strip() or is_local_gateway)
     has_text = bool(config.model.strip() and has_key_or_local and config.base_url.strip())
@@ -1168,8 +1184,13 @@ def build_desktop_planner_config(config: Settings) -> Settings | None:
             return config.model_copy(update={"model": planner})
         return _bailian_planner_copy(config, planner) if _has_bailian_key(config) else None
     if has_text or (planner and has_key_or_local and config.base_url.strip()):
+        from pydantic import SecretStr
+        key = config.api_key if config.api_key.get_secret_value().strip() else (
+            SecretStr("local-gateway") if is_local_gateway else config.api_key
+        )
         return config.model_copy(update={
             "voice_mode": "pipeline",
+            "api_key": key,
             "model": planner or config.model.strip(),
             "input_price_per_million": None,
             "output_price_per_million": None,

@@ -28,6 +28,7 @@ BUSINESS_STATE_FIELDS = frozenset({
     "desktop_enabled",
     "desktop_vision_model",
     "desktop_planner_model",
+    "desktop_planner_base_url",
     "tts_rate",
     "tts_pitch",
     "system_prompt",

@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError, f
 
 from . import voices
 from .ack_cache import ack_cache_status
+from .api_requests import validate_url
 from .config import ROOT, Settings
 from .llm import ProviderError
 from .tts import CLONE_MODEL
@@ -23,7 +24,7 @@ _REALTIME_ADVANCED_FIELDS = (
 )
 _OPTIONAL_CONNECTION_FIELDS = (
     "base_url", "tts_base_url", "tts_use_text_connection", "asr_use_text_connection",
-    "desktop_vision_model", "desktop_planner_model", *_REALTIME_ADVANCED_FIELDS,
+    "desktop_vision_model", "desktop_planner_model", "desktop_planner_base_url", *_REALTIME_ADVANCED_FIELDS,
 )
 
 
@@ -52,6 +53,7 @@ class CapabilitySettingsUpdate(BaseModel):
     desktop_enabled: bool | None = None
     desktop_vision_model: str | None = Field(default=None, max_length=200)
     desktop_planner_model: str | None = Field(default=None, max_length=200)
+    desktop_planner_base_url: str | None = Field(default=None, max_length=500)
 
 
 class TTSSettingsUpdate(BaseModel):
@@ -112,11 +114,22 @@ class ConnectionsUpdate(BaseModel):
     tts_timeout_seconds: float = Field(default=60, gt=0, le=120)
     desktop_vision_model: str | None = Field(default=None, max_length=200)
     desktop_planner_model: str | None = Field(default=None, max_length=200)
+    desktop_planner_base_url: str | None = Field(default=None, max_length=500)
 
     @field_validator("desktop_vision_model", "desktop_planner_model")
     @classmethod
     def strip_desktop_model(cls, value: str | None) -> str | None:
         return value.strip() if value is not None else None
+
+    @field_validator("desktop_planner_base_url")
+    @classmethod
+    def check_desktop_planner_base_url(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        if not cleaned:
+            return ""
+        return validate_url(cleaned)
 
 
 class AssistantUpdate(BaseModel):
@@ -210,6 +223,7 @@ def public_settings(settings: Settings) -> dict:
         "desktop_enabled": settings.desktop_enabled,
         "desktop_vision_model": settings.desktop_vision_model,
         "desktop_planner_model": settings.desktop_planner_model,
+        "desktop_planner_base_url": settings.desktop_planner_base_url,
         "selected_tool_ids": settings.selected_tool_ids if settings.selected_tool_ids is not None else [],
         "selected_kb_ids": settings.selected_kb_ids if settings.selected_kb_ids is not None else [],
         "active_model": settings.active_model,
@@ -270,7 +284,7 @@ class SettingsStore:
                 if getattr(update, extra, None) is None:
                     updates.pop(extra, None)
         if isinstance(update, CapabilitySettingsUpdate):
-            for extra in ("embedding_enabled", "desktop_enabled", "desktop_vision_model", "desktop_planner_model"):
+            for extra in ("embedding_enabled", "desktop_enabled", "desktop_vision_model", "desktop_planner_model", "desktop_planner_base_url"):
                 if getattr(update, extra, None) is None:
                     updates.pop(extra, None)
         if isinstance(update, ConnectionsUpdate):
@@ -322,7 +336,7 @@ class SettingsStore:
                 if getattr(update, extra, None) is None:
                     managed.discard(extra)
         if isinstance(update, CapabilitySettingsUpdate):
-            for extra in ("embedding_enabled", "desktop_enabled", "desktop_vision_model", "desktop_planner_model"):
+            for extra in ("embedding_enabled", "desktop_enabled", "desktop_vision_model", "desktop_planner_model", "desktop_planner_base_url"):
                 if getattr(update, extra, None) is None:
                     managed.discard(extra)
         if isinstance(update, (ConnectionsUpdate, CapabilitySettingsUpdate, AssistantUpdate, AssistantSelectionUpdate)):

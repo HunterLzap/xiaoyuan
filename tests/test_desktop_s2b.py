@@ -479,6 +479,7 @@ def test_magpie_routing_group_and_prefixed_vision_models_stay_on_local_gateway(t
         model="",
         desktop_planner_model="group/desktop-vision",
         desktop_enabled=True,
+        public_origin="",
         usage_log_path=None,
         history_db_path=tmp_path / "conv.sqlite3",
         assistant_db_path=tmp_path / "state.sqlite3",
@@ -495,3 +496,71 @@ def test_magpie_routing_group_and_prefixed_vision_models_stay_on_local_gateway(t
     assert planned_wb.base_url == "http://127.0.0.1:3425/v1"
     assert planned_wb.model == "workbuddy/deepseek-v4.1-flash"
     assert desktop_planner_uses_direct_vision(cfg_wb) is True
+
+    # Independent desktop_planner_base_url overrides Bailian without touching main text/realtime base_url
+    cfg_custom = Settings(
+        _env_file=None,
+        voice_mode="realtime",
+        rt_provider="bailian",
+        rt_api_key="rt-secret",
+        base_url="https://tokendance.space/gateway/v1",
+        api_key="td-secret",
+        model="deepseek-flash-latest",
+        desktop_planner_model="group/desktop-vision",
+        desktop_planner_base_url="http://127.0.0.1:3425/v1",
+        desktop_enabled=True,
+        public_origin="",
+        usage_log_path=None,
+        history_db_path=tmp_path / "conv2.sqlite3",
+        assistant_db_path=tmp_path / "state2.sqlite3",
+    )
+    planned_custom = build_desktop_planner_config(cfg_custom)
+    assert planned_custom is not None
+    assert planned_custom.base_url == "http://127.0.0.1:3425/v1"
+    assert planned_custom.model == "group/desktop-vision"
+    assert not planned_custom.missing_config
+    assert desktop_planner_uses_direct_vision(cfg_custom) is True
+
+    # End-to-end FastAPI save + reload + test endpoint check
+    from fastapi.testclient import TestClient
+    from backend.app.llm import Completion
+    from backend.app.main import create_app
+    from backend.app.settings_store import SettingsStore
+
+    class _StreamTestProvider:
+        async def complete(self, messages, **_kw):
+            return Completion("OK", None, "stop")
+
+        async def complete_stream(self, messages, tools=None):
+            yield "OK"
+            yield Completion("OK", None, "stop")
+
+        async def close(self):
+            return None
+
+    app = create_app(
+        cfg_custom.model_copy(update={"desktop_planner_model": "", "desktop_planner_base_url": ""}),
+        settings_store=SettingsStore(tmp_path / ".env"),
+        provider_factory=lambda _c: _StreamTestProvider(),
+    )
+    with TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 50000)) as client:
+        headers = {"X-Local-Settings": "1", "Origin": "http://127.0.0.1"}
+        put_res = client.put("/api/settings/connections", headers=headers, json={
+            "desktop_planner_model": "group/desktop-vision",
+            "desktop_planner_base_url": "http://127.0.0.1:3425/v1",
+        })
+        assert put_res.status_code == 200, put_res.text
+        saved = client.get("/api/settings").json()
+        assert saved["desktop_planner_model"] == "group/desktop-vision"
+        assert saved["desktop_planner_base_url"] == "http://127.0.0.1:3425/v1"
+
+        test_res = client.post("/api/settings/desktop-model/test", headers=headers, json={
+            "desktop_planner_model": "group/desktop-vision",
+            "desktop_planner_base_url": "http://127.0.0.1:3425/v1",
+        })
+        assert test_res.status_code == 200, test_res.text
+        body = test_res.json()
+        assert body["ok"] is True
+        assert body["model"] == "group/desktop-vision"
+        assert body["native_vision"] is True
+        assert body["reply"] == "OK"

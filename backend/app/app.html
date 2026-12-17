@@ -382,7 +382,8 @@
           <option value="qwen3-vl-plus">qwen3-vl-plus</option>
           <option value="__manual__">手动填写模型 ID…</option>
         </select><button id="desktop-model-test" type="button" class="btn-soft sm">测试</button></div>
-        <input id="desktop_planner_model" maxlength="200" autocomplete="off" placeholder="输入模型 ID" hidden>
+        <input id="desktop_planner_model" maxlength="200" autocomplete="off" placeholder="输入模型 ID（如 group/desktop-vision）" hidden>
+        <input id="desktop_planner_base_url" type="url" maxlength="500" autocomplete="off" placeholder="自定义接口地址（选填，如 http://127.0.0.1:3425/v1）" hidden>
         <p id="desktop-model-test-result" class="small-note" role="status" aria-live="polite" hidden></p>
       </div>
       <details class="api-disclosure" hidden><summary><span>更多模型选项</span><svg class="disclosure-chevron" aria-hidden="true"><use href="#i-chevron"/></svg></summary><div class="api-group">

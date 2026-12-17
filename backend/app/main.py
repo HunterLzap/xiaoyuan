@@ -79,6 +79,7 @@ class AckGenerationRequest(BaseModel):
 
 class DesktopModelTestRequest(BaseModel):
     desktop_planner_model: str | None = Field(default=None, max_length=200)
+    desktop_planner_base_url: str | None = Field(default=None, max_length=500)
 
 
 def create_app(settings: Settings | None = None, provider: ChatProvider | None = None,
@@ -1369,14 +1370,23 @@ def create_app(settings: Settings | None = None, provider: ChatProvider | None =
 
     @app.post("/api/settings/desktop-model/test")
     async def test_desktop_model(body: DesktopModelTestRequest):
-        from .desktop import build_desktop_planner_config, supports_native_vision
+        from .desktop import _is_loopback_base_url, build_desktop_planner_config, supports_native_vision
         base = app.state.service.settings
+        custom_url = (
+            base.desktop_planner_base_url
+            if body.desktop_planner_base_url is None
+            else body.desktop_planner_base_url.strip()
+        )
+        if custom_url:
+            from .api_requests import validate_url
+            custom_url = validate_url(custom_url)
         candidate = base.model_copy(update={
             "desktop_planner_model": (
                 base.desktop_planner_model
                 if body.desktop_planner_model is None
                 else body.desktop_planner_model.strip()
             ),
+            "desktop_planner_base_url": custom_url,
         })
         planner_cfg = build_desktop_planner_config(candidate)
         if planner_cfg is None or planner_cfg.missing_config:
@@ -1385,10 +1395,21 @@ def create_app(settings: Settings | None = None, provider: ChatProvider | None =
         started = time.monotonic()
         try:
             messages = [{"role": "user", "content": "请只回复：OK"}]
-            if isinstance(adapter, OpenAICompatibleProvider):
+            if isinstance(adapter, OpenAICompatibleProvider) and _is_loopback_base_url(planner_cfg.base_url):
+                reply_chunks: list[str] = []
+                result = None
+                async for item in adapter.complete_stream(messages, tools=None):
+                    if isinstance(item, str):
+                        reply_chunks.append(item)
+                    else:
+                        result = item
+                reply_text = (result.reply if result is not None and result.reply else "".join(reply_chunks)).strip()
+            elif isinstance(adapter, OpenAICompatibleProvider):
                 result = await adapter.complete(messages, disable_thinking=True)
+                reply_text = (result.reply or "").strip()
             else:
                 result = await adapter.complete(messages)
+                reply_text = (result.reply or "").strip()
         finally:
             await adapter.close()
         return {
@@ -1397,7 +1418,7 @@ def create_app(settings: Settings | None = None, provider: ChatProvider | None =
             "provider": planner_cfg.provider,
             "native_vision": supports_native_vision(planner_cfg.model),
             "latency_ms": int((time.monotonic() - started) * 1000),
-            "reply": (result.reply or "").strip()[:80],
+            "reply": reply_text[:80],
         }
 
     @app.post("/api/settings/models")

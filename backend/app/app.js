@@ -1054,7 +1054,10 @@ const DESKTOP_PLANNER_PRESETS = [
 function isNativeVisionModel(modelName) {
   const lowered = (modelName || "").trim().toLowerCase();
   if (!lowered) return false;
-  return ["qwen3.5","qwen3.8","qwen4","qwen3-vl","qwen2.5-vl","qwen-vl","qvq","deepseek-v4","gpt-4o","gpt-4.1","gpt-5","o1","o3","o4","gemini","claude-3","claude-4","kimi-latest"].some(p => lowered.startsWith(p));
+  if (lowered.startsWith("group/")) return !lowered.includes("text-only") && !lowered.includes("text_only");
+  const base = lowered.includes("/") ? lowered.slice(lowered.lastIndexOf("/") + 1) : lowered;
+  if (base.includes("vision") || base.includes("-vl") || base.includes("_vl")) return true;
+  return ["qwen3.5","qwen3.8","qwen4","qwen3-vl","qwen2.5-vl","qwen-vl","qvq","deepseek-v4","minimax-m4","hy4-flash","glm-5","kimi-k3","kimi-latest","mimo-v2.6","step-5","doubao-seed-2","gpt-4o","gpt-4.1","gpt-5","o1","o3","o4","gemini","claude-3","claude-4"].some(p => base.startsWith(p));
 }
 function selectedDesktopPlannerModel() {
   const preset = el("desktop-planner-preset");
@@ -1062,21 +1065,28 @@ function selectedDesktopPlannerModel() {
   return el("desktop_planner_model")?.value?.trim() || "";
 }
 function desktopModelsPayload() {
+  const preset = el("desktop-planner-preset");
+  const manual = preset && preset.value === "__manual__";
   return {
     desktop_planner_model: selectedDesktopPlannerModel(),
+    desktop_planner_base_url: manual ? (el("desktop_planner_base_url")?.value?.trim() || "") : "",
     desktop_vision_model: el("desktop_vision_model").value.trim(),
   };
 }
-function syncDesktopPlannerPreset(value) {
+function syncDesktopPlannerPreset(value, baseUrl = "") {
   const clean = (value || "").trim();
+  const cleanUrl = (baseUrl || "").trim();
   el("desktop_planner_model").value = clean;
+  if (el("desktop_planner_base_url")) el("desktop_planner_base_url").value = cleanUrl;
   const preset = el("desktop-planner-preset");
-  if (DESKTOP_PLANNER_PRESETS.includes(clean)) {
+  if (DESKTOP_PLANNER_PRESETS.includes(clean) && !cleanUrl) {
     preset.value = clean;
     el("desktop_planner_model").hidden = true;
+    if (el("desktop_planner_base_url")) el("desktop_planner_base_url").hidden = true;
   } else {
     preset.value = "__manual__";
     el("desktop_planner_model").hidden = false;
+    if (el("desktop_planner_base_url")) el("desktop_planner_base_url").hidden = false;
   }
 }
 function resolveDesktopModelState() {
@@ -1485,7 +1495,7 @@ function applyConfig(data, preserve = false) {
     el("desktop-model-test-result").textContent = "";
     el("desktop-model-test-result").dataset.kind = "";
   }
-  syncDesktopPlannerPreset(data.desktop_planner_model || "");
+  syncDesktopPlannerPreset(data.desktop_planner_model || "", data.desktop_planner_base_url || "");
   el("desktop_vision_model").value = data.desktop_vision_model || "";
   capabilityState.selectionSupported = Array.isArray(data.selected_tool_ids) || Array.isArray(data.selected_kb_ids);
   capabilityState.selectedTools = Array.isArray(data.selected_tool_ids) ? data.selected_tool_ids.slice() : [];
@@ -2205,18 +2215,25 @@ el("desktop-planner-preset").addEventListener("change", () => {
   const picked = el("desktop-planner-preset").value;
   if (picked === "__manual__") {
     el("desktop_planner_model").hidden = false;
+    if (el("desktop_planner_base_url")) el("desktop_planner_base_url").hidden = false;
     if (DESKTOP_PLANNER_PRESETS.includes(el("desktop_planner_model").value.trim())) el("desktop_planner_model").value = "";
     el("desktop_planner_model").focus();
   } else {
     el("desktop_planner_model").value = picked;
     el("desktop_planner_model").hidden = true;
+    if (el("desktop_planner_base_url")) {
+      el("desktop_planner_base_url").value = "";
+      el("desktop_planner_base_url").hidden = true;
+    }
   }
   if (el("desktop-model-test-result")) el("desktop-model-test-result").hidden = true;
   updateModelOverview(); dirty(); notice();
 });
-el("desktop_planner_model").addEventListener("input", () => {
-  if (el("desktop-model-test-result")) el("desktop-model-test-result").hidden = true;
-});
+for (const id of ["desktop_planner_model", "desktop_planner_base_url"]) {
+  el(id)?.addEventListener("input", () => {
+    if (el("desktop-model-test-result")) el("desktop-model-test-result").hidden = true;
+  });
+}
 el("desktop-model-test").addEventListener("click", async () => {
   const btn = el("desktop-model-test"), out = el("desktop-model-test-result");
   if (!btn || !out || btn.disabled) return;
@@ -2225,6 +2242,7 @@ el("desktop-model-test").addEventListener("click", async () => {
   try {
     const res = await request("/api/settings/desktop-model/test", "POST", {
       desktop_planner_model: el("desktop_planner_model").value.trim(),
+      desktop_planner_base_url: el("desktop_planner_base_url")?.value?.trim() || "",
     });
     const visionTag = res.native_vision ? "原生视觉" : "需视觉备用";
     const tail = res.reply ? `：${res.reply}` : "";
