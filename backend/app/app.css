@@ -287,6 +287,7 @@ dialog { border:1px solid var(--border); border-radius:12px; background:var(--bg
 dialog::backdrop { background:rgb(0 0 0 / .35); }
 dialog h2 { font-size:18px; }
 dialog p { font-size:13px; color:var(--muted); margin:12px 0 24px; }
+.app-confirm-dialog p { white-space:pre-line; line-height:1.65; overflow-wrap:anywhere; }
 .dialog-actions { display:flex; justify-content:flex-end; gap:10px; }
 .sidebar-overlay { display:none; }
 body.sidebar-collapsed .app-shell { grid-template-columns:minmax(0,1fr); }

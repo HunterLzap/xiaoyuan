@@ -894,5 +894,15 @@
     <div class="slim-block-head"><h2 id="mcp-tools-dialog-title">工具权限</h2><button id="mcp-tools-close" type="button" class="icon-button" aria-label="关闭"><svg aria-hidden="true"><use href="#i-close"/></svg></button></div>
     <div id="mcp-tools-dialog-list" class="slim-list"></div>
   </dialog>
+  <dialog id="app-confirm-dialog" class="app-confirm-dialog" aria-labelledby="app-confirm-title" aria-describedby="app-confirm-message">
+    <form method="dialog">
+      <h2 id="app-confirm-title">确认操作</h2>
+      <p id="app-confirm-message"></p>
+      <div class="dialog-actions">
+        <button id="app-confirm-cancel" type="submit" class="secondary-button" value="cancel">取消</button>
+        <button id="app-confirm-ok" type="submit" class="primary-button" value="confirm">确定</button>
+      </div>
+    </form>
+  </dialog>
 </body>
 </html>

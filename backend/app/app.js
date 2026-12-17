@@ -26,6 +26,49 @@ window.addEventListener("pywebviewready", _markDesktopShell, { once: true });
 const appPath = window.assistantPaths.path;
 const appFetch = window.assistantPaths.fetch;
 const el = id => document.getElementById(id);
+let appConfirmResolver = null;
+function appConfirm(options) {
+  const opts = typeof options === "string" ? { message: options } : (options || {});
+  const dlg = el("app-confirm-dialog");
+  if (!dlg || typeof dlg.showModal !== "function") {
+    return Promise.resolve(window.confirm(opts.message || opts.title || "确认继续？"));
+  }
+  if (appConfirmResolver) {
+    const prev = appConfirmResolver;
+    appConfirmResolver = null;
+    if (dlg.open) dlg.close("cancel");
+    prev(false);
+  }
+  const titleEl = el("app-confirm-title");
+  const msgEl = el("app-confirm-message");
+  const okBtn = el("app-confirm-ok");
+  const cancelBtn = el("app-confirm-cancel");
+  titleEl.textContent = opts.title || (opts.danger ? "确认删除" : "确认操作");
+  msgEl.textContent = opts.message || "";
+  msgEl.hidden = !msgEl.textContent;
+  cancelBtn.textContent = opts.cancelText || "取消";
+  okBtn.textContent = opts.confirmText || (opts.danger ? "删除" : "确定");
+  okBtn.className = opts.danger ? "danger-button" : "primary-button";
+  return new Promise(resolve => {
+    appConfirmResolver = resolve;
+    dlg.returnValue = "cancel";
+    const onClose = () => {
+      dlg.removeEventListener("close", onClose);
+      dlg.removeEventListener("click", onBackdropClick);
+      const done = appConfirmResolver;
+      appConfirmResolver = null;
+      if (done) done(dlg.returnValue === "confirm");
+    };
+    const onBackdropClick = event => {
+      if (event.target === dlg) dlg.close("cancel");
+    };
+    dlg.addEventListener("close", onClose);
+    dlg.addEventListener("click", onBackdropClick);
+    dlg.showModal();
+    (opts.danger ? cancelBtn : okBtn).focus();
+  });
+}
+window.appConfirm = appConfirm;
 const state = { loaded:false, configured:false, busy:false, view:"chat", sessions:[], active:null, detail:null, pending:null, pendingSteps:[], pendingText:"", failure:null, m5stackEnabled:true, useKnowledge:false, pendingKnowledge:false };
 const configIds = ["provider", "base_url", "model", "models_protocol"];
 const realtimeAdvancedDefaults = {
@@ -261,7 +304,7 @@ el("session-select-all")?.addEventListener("change", () => {
 el("session-bulk-delete")?.addEventListener("click", async () => {
   const ids = Array.from(selectedSessionIds);
   if (!ids.length || state.busy) return;
-  if (!confirm(`确定删除选中的 ${ids.length} 段对话？删除后无法恢复。`)) return;
+  if (!(await appConfirm({ title: "删除对话", message: `确定删除选中的 ${ids.length} 段对话？删除后无法恢复。`, confirmText: "删除", danger: true }))) return;
   busy(true);
   try {
     const results = await Promise.allSettled(ids.map(id => request(`/sessions/${encodeURIComponent(id)}`, "DELETE")));
@@ -1196,7 +1239,7 @@ function restoreSavedProfileForCurrentTarget(targetKind) {
   }
   renderVoiceOptions();
 }
-function confirmVoiceSchemeChange(nextMode, nextRtProvider, nextRtModel, nextTtsProvider, nextTtsModel) {
+async function confirmVoiceSchemeChange(nextMode, nextRtProvider, nextRtModel, nextTtsProvider, nextTtsModel) {
   if (!savedConfig || !savedTtsConfig) return true;
   const modeChanged = nextMode !== savedConfig.voice_mode;
   const rtChanged = nextMode === "realtime" && (nextRtProvider !== savedConfig.rt_provider || nextRtModel !== savedConfig.rt_model);
@@ -1207,10 +1250,13 @@ function confirmVoiceSchemeChange(nextMode, nextRtProvider, nextRtModel, nextTts
             || nextTtsModel.startsWith("qwen3-tts-vc-") || savedTtsConfig.tts_model.startsWith("qwen3-tts-vc-")))
   );
   if (!modeChanged && !rtChanged && !ttsChanged) return true;
-  return confirm(
-    "切换语音模式或服务商/模型后，原方案的复刻音色不会自动迁移到新方案（若新方案尚无对应音色，需重新选择或复刻）。\n\n"
-    + "原方案已绑定的音色与语速音调均已保留，以后切回可直接恢复。\n\n确认切换并保存吗？"
-  );
+  return appConfirm({
+    title: "切换语音方案",
+    message:
+      "切换语音模式或服务商/模型后，原方案的复刻音色不会自动迁移到新方案（若新方案尚无对应音色，需重新选择或复刻）。\n\n"
+      + "原方案已绑定的音色与语速音调均已保留，以后切回可直接恢复。",
+    confirmText: "切换并保存",
+  });
 }
 document.querySelectorAll('input[name="voice-route"]').forEach(radio => radio.addEventListener("change", () => {
   stopRealtimeSample();
@@ -1453,7 +1499,7 @@ function renderAckCache() {
     savedConfig?.rt_provider !== "bailian" || !savedConfig?.rt_key_configured;
 }
 el("rt-ack-generate").addEventListener("click", async () => {
-  if (ackGenerationBusy || !confirm("用已保存的百炼音色生成首响？费用以百炼账单为准。")) return;
+  if (ackGenerationBusy || !(await appConfirm({ title: "生成首响语音", message: "用已保存的百炼音色生成首响？费用以百炼账单为准。", confirmText: "开始生成" }))) return;
   ackGenerationBusy = true;
   renderAckCache();
   notice("正在生成首响语音…");
@@ -1889,7 +1935,7 @@ el("rt-voice-menu")?.addEventListener("click", async event => {
       return;
     }
     if (action === "delete") {
-      if (!confirm(`彻底删除复刻音色「${rowLabel}」？\n\n将同时从百炼云端删除，其他使用该音色的项目也会受影响。若只想在本项目不显示，请点「隐藏」。`)) return;
+      if (!(await appConfirm({ title: `彻底删除「${rowLabel}」`, message: "将同时从百炼云端删除，其他使用该音色的项目也会受影响。若只想在本项目不显示，请点「隐藏」。", confirmText: "彻底删除", danger: true }))) return;
       actionBtn.disabled = true;
       try {
         await request(`/api/voices/qwen/${encodeURIComponent(voiceId)}`, "DELETE");
@@ -2065,7 +2111,7 @@ el("assistant-form").addEventListener("invalid", event => {
 }, true);
 el("assistant-form").addEventListener("submit", async event => {
   event.preventDefault(); if (ttsBusy || state.busy) return;
-  if (!confirmVoiceSchemeChange(el("voice_mode").value, el("rt_provider").value, el("rt_model").value.trim(), el("tts_provider").value, selectedSpeechModel())) return;
+  if (!(await confirmVoiceSchemeChange(el("voice_mode").value, el("rt_provider").value, el("rt_model").value.trim(), el("tts_provider").value, selectedSpeechModel()))) return;
   ttsBusy = true; refreshControls();
   try {
     const data = await request("/api/settings/assistant", "PUT", {...assistantPayload(), model:savedConfig.model});
@@ -2178,7 +2224,7 @@ el("clone-form").addEventListener("submit", async event => {
 el("delete-clone").addEventListener("click", async () => {
   const id = selectedSpeechVoice();
   if (el("tts_provider").value !== "mimo" || selectedSpeechModel() !== CLONE_MODEL || !id) return;
-  if (!confirm("删除这个克隆的声音？已保存的参考音频也会被移除。")) return;
+  if (!(await appConfirm({ title: "删除克隆声音", message: "删除这个克隆的声音？已保存的参考音频也会被移除。", confirmText: "删除", danger: true }))) return;
   try {
     await request(`/api/voices/${encodeURIComponent(id)}`, "DELETE");
     await loadVoices(); assistantDirty(); notice("已删除该声音。", "success");
@@ -2302,7 +2348,7 @@ el("config-form").addEventListener("submit", async event => {
   event.preventDefault(); if (state.busy || ttsBusy) return;
   const rt = realtimePayload();
   const speechModel = selectedSpeechModel();
-  if (!confirmVoiceSchemeChange(rt.voice_mode, rt.rt_provider, rt.rt_model, el("tts_provider").value, speechModel)) return;
+  if (!(await confirmVoiceSchemeChange(rt.voice_mode, rt.rt_provider, rt.rt_model, el("tts_provider").value, speechModel))) return;
   for (const [id, defaultValue] of Object.entries(realtimeAdvancedDefaults)) {
     if (rt[id] === (savedConfig?.[id] ?? defaultValue)) delete rt[id];
   }
@@ -2703,8 +2749,8 @@ function customToolsCard(tools) {
     stateBtn.addEventListener("click", () => capabilityAction(async () => { await setSkillEnabled(tool, !on); }));
     right.append(stateBtn);
     right.append(capIconBtn("edit", "编辑", () => editExternalTool(tool)));
-    right.append(capIconBtn("trash", "删除", () => {
-      if (!confirm("删除自定义接口「" + tool.name + "」？")) return;
+    right.append(capIconBtn("trash", "删除", async () => {
+      if (!(await appConfirm({ title: "删除自定义接口", message: "确定删除自定义接口「" + tool.name + "」？", confirmText: "删除", danger: true }))) return;
       capabilityAction(async () => {
         if (capabilityState.selectionSupported && capabilityState.selectedTools.includes(tool.name)) {
           await syncAssistantSelection(capabilityState.selectedTools.filter(id => id !== tool.name), capabilityState.selectedKbs);
@@ -2872,8 +2918,8 @@ function toolDetailCard(tool) {
   const actions = node("div","capability-item-actions");
   const call = capabilityButton("手动测试", () => openToolCall(tool)); call.disabled = !tool.enabled; call.dataset.requiresEnabled = String(tool.enabled); actions.append(call);
   if (tool.kind === "http") {
-    actions.append(capabilityButton("编辑", () => editExternalTool(tool)), capabilityButton("删除", () => {
-      if (!confirm(`删除自定义工具「${tool.name}」及其配置？`)) return;
+    actions.append(capabilityButton("编辑", () => editExternalTool(tool)), capabilityButton("删除", async () => {
+      if (!(await appConfirm({ title: "删除自定义工具", message: `确定删除自定义工具「${tool.name}」及其配置？`, confirmText: "删除", danger: true }))) return;
       capabilityAction(async () => {
         if (capabilityState.selectionSupported && capabilityState.selectedTools.includes(tool.name)) {
           await syncAssistantSelection(capabilityState.selectedTools.filter(id => id !== tool.name), capabilityState.selectedKbs);
@@ -2931,8 +2977,8 @@ function renderKbLibraries() {
     if (!lib.is_default) {
       const acts = node("span","kb-lib-actions");
       const rename = capabilityButton("改名", () => openKbLibraryDialog(lib));
-      const del = capabilityButton("删除", () => {
-        if (!confirm("删除知识库「" + lib.name + "」？空库才能删，默认库不能删。")) return;
+      const del = capabilityButton("删除", async () => {
+        if (!(await appConfirm({ title: "删除知识库", message: "确定删除知识库「" + lib.name + "」？空库才能删，默认库不能删。", confirmText: "删除", danger: true }))) return;
         capabilityAction(async () => {
           if (capabilityState.selectionSupported && capabilityState.selectedKbs.includes(lib.id)) {
             await syncAssistantSelection(capabilityState.selectedTools, capabilityState.selectedKbs.filter(id => id !== lib.id));
@@ -3306,7 +3352,7 @@ function populateApiRequest(tool) {
 }
 async function editExternalTool(tool = null) {
   if (capabilityState.busy || capabilityState.loading || apiWorkbench.loading || apiWorkbench.saving || apiWorkbench.debug) return;
-  if (!el("api-workbench").hidden && apiHasChanges() && !confirm("切换接口会丢弃当前未保存草稿，继续？")) return;
+  if (!el("api-workbench").hidden && apiHasChanges() && !(await appConfirm({ title: "放弃未保存草稿", message: "切换接口会丢弃当前未保存草稿，是否继续？", confirmText: "继续切换" }))) return;
   openApiWorkbenchPage();
   apiWorkbench.loading = true; apiControls(); apiNotice("正在读取接口…");
   try {
@@ -3564,8 +3610,8 @@ function renderKnowledgeDocuments() {
       el("kb-rename-dialog").dataset.documentId = doc.id; el("kb-rename-title").value = doc.title; el("kb-rename-group").value = doc.group_name; el("kb-rename-status").textContent = ""; el("kb-rename-dialog").showModal(); el("kb-rename-title").focus();
     }));
     right.append(capIconBtn("refresh", "替换", () => {el("kb-replacement").dataset.documentId = doc.id; el("kb-replacement").value = ""; el("kb-replacement").click();}));
-    right.append(capIconBtn("trash", "删除", () => {
-      if (!confirm(`删除资料「${doc.title}」及其索引？此操作无法撤销。`)) return;
+    right.append(capIconBtn("trash", "删除", async () => {
+      if (!(await appConfirm({ title: "删除资料", message: `删除资料「${doc.title}」及其索引？此操作无法撤销。`, confirmText: "删除", danger: true }))) return;
       capabilityAction(async () => {await request(`/api/knowledge/personal/${encodeURIComponent(doc.id)}`,"DELETE"); el("kb-results").replaceChildren(); ++capabilityState.queryId; await reloadKnowledgeDocuments(); capabilityNotice("资料及其索引已删除。");});
     }));
     row.append(left, right);
@@ -3679,9 +3725,9 @@ el("kb-file").addEventListener("change", () => {
   el("kb-upload-form").hidden = !f;
   if (f) el("kb-file-types").textContent = f.name;
 });
-el("kb-replacement").addEventListener("change", () => {
+el("kb-replacement").addEventListener("change", async () => {
   const file = el("kb-replacement").files[0], id = el("kb-replacement").dataset.documentId; if (!file || !id) return;
-  if (!confirm(`用「${file.name}」替换这份资料并更新索引？`)) return;
+  if (!(await appConfirm({ title: "替换资料", message: `用「${file.name}」替换这份资料并更新索引？`, confirmText: "替换" }))) return;
   capabilityAction(() => uploadKnowledgeFile(file,id));
 });
 el("kb-rename-cancel").addEventListener("click", () => el("kb-rename-dialog").close());
@@ -4305,7 +4351,7 @@ for (const kind of ["kb","tools","traces","errors"]) {
   el(`insights-${kind}-reset`).addEventListener("click",() => {search.value = ""; for (const id of controls) el(id).value = ""; loadInsightRecords(kind,0);});
   if (kind === "errors") {
     el("insights-errors-clear")?.addEventListener("click", async () => {
-      if (!confirm("清空所有已记录的系统异常日志？")) return;
+      if (!(await appConfirm({ title: "清空异常日志", message: "清空所有已记录的系统异常日志？", confirmText: "清空", danger: true }))) return;
       try {
         await request("/api/insights/errors", "DELETE");
         await loadInsightRecords("errors", 0);
@@ -4552,8 +4598,8 @@ function renderDesktopNodes(data) {
       acts.append(defBtn);
     }
     const delBtn = node("button", "text-button", "移除记录"); delBtn.type = "button"; delBtn.disabled = desktopBusy;
-    delBtn.addEventListener("click", () => {
-      if (!confirm(`移除电脑节点「${item.name}」的记录？`)) return;
+    delBtn.addEventListener("click", async () => {
+      if (!(await appConfirm({ title: "移除电脑节点", message: `移除电脑节点「${item.name}」的记录？`, confirmText: "移除", danger: true }))) return;
       desktopAction(async () => {
         renderDesktopNodes(await request(`/api/desktop/nodes/${encodeURIComponent(item.node_id)}`, "DELETE"));
       });
@@ -4683,8 +4729,8 @@ async function desktopAction(action) {
 }
 el("desktop-refresh")?.addEventListener("click", () => desktopAction(() => loadDesktopNodes()));
 el("desktop-preview-close")?.addEventListener("click", () => { el("desktop-screen-preview").hidden = true; });
-el("desktop-rotate-token")?.addEventListener("click", () => {
-  if (!confirm("重置令牌后，所有已连接的 Mac / Windows 电脑都会断开并使用下方新命令重连，确定继续？")) return;
+el("desktop-rotate-token")?.addEventListener("click", async () => {
+  if (!(await appConfirm({ title: "重置接入令牌", message: "重置令牌后，所有已连接的 Mac / Windows 电脑都会断开并使用下方新命令重连，确定继续？", confirmText: "重置令牌", danger: true }))) return;
   desktopAction(async () => {
     renderDesktopNodes(await request("/api/desktop/token/rotate", "POST"));
     notice("桌面节点接入令牌已重置。", "success");

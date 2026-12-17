@@ -2,6 +2,7 @@
 (() => {
   const $ = (id) => document.getElementById(id);
   const apiUrl = (path) => (window.assistantPaths && typeof window.assistantPaths.path === "function" ? window.assistantPaths.path(path) : path);
+  const confirmAction = (opts) => (typeof window.appConfirm === "function" ? window.appConfirm(opts) : Promise.resolve(window.confirm(typeof opts === "string" ? opts : opts.message)));
 
   async function apiJson(path, options = {}) {
     const method = (options.method || "GET").toUpperCase();
@@ -236,7 +237,7 @@
                 label: "删除",
                 danger: true,
                 onClick: async () => {
-                  if (!window.confirm(`确定删除接口「${t.name}」？`)) return;
+                  if (!(await confirmAction({ title: "删除接口", message: `确定删除接口「${t.name}」？`, confirmText: "删除", danger: true }))) return;
                   await apiJson(`/api/tools/${encodeURIComponent(t.name)}`, { method: "DELETE" });
                   await loadAllCapabilities();
                 },
@@ -351,7 +352,7 @@
               label: "删除",
               danger: true,
               onClick: async () => {
-                if (!window.confirm(`确定删除 MCP「${srv.name}」？`)) return;
+                if (!(await confirmAction({ title: "删除 MCP", message: `确定删除 MCP「${srv.name}」？`, confirmText: "删除", danger: true }))) return;
                 await apiJson(`/api/mcp/servers/${encodeURIComponent(srv.server_id)}`, { method: "DELETE" });
                 await loadAllCapabilities();
               },
@@ -389,7 +390,7 @@
             label: "删除",
             danger: true,
             onClick: async () => {
-              if (!window.confirm(`确定删除技能「${sk.name}」？`)) return;
+              if (!(await confirmAction({ title: "删除技能", message: `确定删除技能「${sk.name}」？`, confirmText: "删除", danger: true }))) return;
               await apiJson(`/api/skills/${encodeURIComponent(sk.skill_id)}`, { method: "DELETE" });
               await loadAllCapabilities();
             },
@@ -1130,7 +1131,7 @@
           label: "删除",
           danger: true,
           onClick: async () => {
-            if (!window.confirm(`确定删除考题「${c.name}」？`)) return;
+            if (!(await confirmAction({ title: "删除考题", message: `确定删除考题「${c.name}」？`, confirmText: "删除", danger: true }))) return;
             await apiJson(`/api/eval/cases/${encodeURIComponent(c.case_id)}`, { method: "DELETE" });
             await loadEvalData();
           },
@@ -1213,7 +1214,7 @@
     $("eval-run-btn").addEventListener("click", async () => {
       const category = $("eval-category-filter") ? ($("eval-category-filter").value || null) : null;
       const judgeNote = judgeConfig && judgeConfig.ready ? `并使用 ${judgeConfig.model} 自动打分` : "（未启用决策裁判，将仅检查关键词）";
-      if (!window.confirm(`将调用当前对话模型运行评测${judgeNote}，确认开始？`)) return;
+      if (!(await confirmAction({ title: "开始评测", message: `将调用当前对话模型运行评测${judgeNote}。`, confirmText: "开始评测" }))) return;
       $("eval-run-btn").disabled = true;
       if ($("eval-cancel-btn")) $("eval-cancel-btn").hidden = false;
       showEvalNotice("");
