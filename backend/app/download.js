@@ -63,7 +63,6 @@
   const switchBtn = document.getElementById("desktopSwitchBtn");
   const desktopTitle = document.getElementById("desktopTitle");
   const desktopMeta = document.getElementById("desktopMeta");
-  const mockKbd = document.getElementById("mockKbd");
   const androidBtn = document.getElementById("androidPrimaryBtn");
   const androidMeta = document.getElementById("androidMeta");
   const androidQrBox = document.getElementById("androidQrBox");
@@ -81,9 +80,8 @@
 
   function renderDesktop() {
     const isMac = selectedDesktop === "macos-arm64";
-    desktopTitle.textContent = isMac ? "Mac 上的小圆" : "Windows 上的小圆";
+    desktopTitle.textContent = isMac ? "Mac 托盘助手" : "Windows 托盘助手";
     switchBtn.textContent = isMac ? "切换到 Windows 版" : "切换到 macOS 版";
-    mockKbd.textContent = isMac ? "⌥ Space" : "Alt Space";
 
     const info = releaseData?.platforms?.[selectedDesktop]?.latest;
     if (info && info.download_url) {
@@ -99,7 +97,7 @@
       desktopBtn.textContent = isMac ? "macOS 版暂未发布" : "Windows 版暂未发布";
       desktopBtn.href = "#";
       desktopBtn.setAttribute("aria-disabled", "true");
-      desktopMeta.textContent = "推送版本标签（如 v0.1.0）后将自动编译并出现在此处。";
+      desktopMeta.textContent = "新版本构建完成后将自动出现在此处。";
     }
   }
 
