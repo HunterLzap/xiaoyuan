@@ -141,10 +141,11 @@ $env:TORCH_HOME='E:\xiaodan\.cache\torch'
 
 ### 8.2 日常发版两类场景
 
-- **仅改网页前端或后端代码**：无需重打客户端，直接推送 `main` 并在云端执行：
+- **仅改网页前端或后端代码**：无需重打客户端，直接推送 `main` 并在云端执行（Mac 本机已配专用免密钥匙 `~/.ssh/id_aliyun`）：
   ```bash
-  ssh root@47.112.16.195 'bash /opt/xiaodan/current/deploy/release_from_git.sh --ref main'
+  ssh -i ~/.ssh/id_aliyun root@47.112.16.195 'bash /opt/xiaodan/current/deploy/release_from_git.sh --ref main'
   ```
+  （已在云端终端内时直接执行：`bash /opt/xiaodan/current/deploy/release_from_git.sh --ref main`）
 - **改了 `desktop_tauri/`、`desktop_node/` 或 `android/` 客户端代码**：
   1. 更新 `desktop_tauri/src-tauri/tauri.conf.json` 的 `version`（例如 `"0.2.1"`，CI 打包时由 `desktop_tauri/package_release.py` 自动同步 `Cargo.toml`，Android 未显式传 `-PappVersionName` 时也回退读取该文件）并提交推送 `main`；
   2. 打版本标签并推送（自动触发 `.github/workflows/release-clients.yml` 三端并行编译并上传到云端 `/opt/xiaodan/shared/data/releases/`，每端自动保留最近 3 版）：
@@ -165,4 +166,47 @@ curl -fsS -X POST "https://ryan406.online/xiaoyuan/api/releases/activate" \
   -H "Authorization: Bearer <RELEASE_UPLOAD_TOKEN>" \
   -H "Content-Type: application/json" \
   -d '{"platform":"macos-arm64","version":"0.1.0"}'
+```
+
+---
+
+## 9. Mac 终端直连云端与云端 Magpie 运维
+
+云端（`47.112.16.195`）已安装 Magpie（`/root/.local/bin/magpie` + Node.js 20 + `loginctl enable-linger root` 开机常驻），仅监听云端本机 `127.0.0.1:3425`（推理网关）与 `127.0.0.1:3430`（Web 管理面板），不暴露公网端口。
+
+### 9.1 Mac 终端常用指令
+
+- **直连云端终端**：
+  ```bash
+  ssh -i ~/.ssh/id_aliyun root@47.112.16.195
+  ```
+- **一键部署最新 `main` 到云端**：
+  ```bash
+  ssh -i ~/.ssh/id_aliyun root@47.112.16.195 'bash /opt/xiaodan/current/deploy/release_from_git.sh --ref main'
+  ```
+- **在 Mac 浏览器打开云端 Magpie 管理后台**（掉登录态重登、改路由组用）：
+  ```bash
+  ssh -i ~/.ssh/id_aliyun -L 3430:127.0.0.1:3430 root@47.112.16.195
+  ```
+  保持该终端窗口开着，先在里面执行 `magpie daemon status` 查看 `page` 地址，再在 Mac 浏览器打开 `http://127.0.0.1:3430/?k=<status输出的k值>`。
+
+### 9.2 云端 Magpie 日常排查与接入配置
+
+- **查看状态 / 重启 / 检查暴露模型**（在云端终端内执行）：
+  ```bash
+  magpie daemon status
+  magpie daemon restart
+  curl -s http://127.0.0.1:3425/v1/models
+  ```
+- **`xiaoyuan` 网页「设置 → 模型」对接参数**：
+  - 电脑操控视觉模型下拉选 **「手动填写模型 ID…」**
+  - 模型 ID：`group/desktop-vision`
+  - 自定义接口地址：`http://127.0.0.1:3425/v1`
+  - 路由组推荐顺序（`order` / 额度优先）：WorkBuddy `DeepSeek V4.1 Flash` → OpenCode Zen Free `Hy4 flash Free`（可按需加入 `MiniMax-M4` / Trae CN 成员）。
+
+### 9.3 云端每日自动热备份（一次性开启）
+
+`deploy/backup_shared.sh` 已内置 `sqlite3 .backup` 在线热备 + `PRAGMA quick_check` 完整性校验 + 30 天滚动清理。在云端终端执行一次即可每日凌晨 03:30 自动备份：
+```bash
+(crontab -l 2>/dev/null | grep -v 'backup_shared.sh'; echo '30 3 * * * /opt/xiaodan/current/deploy/backup_shared.sh >> /opt/xiaodan/shared/logs/backup.log 2>&1') | crontab -
 ```

@@ -67,6 +67,11 @@ for db in "$SHARED_DIR"/data/*.sqlite3; do
   target=${target//\\/\\\\}
   target=${target//\"/\\\"}
   sqlite3 "$db" ".backup \"$target\""
+  check_res="$(sqlite3 "$target" "PRAGMA quick_check;" | head -n 1 || true)"
+  if [[ "$check_res" != "ok" ]]; then
+    printf 'SQLite backup integrity check failed for %s: %s\n' "$target" "$check_res" >&2
+    exit 1
+  fi
 done
 for json in "$SHARED_DIR"/data/*.json; do
   cp -- "$json" "$dest_dir/data/"

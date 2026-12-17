@@ -1,4 +1,5 @@
 mod config;
+mod hud;
 mod permissions;
 mod sidecar;
 mod tray;

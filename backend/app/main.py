@@ -1,12 +1,10 @@
 import asyncio
 import base64
 from contextlib import asynccontextmanager, aclosing, suppress
-import hashlib
 import json
 import os
 import re
 import secrets
-import tempfile
 import time
 from ipaddress import ip_address
 from pathlib import Path
@@ -54,12 +52,9 @@ from .voice_profiles import BUSINESS_STATE_FIELDS, VoiceProfileStore
 from .web_search import close_web_search_client
 from .desktop import DesktopHub, mount_desktop_admin_routes
 from .releases import (
-    MAX_RELEASE_BYTES,
     PASSCODE_COOKIE_NAME,
-    PASSCODE_MAX_AGE_SECONDS,
     PasscodeGate,
     ReleaseStore,
-    SUPPORTED_PLATFORMS,
 )
 from .devices import DeviceHub, DeviceSetup, DevicePreferences
 from .eval_store import EvalRunner, EvalStore
@@ -880,208 +875,14 @@ def create_app(settings: Settings | None = None, provider: ChatProvider | None =
             return RedirectResponse(url=f"{bp}/", status_code=302)
         return _render_html_page("login.html")
 
-    @app.get("/download", include_in_schema=False)
-    async def download_page():
-        return _render_html_page("download.html")
-
-    @app.get("/download.js", include_in_schema=False)
-    async def download_script():
-        return FileResponse(Path(__file__).with_name("download.js"), media_type="text/javascript", headers={"Cache-Control": "no-cache"})
-
-    class _PasscodeLoginBody(BaseModel):
-        passcode: str = Field(default="", max_length=200)
-        next: str = Field(default="", max_length=500)
-
-    def _attach_download_ticket(url: str) -> str:
-        gate: PasscodeGate = app.state.passcode_gate
-        if not gate.enabled or not url:
-            return url
-        clean = url.split("?", 1)[0]
-        bp = startup_config.public_base_path.rstrip("/")
-        internal = clean[len(bp):] if bp and clean.startswith(bp + "/") else clean
-        if not internal.startswith("/downloads/"):
-            return url
-        ticket = gate.issue_download_ticket(internal)
-        return f"{clean}?ticket={urllib.parse.quote(ticket, safe='')}"
-
-    @app.post("/api/auth/login", include_in_schema=False)
-    async def auth_login(body: _PasscodeLoginBody, request: Request):
-        gate: PasscodeGate = app.state.passcode_gate
-        if not gate.enabled:
-            return {"ok": True}
-        ip = _client_ip(request)
-        if not gate.login_limiter.allow(ip, record=False):
-            raise HTTPException(status_code=429, detail={"code": "rate_limited", "message": "尝试次数过多，请 15 分钟后再试。"})
-        if not gate.verify_passcode(body.passcode):
-            gate.login_limiter.record(ip)
-            raise HTTPException(status_code=401, detail={"code": "invalid_passcode", "message": "口令不正确。"})
-        gate.login_limiter.clear(ip)
-        is_https = request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https" or startup_config.public_origin.startswith("https://")
-        payload: dict[str, object] = {"ok": True}
-        nxt = (body.next or "").strip()
-        if nxt.startswith("/") and not nxt.startswith("//"):
-            payload["redirect_url"] = _attach_download_ticket(nxt)
-        resp = JSONResponse(payload)
-        resp.set_cookie(
-            key=PASSCODE_COOKIE_NAME,
-            value=gate.issue_cookie_value(),
-            max_age=PASSCODE_MAX_AGE_SECONDS,
-            httponly=True,
-            samesite="lax",
-            secure=is_https,
-            path=startup_config.public_base_path or "/",
-        )
-        return resp
-
-    @app.post("/api/auth/logout", include_in_schema=False)
-    async def auth_logout():
-        resp = JSONResponse({"ok": True})
-        resp.delete_cookie(key=PASSCODE_COOKIE_NAME, path=startup_config.public_base_path or "/")
-        return resp
-
-    @app.get("/api/releases")
-    async def list_releases():
-        data = app.state.release_store.list_all(base_path=startup_config.public_base_path)
-        for p in (data.get("platforms") or {}).values():
-            latest = p.get("latest")
-            if isinstance(latest, dict) and latest.get("download_url"):
-                latest["download_url"] = _attach_download_ticket(latest["download_url"])
-            for item in p.get("history") or []:
-                if isinstance(item, dict) and item.get("download_url"):
-                    item["download_url"] = _attach_download_ticket(item["download_url"])
-        return data
-
-    @app.get("/api/releases/latest")
-    async def latest_release(platform: str = Query(..., description="macos-arm64 | windows-x64 | android")):
-        if platform not in SUPPORTED_PLATFORMS:
-            raise HTTPException(status_code=400, detail={"code": "invalid_platform", "message": "不支持的目标平台。"})
-        item = app.state.release_store.get_latest(platform, base_path=startup_config.public_base_path)
-        if isinstance(item, dict) and item.get("download_url"):
-            item["download_url"] = _attach_download_ticket(item["download_url"])
-        return {"platform": platform, "latest": item}
-
-    @app.get("/api/releases/qr", include_in_schema=False)
-    async def release_qr(request: Request, platform: str = Query(default="android")):
-        if platform not in SUPPORTED_PLATFORMS:
-            raise HTTPException(status_code=400, detail={"code": "invalid_platform", "message": "不支持的目标平台。"})
-        item = app.state.release_store.get_latest(platform, base_path=startup_config.public_base_path)
-        if not item:
-            raise HTTPException(status_code=404, detail={"code": "release_not_found", "message": "暂无可用安装包。"})
-        origin = startup_config.public_origin or str(request.base_url).rstrip("/")
-        full_url = f"{origin}{item['download_url']}"
-        try:
-            import io as _io
-            import segno  # type: ignore[import-not-found]
-            buf = _io.BytesIO()
-            segno.make(full_url, error="m").save(buf, kind="svg", xmldecl=False, scale=4, border=1, dark="#18181B")
-            return Response(content=buf.getvalue(), media_type="image/svg+xml")
-        except Exception:
-            fallback_svg = (
-                '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">'
-                '<rect width="128" height="128" rx="12" fill="#F4F4F6"/>'
-                '<text x="64" y="68" text-anchor="middle" font-size="12" fill="#6E6E73" font-family="sans-serif">请点左侧按钮下载</text>'
-                '</svg>'
-            )
-            return Response(content=fallback_svg, media_type="image/svg+xml")
-
-    @app.get("/downloads/{platform}/{version}/{filename}", include_in_schema=False)
-    async def download_release_file(platform: str, version: str, filename: str, request: Request):
-        store: ReleaseStore = app.state.release_store
-        if not store.download_limiter.allow(_client_ip(request)):
-            raise HTTPException(status_code=429, detail={"code": "rate_limited", "message": "下载过于频繁，请稍后再试。"})
-        target = store.resolve_download_file(platform, version, filename)
-        if target is None:
-            raise HTTPException(status_code=404, detail={"code": "release_not_found", "message": "安装包不存在。"})
-        media = "application/vnd.android.package-archive" if target.suffix.lower() == ".apk" else "application/octet-stream"
-        return FileResponse(
-            target,
-            media_type=media,
-            filename=target.name,
-            headers={"X-Robots-Tag": "noindex, nofollow"},
-        )
-
-    @app.post("/api/releases/upload", include_in_schema=False)
-    async def upload_release(
-        request: Request,
-        platform: str = Query(...),
-        version: str = Query(...),
-        filename: str = Query(...),
-        notes: str = Query(default=""),
-        sha256: str = Query(default=""),
-    ):
-        if not startup_config.release_upload_token.get_secret_value().strip():
-            raise HTTPException(status_code=503, detail={"code": "release_upload_disabled", "message": "未配置 AI_RELEASE_UPLOAD_TOKEN，上传接口已关闭。"})
-        if not _has_valid_upload_token(request):
-            raise HTTPException(status_code=401, detail={"code": "unauthorized", "message": "上传令牌无效。"})
-        try:
-            app.state.release_store.validate_upload_meta(platform=platform, version=version, filename=filename)
-        except ValueError as err:
-            raise HTTPException(status_code=400, detail={"code": "invalid_release", "message": str(err)}) from err
-        content_len = request.headers.get("content-length")
-        if content_len and content_len.isdigit() and int(content_len) > MAX_RELEASE_BYTES:
-            raise HTTPException(status_code=413, detail={"code": "payload_too_large", "message": "安装包超过 180 MB 上限。"})
-        release_root = app.state.release_store.root
-        release_root.mkdir(parents=True, exist_ok=True)
-        temp_path: Path | None = None
-        hasher = hashlib.sha256()
-        written = 0
-        try:
-            with tempfile.NamedTemporaryFile(
-                mode="wb", dir=release_root, prefix=".upload-", suffix=".part", delete=False,
-            ) as tmp_file:
-                temp_path = Path(tmp_file.name)
-                async for chunk in request.stream():
-                    if not chunk:
-                        continue
-                    written += len(chunk)
-                    if written > MAX_RELEASE_BYTES:
-                        raise HTTPException(status_code=413, detail={"code": "payload_too_large", "message": "安装包超过 180 MB 上限。"})
-                    hasher.update(chunk)
-                    await asyncio.to_thread(tmp_file.write, chunk)
-            note_text = notes or urllib.parse.unquote(request.headers.get("x-release-notes", ""))
-            expected_sha = sha256 or request.headers.get("x-release-sha256", "")
-            saved = await asyncio.to_thread(
-                app.state.release_store.save_release_from_file,
-                platform=platform,
-                version=version,
-                filename=filename,
-                temp_path=temp_path,
-                size_bytes=written,
-                digest=hasher.hexdigest(),
-                notes=note_text,
-                expected_sha256=expected_sha,
-                base_path=startup_config.public_base_path,
-            )
-            temp_path = None
-        except ValueError as err:
-            raise HTTPException(status_code=400, detail={"code": "invalid_release", "message": str(err)}) from err
-        finally:
-            if temp_path is not None:
-                with suppress(OSError):
-                    temp_path.unlink(missing_ok=True)
-        return {"ok": True, "release": saved}
-
-    class _ActivateReleaseBody(BaseModel):
-        platform: str
-        version: str
-
-    @app.post("/api/releases/activate", include_in_schema=False)
-    async def activate_release(body: _ActivateReleaseBody, request: Request):
-        if not startup_config.release_upload_token.get_secret_value().strip():
-            raise HTTPException(status_code=503, detail={"code": "release_upload_disabled", "message": "未配置 AI_RELEASE_UPLOAD_TOKEN。"})
-        if not _has_valid_upload_token(request):
-            raise HTTPException(status_code=401, detail={"code": "unauthorized", "message": "上传令牌无效。"})
-        try:
-            activated = app.state.release_store.activate_version(
-                platform=body.platform,
-                version=body.version,
-                base_path=startup_config.public_base_path,
-            )
-        except ValueError as err:
-            raise HTTPException(status_code=400, detail={"code": "invalid_release", "message": str(err)}) from err
-        except FileNotFoundError as err:
-            raise HTTPException(status_code=404, detail={"code": "release_not_found", "message": str(err)}) from err
-        return {"ok": True, "release": activated}
+    from .release_routes import register_release_routes
+    register_release_routes(
+        app,
+        startup_config,
+        render_html_page=_render_html_page,
+        client_ip=_client_ip,
+        has_valid_upload_token=_has_valid_upload_token,
+    )
 
     @app.get("/settings.js", include_in_schema=False)
     @app.get("/app.js", include_in_schema=False)
