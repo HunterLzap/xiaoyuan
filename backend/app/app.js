@@ -4562,7 +4562,9 @@ function renderDesktopNodes(data) {
     return;
   }
   for (const item of nodes) {
-    const card = node("div", `desktop-node-card${item.online ? " online" : ""}`);
+    const statusKey = !item.online ? "offline" : (item.paused ? "paused" : "online");
+    const statusLabel = statusKey === "online" ? "在线" : statusKey === "paused" ? "已暂停" : "离线";
+    const card = node("div", `desktop-node-card${statusKey !== "offline" ? ` ${statusKey}` : ""}`);
     const head = node("div", "desktop-node-head");
     const titleWrap = node("div", "desktop-node-title");
     const osLabel = item.os === "macos" ? "macOS" : item.os === "windows" ? "Windows" : (item.os || "");
@@ -4572,7 +4574,7 @@ function renderDesktopNodes(data) {
     if (osLabel) titleWrap.append(node("span", "desktop-os-badge", osLabel));
     if (item.is_default) titleWrap.append(node("span", "desktop-default-badge", "默认"));
     head.append(titleWrap);
-    head.append(node("span", `desktop-status-dot ${item.online ? "online" : "offline"}`, item.online ? "在线" : "离线"));
+    head.append(node("span", `desktop-status-dot ${statusKey}`, statusLabel));
     card.append(head);
     const screenInfo = item.screen?.width ? `${item.screen.width} × ${item.screen.height}` : "分辨率未知";
     card.append(node("p", "doc-meta", screenInfo));
@@ -4674,13 +4676,15 @@ function renderPublicDesktopStatus(health) {
     frag.append(node("p", "small-note desktop-public-empty", "暂无在线或已接入的个人电脑；展开下方「接入新电脑」查看启动命令。"));
   } else {
     for (const item of nodes) {
-      const card = node("div", `desktop-node-card${item.online ? " online" : ""}`);
+      const statusKey = !item.online ? "offline" : (item.paused ? "paused" : "online");
+      const statusLabel = statusKey === "online" ? "在线" : statusKey === "paused" ? "已暂停" : "离线";
+      const card = node("div", `desktop-node-card${statusKey !== "offline" ? ` ${statusKey}` : ""}`);
       const head = node("div", "desktop-node-head");
       const titleWrap = node("div", "desktop-node-title");
       titleWrap.append(node("strong", "", item.name || item.node_id || "个人电脑"));
       titleWrap.append(node("span", "desktop-os-badge", item.os === "macos" ? "macOS" : item.os === "windows" ? "Windows" : (item.os || "desktop")));
       if (item.is_default) titleWrap.append(node("span", "desktop-default-badge", "默认"));
-      head.append(titleWrap, node("span", `desktop-status-dot ${item.online ? "online" : "offline"}`, item.online ? "在线" : "离线"));
+      head.append(titleWrap, node("span", `desktop-status-dot ${statusKey}`, statusLabel));
       card.append(head);
       const screenInfo = item.screen?.width ? `${item.screen.width}×${item.screen.height}` : "未知分辨率";
       const timeInfo = item.online && item.connected_at

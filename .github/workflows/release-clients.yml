@@ -11,7 +11,7 @@ on:
         required: true
         default: "0.2.0"
       notes:
-        description: "Release notes shown in updater and /download"
+        description: "Release notes shown in /download"
         required: false
         default: ""
       platforms:
@@ -42,18 +42,6 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: desktop_tauri/src-tauri
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-binstall
-      - name: Install Tauri CLI v2
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        shell: bash
-        run: cargo binstall tauri-cli --version "^2" --no-confirm
       - name: Resolve version
         id: meta
         shell: bash
@@ -61,28 +49,15 @@ jobs:
           VER="${{ github.event.inputs.version || github.ref_name }}"
           VER="${VER#v}"
           echo "version=${VER}" >> "$GITHUB_OUTPUT"
-      - name: Install minimal sidecar dependencies
+      - name: Install tray dependencies
         shell: bash
         run: |
           python -m pip install --upgrade pip
           pip install -r desktop_node/requirements-node.txt pyinstaller
-      - name: Build headless xiaoyuan-node sidecar
+      - name: Build minimal macOS ARM64 tray package
         shell: bash
         run: |
-          python desktop_node/build_sidecar.py --out-dir desktop_tauri/sidecar_dist
-      - name: Sync Tauri & version metadata
-        shell: bash
-        run: |
-          python desktop_tauri/package_release.py --sync-version "${{ steps.meta.outputs.version }}"
-      - name: Build Tauri v2 macOS ARM64 app
-        working-directory: desktop_tauri/src-tauri
-        shell: bash
-        run: |
-          cargo tauri build --bundles app
-      - name: Pack macOS ARM64 zip with sidecar & ad-hoc re-sign
-        shell: bash
-        run: |
-          python desktop_tauri/package_release.py --pack --version "${{ steps.meta.outputs.version }}" --sidecar-dir desktop_tauri/sidecar_dist --out-dir dist_release
+          python desktop_node/build_tray.py --version "${{ steps.meta.outputs.version }}" --out-dir dist_release
       - name: Retain artifact (dry-run mode)
         if: github.event_name == 'workflow_dispatch' && inputs.upload == false
         uses: actions/upload-artifact@v4
@@ -116,18 +91,6 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: desktop_tauri/src-tauri
-      - uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-binstall
-      - name: Install Tauri CLI v2
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        shell: bash
-        run: cargo binstall tauri-cli --version "^2" --no-confirm
       - name: Resolve version
         id: meta
         shell: bash
@@ -135,28 +98,15 @@ jobs:
           VER="${{ github.event.inputs.version || github.ref_name }}"
           VER="${VER#v}"
           echo "version=${VER}" >> "$GITHUB_OUTPUT"
-      - name: Install minimal sidecar dependencies
+      - name: Install tray dependencies
         shell: bash
         run: |
           python -m pip install --upgrade pip
           pip install -r desktop_node/requirements-node.txt pyinstaller
-      - name: Build headless xiaoyuan-node sidecar
+      - name: Build minimal Windows x64 tray package
         shell: bash
         run: |
-          python desktop_node/build_sidecar.py --out-dir desktop_tauri/sidecar_dist
-      - name: Sync Tauri & version metadata
-        shell: bash
-        run: |
-          python desktop_tauri/package_release.py --sync-version "${{ steps.meta.outputs.version }}"
-      - name: Build Tauri v2 Windows x64 binary
-        working-directory: desktop_tauri/src-tauri
-        shell: bash
-        run: |
-          cargo tauri build --no-bundle
-      - name: Pack Windows x64 zip with sidecar
-        shell: bash
-        run: |
-          python desktop_tauri/package_release.py --pack --version "${{ steps.meta.outputs.version }}" --sidecar-dir desktop_tauri/sidecar_dist --out-dir dist_release
+          python desktop_node/build_tray.py --version "${{ steps.meta.outputs.version }}" --out-dir dist_release
       - name: Retain artifact (dry-run mode)
         if: github.event_name == 'workflow_dispatch' && inputs.upload == false
         uses: actions/upload-artifact@v4

@@ -10,7 +10,7 @@
 | 系统结构与未接入方案 | [架构](docs/architecture.md)、[知识库](docs/knowledge-base-design.md) |
 | 做过什么、测试结果与限制 | [进度/证据索引](docs/progress.md) |
 | 为什么这样决定、什么已作废 | [决策](docs/decisions.md) |
-| 剩余工作依赖与判断标准 | [路线](docs/roadmap.md)、[桌面端精品化计划](docs/desktop-polish-plan.md)、[行为判定](docs/acceptance.md) |
+| 剩余工作依赖与判断标准 | [路线](docs/roadmap.md)、[行为判定](docs/acceptance.md) |
 | 运行与恢复、资源与来源 | [操作手册](docs/operations.md)、[资源](docs/resources.md)、[参考资料](docs/references.md) |
 | 接手注意与代码位置 | [交接](docs/handoff.md)、[代码地图](code/structure.md)、[开发规范](code/conventions.md) |
 | 界面与资产规范 | [设计概览](design/overview.md)、[组件](design/components.md)、[布局](design/layout.md)、[变量](design/tokens.md)、[命名](design/naming.md)、[资产](design/assets.md) |

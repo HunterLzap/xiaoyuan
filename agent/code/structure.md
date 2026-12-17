@@ -33,8 +33,7 @@
 | `voices.py` / `tts.py` / `asr.py` | 分模型显式 TTS/ASR 适配与音色元数据 |
 | `app.html` / `app.js` / `app.css` / `paths.js` | 极简单助手管理台、确认卡片/停止按钮、公网只读电脑状态卡片、4 页签「记录」与左树右详轨迹查看器、子路径适配 |
 | `voice.js` / `voice-capture.js` | 网页音频采集、实时状态呈现与播放 |
-| `desktop_tauri/` (`src-tauri/src/{lib,tray,sidecar,updater,config,permissions}.rs` / `ui/{setup,quickbar}.html` / `package_release.py`) | Tauri v2 跨平台桌面薄壳、原生托盘与全局快捷键 Quick Bar、自更新、版本号单一来源（`tauri.conf.json`）与 CI 打包脚本 |
-| `desktop_node/` (`client.py` / `sidecar.py` / `som.py` / `ui_tree.py` / `overlay.py` / `platform_macos.py` / `platform_windows.py`) | macOS/Windows 跨平台桌端无头 sidecar 驱动、SoM 高亮编号图渲染、系统辅助功能控件树、穿透边框 HUD（含收到 `abort` 立即隐藏） |
+| `desktop_node/` (`tray.py` / `build_tray.py` / `client.py` / `som.py` / `ui_tree.py` / `overlay.py` / `platform_macos.py` / `platform_windows.py` / `assets/`) | macOS/Windows 无窗口纯托盘小助手（含一次性原生弹窗配对、开机自启与默认浏览器跳转）、PyInstaller 打包脚本、SoM 高亮编号图渲染与系统辅助功能控件树驱动 |
 
 ## 固件、部署与数据
 

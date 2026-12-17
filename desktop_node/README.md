@@ -1,33 +1,34 @@
-# Desktop Node（个人电脑连接端：Windows & macOS）
+# Desktop Node（个人电脑托盘助手：Windows & macOS）
 
-轻量、纯本地依赖的桌面连接端，让云端或局域网中的小蛋 Agent 可以安全读取屏幕（Computer Use）、读写剪贴板、浏览与读取非敏感文件、打开应用，并在用户明确确认后执行鼠标/键盘操作与终端命令。
+极简无窗口系统托盘助手，后台静默运行 `desktop_node`，彻底告别手动开终端挂命令；所有对话与管理交互统一在系统默认浏览器中打开云端网页完成。
 
 ## 安装依赖（Windows 与 macOS 通用）
 
-只需要安装 `websockets`（截屏与键鼠控制全部调用操作系统原生接口，无需繁重原生编译依赖）：
-
 ```bash
-pip install -r desktop_node/requirements-desktop.txt
+pip install -r desktop_node/requirements-node.txt
 ```
 
-## 启动连接
+## 托盘模式启动（推荐）
 
-在后端所在机器通过回环地址打开网页端 **「设置 → 终端节点」**，复制带地址和密钥的启动命令。配置公网代理时，桌面节点管理接口返回 403。以下示例用于节点和设备网关同机运行：
+```bash
+python3 -m desktop_node.tray
+```
 
-- **macOS**：
+- 首次配对：点击托盘菜单的 **「配对连接...」**，在弹出的系统输入框中粘贴网页端复制的配对密钥或连接命令，确定后永久保存于 `~/.xiaoyuan/desktop_client.json` 并自动连接（只需输入一次，后续开机自动重连）。
+- 也可在首次启动时直接带参数保存配对信息：
   ```bash
-  python3 -m desktop_node --server "ws://127.0.0.1:8003/desktop/v1/" --token "页面中生成的Token"
+  python3 -m desktop_node.tray --server "https://ryan406.online/xiaoyuan/" --token "你的Token"
   ```
-  > 首次截屏或键鼠操控时，请在 `系统设置 -> 隐私与安全性` 中为当前终端/Python 开启「录屏与系统录音」和「辅助功能」权限。
+- 托盘菜单仅保留必要操作：**状态显示 / 打开小圆网页 / 暂停或继续操控 / 配对连接（已配对后显示重新配对） / 开机自动启动 / 退出**。
 
-- **Windows**：
-  ```powershell
-  python -m desktop_node --server "ws://127.0.0.1:8003/desktop/v1/" --token "页面中生成的Token"
-  ```
+> macOS 首次截屏或键鼠操控时，请在 `系统设置 -> 隐私与安全性` 中开启「录屏与系统录音」和「辅助功能」权限。
 
-## 安全开关
+## 纯命令行模式（可选）
 
-- 默认已拒绝读取 `.env`、`.ssh`、`id_rsa`/`id_ed25519`、`.pem`/`.key`、浏览器 Cookie/登录库等敏感路径。
-- 如仅希望某台电脑只允许「看屏幕 + 读文件 + 剪贴板」，可附带安全启动参数：
-  - `--no-shell`：禁用终端命令执行
-  - `--no-gui`：禁用鼠标与键盘操控
+```bash
+python3 -m desktop_node --server "wss://ryan406.online/xiaoyuan/desktop/v1/" --token "页面中生成的Token"
+```
+
+可选安全参数：
+- `--no-shell`：禁用终端命令执行
+- `--no-gui`：禁用鼠标与键盘操控

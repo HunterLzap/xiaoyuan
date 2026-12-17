@@ -146,9 +146,9 @@ $env:TORCH_HOME='E:\xiaodan\.cache\torch'
   ssh -i ~/.ssh/id_aliyun root@47.112.16.195 'bash /opt/xiaodan/current/deploy/release_from_git.sh --ref main'
   ```
   （已在云端终端内时直接执行：`bash /opt/xiaodan/current/deploy/release_from_git.sh --ref main`）
-- **改了 `desktop_tauri/`、`desktop_node/` 或 `android/` 客户端代码**：
-  1. 更新 `desktop_tauri/src-tauri/tauri.conf.json` 的 `version`（例如 `"0.2.1"`，CI 打包时由 `desktop_tauri/package_release.py` 自动同步 `Cargo.toml`，Android 未显式传 `-PappVersionName` 时也回退读取该文件）并提交推送 `main`；
-  2. 打版本标签并推送（自动触发 `.github/workflows/release-clients.yml` 三端并行编译并上传到云端 `/opt/xiaodan/shared/data/releases/`，每端自动保留最近 3 版）：
+- **改了 `desktop_node/` 或 `android/` 客户端代码**：
+  1. 提交推送 `main`，可先在 GitHub Actions 手动触发 `workflow_dispatch(upload=false)` 干跑验证三端编译；
+  2. 确认无误后打版本标签并推送（自动触发 `.github/workflows/release-clients.yml` 三端并行编译并上传到云端 `/opt/xiaodan/shared/data/releases/`，每端自动保留最近 3 版）：
      ```bash
      git tag v0.1.1 && git push origin v0.1.1
      ```

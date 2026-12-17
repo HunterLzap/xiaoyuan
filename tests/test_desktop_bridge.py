@@ -120,7 +120,7 @@ def test_desktop_admin_blocks_public_proxy(tmp_path):
         assert token not in health_res.text
         assert health_res.json()["desktop_nodes"] == [{
             "node_id": "offline-node", "name": "My Mac", "os": "macos",
-            "online": False, "control_mode": "off", "is_default": False,
+            "online": False, "paused": False, "control_mode": "off", "is_default": False,
             "screen": {"width": 1470, "height": 956},
             "connected_at": None, "last_seen_at": None,
         }]

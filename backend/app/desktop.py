@@ -573,6 +573,7 @@ class DesktopHub:
                 "screen": dict(meta.get("screen") or {}),
                 "online": False,
                 "control_mode": "off",
+                "paused": False,
                 "connected_at": meta.get("connected_at"),
                 "last_seen_at": meta.get("last_seen_at"),
                 "has_screenshot": False,

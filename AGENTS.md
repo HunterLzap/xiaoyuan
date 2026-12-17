@@ -1,6 +1,6 @@
 # 工作约定
 
-更新：2026-12-16。用户最新明确目标优先于旧文；实现不得缩减目标，也不得自行扩大目标。当前任务、版本和暂停事项先读 [START](agent/START.md)，不默认载入全部历史。
+更新：2026-12-17。用户最新明确目标优先于旧文；实现不得缩减目标，也不得自行扩大目标。当前任务、版本和暂停事项先读 [START](agent/START.md)，不默认载入全部历史。
 
 ## 文档唯一来源与阅读顺序
 
@@ -31,7 +31,7 @@
 
 ## 产品目标
 
-- 本项目是一个**个人 Agent 硬件语音与电脑工作台**（AtomS3R + Echo Base + 网页工作台 + macOS/Windows `desktop_tauri` + `desktop_node`）：正常语音与文字对话，理解用户意图，按需调用联网/API、所选知识库与授权后的个人电脑操控（SoM 截图 + UI 树 + 确认卡片/10 分钟滑动租约 + 语音/网页即时打断），用真实结果达成需求；简单、高效、快速。
+- 本项目是一个**个人 Agent 硬件语音与电脑工作台**（AtomS3R + Echo Base + 网页工作台 + macOS/Windows 无窗口纯托盘助手 `desktop_node`）：正常语音与文字对话，理解用户意图，按需调用联网/API、所选知识库与授权后的个人电脑操控（SoM 截图 + UI 树 + 确认卡片/10 分钟滑动租约 + 语音/网页即时打断），用真实结果达成需求；简单、高效、快速。
 - 只有一个助手，不做多助手系统，不为多助手预建实体或平台。跨会话长期画像、重型多 Agent 编排和无人值守后台任务不是当前范围。
 - 助手配置围绕单个人格与工作档案统一组织，复用现有实时语音/文字与工具反馈循环，不新增每轮必走的规划模型请求，不因功能扩展随便切换已跑通的塔菲复刻音色与音频链。
 - 当前设计见 [架构](agent/docs/architecture.md)，需求见 [PRD](agent/docs/prd.md)，执行依赖见 [roadmap](agent/docs/roadmap.md)。旧 M0–M5、固定 P0→P1→P2 顺序、920×720 弹窗/三页签、旧版“电脑控制先不做”及“个人知识库不纳入”等不再作为当前要求；历史事实见进度和决策记录。
@@ -68,7 +68,7 @@
   - **Mac 端**：负责日常功能开发、增量 Lint、JS 语法校验、Mac `desktop_node` 调试与无硬件/本地语音依赖的回归测试；推送 `git push origin main` 自动同步双端仓库。
   - **Windows 端**：项目根 `E:\xiaodan` 跟踪 `origin/main`，本机补丁用独立分支维护。更新时保留本地 `.env`、`data/` 及虚拟环境，负责本地音频、Windows `desktop_node` 与真机直连联调。
   - **云端（`47.112.16.195`）**：维护只读镜像仓 `/opt/xiaodan/repo`（零密钥 HTTPS 拉取 Gitee），通过 [release_from_git.sh](deploy/release_from_git.sh) 导出构建至 `/opt/xiaodan/releases/` 并挂载 `/opt/xiaodan/shared/{.env,data,logs}`、原子切换 `/opt/xiaodan/current`；**不在运行目录直接 `git pull`**，以免破坏软链或权限属主。
-  - **客户端编译与发版（GitHub Actions 唯一构建通道）**：`android/`、`desktop_tauri/` 与 `desktop_node/` 的编译、打包和分发统一交由 [release-clients.yml](.github/workflows/release-clients.yml) 在 GitHub Actions 云端执行并自动上传至阿里云 `/api/releases/upload`。**禁止在 Mac 本机下载或重建 Android SDK、Gradle 缓存（`.cache/android-sdk`、`.cache/gradle`、`.cache/android-home`）、Rust/Cargo 工具链及 PyInstaller 重型打包环境**；需要出包验证或发版时，更新 `desktop_tauri/src-tauri/tauri.conf.json` 的 `version`、推送 `main` 并通过 `workflow_dispatch(upload=false)` 干跑或打 `v*` 标签推送即可。
+  - **客户端编译与发版（GitHub Actions 唯一构建通道）**：`android/` 与 `desktop_node/`（纯托盘助手 `tray.py`）的编译、打包和分发统一交由 [release-clients.yml](.github/workflows/release-clients.yml) 在 GitHub Actions 云端执行并自动上传至阿里云 `/api/releases/upload`。**禁止在 Mac 本机下载或重建 Android SDK、Gradle 缓存（`.cache/android-sdk`、`.cache/gradle`、`.cache/android-home`）及 PyInstaller 重型打包环境**；需要出包验证或发版时，推送 `main` 并通过 `workflow_dispatch(upload=false)` 干跑或打 `v*` 标签推送即可。
 - 技术栈为 FastAPI + 原生 HTML/CSS/JavaScript + SQLite；实时主线为百炼 **`qwen-audio-3.1-realtime-flash`**（顶层 `voice`、24k/16k `pcm`、`fun-asr` 转写、百炼原生 `enable_search` 合并联网与天气搜索、`output_text` 多轮助手历史），同时兼容 OpenAI Realtime 与显式分模型 Pipeline；电脑操控支持百炼原生视觉模型（`qwen3.8-max-0902`、`qwen3.5-plus` 等）。
 - 已有百炼 `voice-enrollment` 塔菲复刻音色、语速/音调处理、正式回答首句开场与基础交流继续保留，各 `(mode, provider, model)` 作用域音色与业务选用状态存入 `assistant_state.sqlite3`（不覆盖切换前配置）；改动已跑通/用户确认的功能前先说明并取得相应同意。当前实现和证据以 [progress](agent/docs/progress.md) 为准。
 - 写操作（含 `desktop_open`/`desktop_gui_action`/`desktop_set_clipboard`/`desktop_run_command` 及外部写工具）走统一确认闭环（卡片确认或 10 分钟滑动租约，语音与网页端均支持即时喊停并撤回租约与关闭桌端悬浮 HUD）；凭证文件（`.env`、`.ssh`、私钥、Keychains）禁止读取。

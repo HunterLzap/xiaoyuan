@@ -1,9 +1,7 @@
-"""Minimal NDJSON HUD channel for desktop_node (rendered natively by Tauri shell).
+"""Lightweight HUD event dispatcher for desktop_node.
 
-When running under the Tauri desktop shell, `hud_emit` forwards `{"event":"hud",...}`
-lines over stdout NDJSON to `hud.rs`. When running standalone via CLI without an
-emitter, HUD calls degrade quietly to debug logs with zero local compiler or GUI
-dependencies.
+When running without an external HUD emitter (standalone CLI or minimal tray companion),
+HUD calls degrade quietly to debug logs with zero local compiler or GUI dependencies.
 """
 from __future__ import annotations
 

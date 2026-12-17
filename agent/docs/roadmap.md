@@ -1,13 +1,13 @@
 # 剩余工作与路线图
 
-更新：2026-12-16。本文只列出**当前真实尚未完成或待实机验证**的事项；已实现并验证的能力见 [START](../START.md) 与 [progress](progress.md)。
+更新：2026-12-17。本文只列出**当前真实尚未完成或待实机验证**的事项；已实现并验证的能力见 [START](../START.md) 与 [progress](progress.md)。
 
-## 分阶段路线（方案 A：云端大脑 + 个人桌面工作台 App）
+## 分阶段路线（云端大脑 + 网页工作台 + 无窗口纯托盘助手）
 
 | 阶段 / 事项 | 当前状态 | 下一步关键点 |
 | --- | --- | --- |
-| **桌面端开源精品化计划（S1 → S8）** | **S1 已完成、S2 代码与本地回归已通过**（S2 待网页语音手工实测与按需上云），详见 [desktop-polish-plan.md](desktop-polish-plan.md) | 复验 S2 网页语音手工用例后，推进 **S1b（ad-hoc 签名掉授权验证，需授权推分支走 Actions 干跑）** → **S3a/S3b** |
-| **`v0.2.0` 一源多薄壳提交推送与三端验收** | 工作树已完成 Android WebView 收敛 + Tauri v2 薄壳 + 无头 sidecar，待提交与 CI 干跑 | 双推 `main` 后以 `workflow_dispatch(upload=false)` 干跑三端编译，复验 Mac/Win Tauri 壳与 Android 真机表现后发版 |
+| **`v0.2.0` 提交推送、CI 干跑与三端验收** | 工作树已完成 Android WebView 收敛 + 无窗口纯托盘助手 `desktop_node/tray.py`（已清理 `desktop_tauri/` 重壳），待提交与 CI 干跑 | 双推 `main` 后以 `workflow_dispatch(upload=false)` 干跑三端编译，复验 Mac/Win 托盘助手（开机自启/剪贴板配对/暂停操控）与 Android 真机表现后发版 |
+| **语音电脑任务“边干边微调”手工验收** | 后端代码与本地回归已通过，待网页语音手工实测 | 在 Mac 网页语音下验证操控进行中口头微调与租约保留/失效表现 |
 | **云端与硬件真机联调（`qwen-audio-3.1-realtime-flash` + 打断操控）** | 网页实时文字、复刻音色、Mac 电脑操控已云端实测；AtomS3R 真机语音与实机语音打断尚未现场运行 | 更新云端发布后，开机唤醒 AtomS3R 验证连续语音对话、首声体感、`ack_cache` 首响及操控 Mac 过程中喊“停止/关闭”的即时制动效果 |
 | **云端每日独立自动备份** | 热备脚本 [deploy/backup_shared.sh](../../deploy/backup_shared.sh) 已入库，但云端尚未启用定时器与异地目标 | 确定独立备份目标，配置云端 cron 并做一次真实恢复校验 |
 | **转写后按任务选工具实机验证（可选）** | 源码保留 `AI_RT_DEFER_RESPONSE_UNTIL_TRANSCRIPT=true`（默认关闭） | 仅在需要压降实时语音全量工具开销时开启并实机对比首声稳定性 |

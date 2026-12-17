@@ -297,7 +297,7 @@ async def _heartbeat_loop(ws) -> None:
 
 
 class DesktopNodeController:
-    """Thread-safe lifecycle and mode controller for embedding run_node inside the headless sidecar."""
+    """Thread-safe lifecycle and mode controller for embedding run_node inside the tray companion."""
 
     def __init__(self, initial_mode: str = "confirm", on_state_change=None):
         self.mode: str = initial_mode if initial_mode in {"off", "confirm", "auto"} else "confirm"

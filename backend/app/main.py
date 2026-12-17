@@ -478,6 +478,7 @@ def create_app(settings: Settings | None = None, provider: ChatProvider | None =
                 "name": item.get("name"),
                 "os": item.get("os"),
                 "online": bool(item.get("online")),
+                "paused": bool(item.get("paused")),
                 "control_mode": item.get("control_mode") or "off",
                 "is_default": bool(item.get("is_default")),
                 "screen": item.get("screen") or {},
