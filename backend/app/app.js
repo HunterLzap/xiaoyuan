@@ -504,8 +504,8 @@ function renderApprovalCard(article, message) {
   const status = pa.status || "pending";
   const card = node("div", `approval-card approval-${status}`);
   const head = node("div", "approval-card-head");
-  head.append(node("strong", "", `待确认操作 · ${toolDisplayName(pa.tool_name)}`));
-  head.append(node("span", "sticker-badge yellow", APPROVAL_STATUS_TEXT[status] || status));
+  head.append(node("strong", "", `${status === "pending" ? "待确认操作" : "操作记录"} · ${toolDisplayName(pa.tool_name)}`));
+  head.append(node("span", "approval-status-badge", APPROVAL_STATUS_TEXT[status] || status));
   card.append(head);
   if (pa.summary) card.append(node("div", "approval-summary", pa.summary));
   if (status === "pending" && pa.approval_id) {
@@ -2373,9 +2373,6 @@ function closeToolbarMenus() {
   const sMenu = el("session-more-menu");
   if (sMenu) sMenu.hidden = true;
   el("session-more-btn")?.setAttribute("aria-expanded", "false");
-  const dMenu = el("desktop-mode-menu");
-  if (dMenu) dMenu.hidden = true;
-  el("desktop-mode-trigger")?.setAttribute("aria-expanded", "false");
 }
 el("session-more-btn")?.addEventListener("click", event => {
   event.stopPropagation();
@@ -2423,7 +2420,7 @@ function sourceList(sources) {
   return list;
 }
 el("use-knowledge")?.addEventListener("click", () => { state.useKnowledge = !state.useKnowledge; refreshControls(); if (state.useKnowledge) notice("本条问题会先发送至 M5Stack 官方资料服务检索，再交给模型回答。"); else notice(); });
-const VALID_APPEARANCES = new Set(["classic", "island", "swiss"]);
+const VALID_APPEARANCES = new Set(["classic", "island", "swiss", "industrial"]);
 function setAppearance(name) {
   const mode = VALID_APPEARANCES.has(name) ? name : "classic";
   document.documentElement.dataset.theme = "light";
@@ -2440,7 +2437,7 @@ document.querySelectorAll("[data-appearance-choice]").forEach(btn => {
   btn.addEventListener("click", () => setAppearance(btn.dataset.appearanceChoice));
 });
 document.addEventListener("click", event => {
-  if (!event.target.closest("#session-more-wrap, #desktop-mode-control")) closeToolbarMenus();
+  if (!event.target.closest("#session-more-wrap")) closeToolbarMenus();
 });
 document.addEventListener("keydown", event => {
   if (event.key === "Escape") {
@@ -4818,83 +4815,19 @@ document.querySelectorAll("[data-device-tab-link]").forEach(button => button.add
   navigate("devices", true, tab);
   el("devices-tab-" + tab).focus();
 }));
-const DESKTOP_MODE_LABELS = { off: "关闭", confirm: "需确认", auto: "自由操控" };
-const DESKTOP_MODE_ICONS = { off: "#i-lock", confirm: "#i-shield", auto: "#i-shield-alert" };
 let desktopRuntimeOnline = false;
-let desktopRuntimeMode = "off";
 let desktopRuntimePaused = false;
 
-function renderDesktopModeControl(health) {
-  const wrap = el("desktop-mode-control");
-  if (!wrap) return;
+function renderDesktopRuntimeState(health) {
   desktopRuntimeOnline = Boolean(health && Number(health.desktop_online_nodes || 0) > 0);
-  desktopRuntimeMode = desktopRuntimeOnline ? (health.desktop_control_mode || "confirm") : "off";
   desktopRuntimePaused = Boolean(health && health.desktop_paused);
   const pauseBtn = el("pause-desktop");
   if (pauseBtn) {
     pauseBtn.hidden = !(state.busy && desktopRuntimeOnline);
     pauseBtn.textContent = desktopRuntimePaused ? "继续操控" : "暂停接管";
   }
-  wrap.dataset.online = String(desktopRuntimeOnline);
-  wrap.dataset.mode = desktopRuntimeMode;
-  const label = el("desktop-mode-label");
-  if (label) {
-    label.textContent = !health
-      ? "未连接"
-      : desktopRuntimeOnline
-        ? (DESKTOP_MODE_LABELS[desktopRuntimeMode] || "需确认")
-        : "未连接";
-  }
-  const iconUse = el("desktop-mode-icon");
-  if (iconUse) {
-    iconUse.setAttribute("href", desktopRuntimeOnline ? (DESKTOP_MODE_ICONS[desktopRuntimeMode] || "#i-shield") : "#i-lock");
-  }
-  const menu = el("desktop-mode-menu");
-  if (menu) {
-    menu.querySelectorAll("[data-desktop-mode]").forEach(btn => {
-      const m = btn.dataset.desktopMode;
-      btn.setAttribute("aria-checked", String(desktopRuntimeOnline && desktopRuntimeMode === m));
-      btn.disabled = !desktopRuntimeOnline;
-    });
-  }
 }
 
-async function applyDesktopControlMode(mode) {
-  closeToolbarMenus();
-  if (!desktopRuntimeOnline) {
-    navigate("devices", true, "desktop");
-    return;
-  }
-  try {
-    const res = await request("/api/desktop/mode", "POST", { mode });
-    renderDesktopModeControl({
-      desktop_online_nodes: 1,
-      desktop_control_mode: res.control_mode,
-      desktop_paused: res.control_mode === "off" ? false : (res.paused ?? desktopRuntimePaused),
-    });
-    notice(`电脑操控已切换为「${DESKTOP_MODE_LABELS[res.control_mode] || res.control_mode}」。`, "success");
-  } catch (error) {
-    notice(error.message, "error");
-    loadRuntimeStatus();
-  }
-}
-
-el("desktop-mode-trigger")?.addEventListener("click", event => {
-  event.stopPropagation();
-  const menu = el("desktop-mode-menu");
-  if (!menu) return;
-  const willOpen = menu.hidden;
-  closeToolbarMenus();
-  menu.hidden = !willOpen;
-  el("desktop-mode-trigger")?.setAttribute("aria-expanded", String(willOpen));
-});
-el("desktop-mode-menu")?.querySelectorAll("[data-desktop-mode]").forEach(btn => {
-  btn.addEventListener("click", () => applyDesktopControlMode(btn.dataset.desktopMode));
-});
-el("desktop-mode-manage")?.addEventListener("click", () => {
-  closeToolbarMenus();
-  navigate("devices", true, "desktop");
-});
 el("pause-desktop")?.addEventListener("click", async () => {
   try {
     const next = !desktopRuntimePaused;
@@ -4908,7 +4841,7 @@ el("pause-desktop")?.addEventListener("click", async () => {
 });
 
 function renderRuntimeStatus(health) {
-  renderDesktopModeControl(health);
+  renderDesktopRuntimeState(health);
 }
 let runtimeStatusLoading = false;
 async function loadRuntimeStatus() {

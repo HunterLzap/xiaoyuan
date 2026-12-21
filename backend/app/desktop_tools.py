@@ -423,7 +423,9 @@ class DesktopGuiActionTool(_DesktopBaseTool):
         if action == "hotkey" and not step.get("keys"):
             raise ProviderError(422, "tool_arguments", "hotkey 必须提供 keys 按键数组。")
 
-    def _build_step_payload(self, conn, step: dict, *, capture_after: bool) -> tuple[dict, int | None, int | None, dict | None]:
+    def _build_step_payload(
+        self, conn, step: dict, *, capture_after: bool, bind_observation: bool = True,
+    ) -> tuple[dict, int | None, int | None, dict | None]:
         self._validate_step(step)
         action = step["action"]
         element_index = step.get("element_index")
@@ -440,6 +442,13 @@ class DesktopGuiActionTool(_DesktopBaseTool):
             coord_space = str(step.get("coord_space") or default_space)
             scr_x, scr_y = self.hub.convert_coordinates(conn, x, y, coord_space=coord_space)
         payload: dict = {"action": action, "capture_after": capture_after}
+        if bind_observation and action not in {"focus_window", "wait"}:
+            obs_win = getattr(conn, "last_observation_window", None)
+            if isinstance(obs_win, dict) and (obs_win.get("app") or obs_win.get("process")):
+                payload["expected_window"] = dict(obs_win)
+                obs_id = getattr(conn, "last_observation_id", "")
+                if obs_id:
+                    payload["observation_id"] = obs_id
         if scr_x is not None and scr_y is not None:
             payload["x"] = scr_x
             payload["y"] = scr_y
@@ -535,7 +544,9 @@ class DesktopGuiActionTool(_DesktopBaseTool):
 
         # Multi-step batch: validate all steps before firing, only capture screenshot on the final step.
         prepared = [
-            self._build_step_payload(conn, step, capture_after=(idx == len(steps) - 1))
+            self._build_step_payload(
+                conn, step, capture_after=(idx == len(steps) - 1), bind_observation=(idx == 0),
+            )
             for idx, step in enumerate(steps)
         ]
         completed = 0

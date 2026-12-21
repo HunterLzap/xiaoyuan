@@ -2702,3 +2702,206 @@ def test_freefall_v030_adopted_safety_redaction_and_coord_improvements(tmp_path,
         assert "连续 2 次" in r3["next_step_note"]
 
     asyncio.run(_run_clicks())
+
+
+def test_observation_bound_window_drift_and_mutating_timeout_uncertain_outcome(tmp_path):
+    from backend.app.desktop import DesktopHub, DesktopNodeConnection
+    from backend.app.llm import ProviderError
+    from desktop_node.client import DesktopRpcError, execute_rpc
+    from desktop_node.platform_base import DesktopAdapter
+
+    # 1. Local pre-action window drift check rejects stale clicks when foreground app changes.
+    class _DriftAdapter(DesktopAdapter):
+        os_name = "macos"
+
+        def __init__(self, current_win: dict):
+            self.current_win = current_win
+            self.clicked = False
+
+        def screen_size(self):
+            return {"width": 1000, "height": 800}
+
+        def active_window(self):
+            return dict(self.current_win)
+
+        def capture_screenshot(self, max_width=1280, max_height=800, quality=80):
+            return {"image_base64": "", "image_width": 1000, "image_height": 800}
+
+        def clipboard_get(self):
+            return {"text": ""}
+
+        def clipboard_set(self, text):
+            return {"ok": True}
+
+        def open_target(self, target, kind="auto"):
+            return {"ok": True}
+
+        def gui_action(self, action, **kwargs):
+            self.clicked = True
+            return {"ok": True, "action": action}
+
+    drifted = _DriftAdapter({"app": "WeChat", "title": "Alice"})
+    with pytest.raises(DesktopRpcError) as exc_info:
+        execute_rpc(
+            drifted,
+            "gui_action",
+            {
+                "action": "click",
+                "x": 100,
+                "y": 100,
+                "capture_after": False,
+                "expected_window": {"app": "Notes", "title": "Draft"},
+            },
+        )
+    assert exc_info.value.code == "screen_changed"
+    assert drifted.clicked is False
+
+    # Same window with unread counter noise is allowed.
+    same_app = _DriftAdapter({"app": "Notes", "title": "Draft (2)"})
+    ok_res = execute_rpc(
+        same_app,
+        "gui_action",
+        {
+            "action": "click",
+            "x": 100,
+            "y": 100,
+            "capture_after": False,
+            "expected_window": {"app": "Notes", "title": "Draft"},
+        },
+    )
+    assert ok_res["ok"] is True and same_app.clicked is True
+
+    # 2. Mutating RPC timeout surfaces uncertain_outcome instead of generic timeout.
+    hub = DesktopHub(tmp_path / "desktop_nodes.json")
+
+    class _SlowWS:
+        async def send_json(self, _data):
+            return None
+
+        async def close(self, code=1000):
+            return None
+
+    conn = DesktopNodeConnection(ws=_SlowWS(), hub=hub, node_id="n1", name="Mac", os_name="macos")  # type: ignore[arg-type]
+
+    async def _check_timeout():
+        with pytest.raises(ProviderError) as err_mut:
+            await conn.rpc("gui_action", {"action": "click"}, timeout=0.01)
+        assert err_mut.value.code == "uncertain_outcome"
+        assert "禁止直接重发" in err_mut.value.message
+
+        with pytest.raises(ProviderError) as err_ro:
+            await conn.rpc("screenshot", {}, timeout=0.01)
+        assert err_ro.value.code == "desktop_rpc_timeout"
+
+    asyncio.run(_check_timeout())
+
+
+def test_privacy_window_mask_and_som_exclusion():
+    import base64
+    from io import BytesIO
+    from PIL import Image
+    from desktop_node.client import _capture_som_screenshot
+    from desktop_node.platform_base import DesktopAdapter
+    from desktop_node.som import filter_elements_outside_rects, is_privacy_window
+
+    assert is_privacy_window("1Password", "Vault") is True
+    assert is_privacy_window("Chrome", "招商银行 网上银行") is True
+    assert is_privacy_window("WeChat", "文件传输助手") is False
+    assert is_privacy_window("Feishu", "项目群") is False
+
+    kept = filter_elements_outside_rects(
+        [
+            {"index": 0, "name": "InsideMask", "x": 100, "y": 100},
+            {"index": 1, "name": "OutsideMask", "x": 400, "y": 400},
+        ],
+        [{"x": 100, "y": 100, "width": 120, "height": 120}],
+    )
+    assert [e["index"] for e in kept] == [1]
+
+    buf = BytesIO()
+    Image.new("RGB", (500, 500), (240, 240, 240)).save(buf, format="JPEG", quality=90)
+    b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+
+    class _PrivacyAdapter(DesktopAdapter):
+        os_name = "macos"
+
+        def screen_size(self):
+            return {"width": 500, "height": 500}
+
+        def active_window(self):
+            return {"app": "Notes", "title": "Work"}
+
+        def visible_windows(self):
+            return [
+                {"app": "1Password", "title": "Passwords", "x": 100, "y": 100, "width": 160, "height": 160},
+                {"app": "WeChat", "title": "Chat", "x": 400, "y": 400, "width": 160, "height": 160},
+            ]
+
+        def capture_screenshot(self, max_width=1280, max_height=800, quality=80):
+            return {
+                "image_base64": b64,
+                "image_width": 500,
+                "image_height": 500,
+                "screen_width": 500,
+                "screen_height": 500,
+                "ui_elements": [
+                    {"index": 0, "name": "Secret", "x": 100, "y": 100, "width": 60, "height": 24},
+                    {"index": 1, "name": "Send", "x": 400, "y": 400, "width": 60, "height": 24},
+                ],
+            }
+
+        def clipboard_get(self):
+            return {"text": ""}
+
+        def clipboard_set(self, text):
+            return {"ok": True}
+
+        def open_target(self, target, kind="auto"):
+            return {"ok": True}
+
+        def gui_action(self, action, **kwargs):
+            return {"ok": True}
+
+    shot = _capture_som_screenshot(_PrivacyAdapter(), {"som": False})
+    assert shot["privacy_windows_redacted"] == 1
+    assert [e["index"] for e in shot["ui_elements"]] == [1]
+    img = Image.open(BytesIO(base64.b64decode(shot["image_base64"])))
+    assert img.getpixel((100, 100))[0] < 20  # blacked out
+    assert img.getpixel((400, 400))[0] > 200  # WeChat untouched
+
+
+def test_desktop_bubble_protocol_and_approval_callback(tmp_path):
+    from backend.app.desktop import DesktopHub, DesktopNodeConnection
+    from desktop_node.overlay import ScreenOverlayHUD
+
+    hub = DesktopHub(tmp_path / "desktop_nodes.json")
+    sent: list[dict] = []
+    decisions: list[tuple[str, str]] = []
+    hub.on_approval_decision = lambda aid, dec: decisions.append((aid, dec))
+
+    class _RecWS:
+        async def send_json(self, data):
+            sent.append(data)
+
+        async def close(self, code=1000):
+            return None
+
+    conn = DesktopNodeConnection(ws=_RecWS(), hub=hub, node_id="n-bub", name="Mac", os_name="macos")  # type: ignore[arg-type]
+    hub.active["n-bub"] = conn
+
+    async def _run():
+        n1 = await hub.send_bubble(kind="confirm", text="确认执行 rm -rf?", approval_id="ap-1", ttl_ms=30000)
+        assert n1 == 1 and sent[-1]["type"] == "bubble" and sent[-1]["approval_id"] == "ap-1"
+        conn.handle_message({"type": "approval_decision", "approval_id": "ap-1", "decision": "approve"})
+        assert decisions == [("ap-1", "approve")]
+        n2 = await hub.clear_bubble(approval_id="ap-1")
+        assert n2 == 1 and sent[-1] == {"type": "bubble_clear", "approval_id": "ap-1"}
+
+    asyncio.run(_run())
+
+    hud_events: list[dict] = []
+    hud = ScreenOverlayHUD(enabled=True, emit=hud_events.append)
+    hud.show_bubble(kind="confirm", text="需要确认", approval_id="ap-1", ttl_ms=10000)
+    hud.clear_bubble("ap-1")
+    assert hud_events[0]["op"] == "bubble" and hud_events[0]["kind"] == "confirm"
+    assert hud_events[1] == {"event": "hud", "op": "bubble_clear", "approval_id": "ap-1"}

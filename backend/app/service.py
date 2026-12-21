@@ -957,6 +957,29 @@ class ChatService:
                     await self.release_provider(provider)
                 elif turn_planner is not None and close_planner:
                     await turn_planner.close()
+            desktop_hub = getattr(self, "desktop", None)
+            if desktop_hub is not None and hasattr(desktop_hub, "send_bubble"):
+                pa = answer.pending_approval if isinstance(answer.pending_approval, dict) else None
+                used_desktop = any(
+                    str((c.get("tool_name") or c.get("name") or "")).startswith("desktop_")
+                    for c in (answer.tool_calls or ())
+                    if isinstance(c, dict)
+                )
+                if pa and pa.get("status") == "pending" and str(pa.get("tool_name") or "").startswith("desktop_"):
+                    with suppress(Exception):
+                        await desktop_hub.send_bubble(
+                            kind="confirm",
+                            text=str(pa.get("summary") or "需要你确认一项电脑操作"),
+                            approval_id=str(pa.get("approval_id") or ""),
+                            ttl_ms=30000,
+                        )
+                elif used_desktop and (answer.content or "").strip():
+                    with suppress(Exception):
+                        await desktop_hub.send_bubble(
+                            kind="reply",
+                            text=(answer.content or "").strip()[:180],
+                            ttl_ms=5500,
+                        )
             response = ChatResponse(
                 session_id=session_id, reply=answer.content, provider=config.provider,
                 model=config.model, finish_reason=answer.finish_reason, usage=answer.usage,

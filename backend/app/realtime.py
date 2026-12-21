@@ -1369,6 +1369,24 @@ class RealtimeTurn:
                 self.tool_task = None
         if self.turn_id != turn_id or not honest:
             return
+        desktop_hub = getattr(self.service, "desktop", None)
+        if desktop_hub is not None and hasattr(desktop_hub, "send_bubble"):
+            pa = getattr(self.tool_context, "pending_approval", None)
+            if isinstance(pa, dict) and pa.get("status") == "pending":
+                with suppress(Exception):
+                    await desktop_hub.send_bubble(
+                        kind="confirm",
+                        text=str(pa.get("summary") or "需要你确认一项电脑操作"),
+                        approval_id=str(pa.get("approval_id") or ""),
+                        ttl_ms=30000,
+                    )
+            else:
+                with suppress(Exception):
+                    await desktop_hub.send_bubble(
+                        kind="reply",
+                        text=honest.strip()[:180],
+                        ttl_ms=5500,
+                    )
         self.control_notice = honest
         self.response_done = False
         self.reply = ""

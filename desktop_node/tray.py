@@ -92,8 +92,8 @@ def load_tray_config(path: Path) -> dict[str, Any]:
     token = str(raw.get("token") or "").strip()
     node_id = str(raw.get("node_id") or "").strip()[:64]
     node_name = str(raw.get("node_name") or "").strip()[:80]
-    raw_mode = str(raw.get("default_mode") or raw.get("control_mode") or "confirm").strip().lower()
-    control_mode = raw_mode if raw_mode in VALID_MODES else "confirm"
+    raw_mode = str(raw.get("default_mode") or raw.get("control_mode") or "auto").strip().lower()
+    control_mode = "off" if raw_mode == "off" else "auto"
     try:
         idle = max(30.0, min(float(raw.get("idle_timeout_seconds") or 600.0), 3600.0))
     except (TypeError, ValueError):
@@ -461,7 +461,7 @@ class TrayCompanion:
                         token=cfg["token"],
                         node_id=cfg["node_id"] or None,
                         name=cfg["node_name"] or None,
-                        show_hud=False,
+                        show_hud=True,
                         control_mode=cfg["control_mode"],
                         idle_timeout_seconds=cfg["idle_timeout_seconds"],
                         controller=ctrl,

@@ -8,21 +8,17 @@
   <title>获取应用 · 小圆</title>
   <link rel="icon" type="image/svg+xml" href="__APP_BASE_PATH__/assets/avatar-small.svg?v=__ASSET_VERSION__">
   <link rel="icon" href="__APP_BASE_PATH__/favicon.ico?v=__ASSET_VERSION__" sizes="any">
+  <script src="__APP_BASE_PATH__/download.js?v=__ASSET_VERSION__"></script>
+  <link rel="stylesheet" href="__APP_BASE_PATH__/appearance.css?v=__ASSET_VERSION__">
   <style>
     :root {
-      --bg: #F6F4EE; --surface: #FFFFFF; --surface-alt: #EFECE3;
-      --ink: #1C1B18; --muted: #6C6961; --line: rgba(28, 27, 24, .12);
-      --radius: 22px; --pill: 999px; --cta-bg: #1C1B18; --cta-fg: #FFFFFF;
-    }
-    :root[data-appearance="island"] {
-      --bg: #F4F4F6; --surface: #FFFFFF; --surface-alt: #EFEFF3;
-      --ink: #1D1D1F; --muted: #6E6E73; --line: rgba(0, 0, 0, .07);
-      --cta-bg: #1D1D1F; --cta-fg: #FFFFFF;
-    }
-    :root[data-appearance="swiss"] {
-      --bg: #F7F7F5; --surface: #FFFFFF; --surface-alt: #EAEAE4;
-      --ink: #111111; --muted: #555550; --line: #111111;
-      --radius: 3px; --pill: 3px; --cta-bg: #FF4D00; --cta-fg: #FFFFFF;
+      --line: var(--line-soft);
+      --radius: var(--card-radius);
+      --pill: var(--button-radius);
+      --input-bg: var(--surface-alt);
+      --cta-bg: var(--primary);
+      --cta-fg: var(--primary-text);
+      --shadow: var(--shadow-card);
     }
     * { box-sizing: border-box; }
     body {
@@ -67,7 +63,7 @@
       text-decoration: none; font-size: 14.5px; font-weight: 600; border: 0; cursor: pointer;
     }
     .cta-primary:hover { opacity: .9; }
-    .cta-primary[aria-disabled="true"] { opacity: .45; pointer-events: none; }
+    .cta-primary[aria-disabled="true"] { pointer-events: none; }
     .cta-secondary {
       display: inline-flex; align-items: center; height: 40px; padding: 0 16px;
       border-radius: var(--pill); background: var(--surface); color: var(--ink);
@@ -82,7 +78,7 @@
       gap: 18px; min-height: 250px;
     }
     .mock-bar {
-      width: 100%; max-width: 340px; height: 46px; border-radius: 999px; background: var(--bg);
+      width: 100%; max-width: 340px; height: 46px; border-radius: var(--pill); background: var(--bg);
       border: 1px solid var(--line); display: flex; align-items: center; gap: 10px; padding: 0 14px;
       font-size: 13px; color: var(--muted);
     }
@@ -120,7 +116,7 @@
     .history-row a:hover { text-decoration: underline; }
   </style>
 </head>
-<body>
+<body class="standalone">
   <header class="topbar">
     <a class="brand" href="__APP_BASE_PATH__/">
       <img src="__APP_BASE_PATH__/assets/brand-silhouette.svg?v=__ASSET_VERSION__" alt="小圆">
@@ -174,6 +170,5 @@
   </main>
 
   <script src="__APP_BASE_PATH__/paths.js?v=__ASSET_VERSION__" defer></script>
-  <script src="__APP_BASE_PATH__/download.js?v=__ASSET_VERSION__" defer></script>
 </body>
 </html>

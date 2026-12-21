@@ -1,17 +1,100 @@
 /* ==========================================================================
-   Xiaoyuan Unified Light Appearance System (classic | island | swiss)
+   Xiaoyuan Unified Light Appearance System (classic | island | swiss | industrial)
    Loaded AFTER app.css — single source of truth for cross-page visual themes.
    ========================================================================== */
+
+:root {
+  color-scheme:light;
+  --paper:#F6F4EE;
+  --sidebar:#FBF9F4;
+  --surface:#FFFFFF;
+  --surface-alt:#FAF8F2;
+  --surface-elevated:#FFFFFF;
+  --btn-bg:#F3F0E8;
+  --btn-hover:#EAE6DC;
+  --ink:#1C1B18;
+  --muted:#6B6860;
+  --line-soft:#DDD9CE;
+  --ink-border:#1C1B18;
+  --yellow:#FBEA5A;
+  --yellow-band:#FDF4B8;
+  --yellow-tint:#FEF9D8;
+  --blue:#1C55C4;
+  --blue-band:#EAF1FD;
+  --blue-tint:#EEF4FF;
+  --green:#257436;
+  --mint-band:#EDF8F0;
+  --green-tint:#EAF7EE;
+  --red:#D12A22;
+  --red-tint:#FDECEC;
+  --sand-band:#EFECE4;
+  --track:#E5E1D6;
+  --bg:var(--paper);
+  --surface-subtle:var(--surface-alt);
+  --hover:rgba(28,27,24,.05);
+  --selected:var(--yellow-tint);
+  --text:var(--ink);
+  --subtle:#68655D;
+  --border:var(--line-soft);
+  --input-border:#CFC9BC;
+  --accent:var(--yellow);
+  --accent-soft:rgba(251,234,90,.35);
+  --primary:var(--yellow);
+  --primary-text:#1C1B18;
+  --user:var(--blue-tint);
+  --error:var(--red);
+  --error-bg:var(--red-tint);
+  --success:var(--green);
+  --focus:var(--blue);
+  --mint:var(--mint-band);
+  --yellow-soft:var(--yellow-tint);
+  --shadow-2:2px 2px 0 var(--ink-border);
+  --shadow-3:2px 2px 0 var(--ink-border);
+  --shadow-4:3px 3px 0 var(--ink-border);
+  --shadow-sticker:2px 2px 0 var(--ink-border);
+  --shadow-focus:3px 3px 0 var(--ink-border);
+  --shadow-card:0 2px 6px rgba(28,27,24,.05);
+  --shadow-popover:0 12px 32px rgba(28,27,24,.12), 0 2px 8px rgba(28,27,24,.06);
+  --orb-1:var(--yellow);
+  --orb-2:var(--yellow-band);
+  --orb-3:var(--blue);
+  --ui-bg:var(--paper);
+  --ui-surface:var(--surface-elevated);
+  --ui-surface-subtle:var(--surface-alt);
+  --ui-surface-hover:var(--hover);
+  --ui-fg:var(--ink);
+  --ui-fg-muted:var(--muted);
+  --ui-fg-subtle:var(--subtle);
+  --ui-border:var(--line-soft);
+  --ui-border-strong:var(--input-border);
+  --ui-primary:var(--surface);
+  --ui-primary-hover:var(--surface-alt);
+  --ui-primary-fg:var(--ink);
+  --ui-accent:var(--accent);
+  --ui-success:var(--green);
+  --ui-warning:#d97706;
+  --ui-danger:var(--red);
+  --card-radius:14px;
+  --button-radius:10px;
+  --input-radius:8px;
+}
+
+[data-appearance="classic"] { --button-press: translate(2px, 2px); }
+.standalone :focus-visible, .slim-search:focus-within, .composer-box:focus-within {
+  outline: 2px solid var(--focus);
+  outline-offset: 3px;
+}
 
 /* Appearance Picker Card inside Settings -> Assistant */
 .appearance-grid {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 12px;
 }
 .appearance-card {
   display: flex;
   flex-direction: column;
+  min-width: 0;
   gap: 10px;
   padding: 12px;
   border-radius: 12px;
@@ -114,6 +197,14 @@
    APPEARANCE 2: FLOATING ISLAND (悬浮岛 · 纯浅色)
    ========================================================================== */
 :root[data-appearance="island"] {
+  --card-radius: 22px;
+  --input-radius: 14px;
+  --button-radius: 999px;
+  --track: #CECED5;
+  --range-fill: var(--primary);
+  --yellow: #1D1D1F;
+  --yellow-tint: #EDEDF1;
+  --yellow-band: #F0F0F4;
   --paper: #F4F4F6;
   --sidebar: transparent;
   --surface: #FFFFFF;
@@ -122,8 +213,8 @@
   --btn-bg: #EFEFF3;
   --btn-hover: #E5E5EC;
   --ink: #1D1D1F;
-  --muted: #6E6E73;
-  --subtle: #98989D;
+  --muted: #66666C;
+  --subtle: #63636A;
   --line-soft: rgba(0, 0, 0, .07);
   --ink-border: rgba(0, 0, 0, .16);
   --input-border: rgba(0, 0, 0, .11);
@@ -171,7 +262,7 @@
 :root[data-appearance="island"] .toolbar {
   background: transparent !important;
   border-bottom: 0 !important;
-  padding: 10px 22px 0 !important;
+  padding: 8px 16px 0;
 }
 :root[data-appearance="island"] .toolbar-left {
   background: var(--surface);
@@ -181,9 +272,9 @@
   border: 1px solid var(--line-soft);
 }
 :root[data-appearance="island"] .welcome-card {
-  background: transparent !important;
-  border: 0 !important;
-  box-shadow: none !important;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
 }
 :root[data-appearance="island"] .welcome-title {
   font-family: var(--ui-font-sans, inherit) !important;
@@ -204,19 +295,18 @@
 :root[data-appearance="island"] .kb-upload-panel,
 :root[data-appearance="island"] .test-panel,
 :root[data-appearance="island"] .desktop-setup-box,
-:root[data-appearance="island"] .composer-perm-popover,
 :root[data-appearance="island"] .toolbar-dd-menu,
 :root[data-appearance="island"] dialog {
-  border-radius: 22px !important;
+  border-radius: var(--card-radius);
   border: 1px solid var(--line-soft) !important;
   background: var(--surface) !important;
-  box-shadow: var(--shadow-card) !important;
+  box-shadow: var(--shadow-card);
 }
 :root[data-appearance="island"] .card-soft-head,
 :root[data-appearance="island"] .card-assistant-head,
 :root[data-appearance="island"] .approval-card-head {
   background: transparent !important;
-  border-bottom: 1px solid var(--line-soft) !important;
+  border-bottom: 1px solid var(--line-soft);
 }
 :root[data-appearance="island"] .doc-row,
 :root[data-appearance="island"] .appearance-card {
@@ -227,14 +317,14 @@
 :root[data-appearance="island"] .slim-eval-summary {
   border-radius: 18px !important;
   border: 1px solid var(--line-soft) !important;
-  box-shadow: var(--shadow-2) !important;
+  box-shadow: var(--shadow-2);
 }
 :root[data-appearance="island"] .slim-tab,
 :root[data-appearance="island"] .slim-select {
-  border-radius: 999px !important;
+  border-radius: 999px;
 }
 :root[data-appearance="island"] .slim-dropdown {
-  border-radius: 14px !important;
+  border-radius: 14px;
   box-shadow: var(--shadow-popover) !important;
 }
 :root[data-appearance="island"] .appearance-card[aria-pressed="true"] {
@@ -243,82 +333,80 @@
 }
 
 /* Unified Island Buttons & Pills */
-:root[data-appearance="island"] #new-session,
+:root[data-appearance="island"] #new-session:where(:not(:disabled)),
 :root[data-appearance="island"] .sidebar-footer .footer-nav-btn,
-:root[data-appearance="island"] .btn-soft,
-:root[data-appearance="island"] .secondary-button,
+:root[data-appearance="island"] .btn-soft:where(:not(:disabled)),
+:root[data-appearance="island"] .secondary-button:where(:not(:disabled)),
 :root[data-appearance="island"] .header-btn,
-:root[data-appearance="island"] .toolbar-app-btn,
-:root[data-appearance="island"] .composer-perm-pill {
-  border-radius: 999px !important;
+:root[data-appearance="island"] .toolbar-app-btn {
+  border-radius: 999px;
   border: 1px solid var(--line-soft) !important;
   background: var(--surface) !important;
   color: var(--ink) !important;
-  box-shadow: var(--shadow-2) !important;
+  box-shadow: var(--shadow-2);
 }
-:root[data-appearance="island"] #new-session:hover,
+:root[data-appearance="island"] #new-session:hover:not(:disabled),
 :root[data-appearance="island"] .sidebar-footer .footer-nav-btn:hover,
-:root[data-appearance="island"] .btn-soft:hover,
-:root[data-appearance="island"] .secondary-button:hover {
+:root[data-appearance="island"] .btn-soft:hover:not(:disabled),
+:root[data-appearance="island"] .secondary-button:hover:not(:disabled) {
   background: var(--surface-alt) !important;
   border-color: var(--ink-border) !important;
 }
-:root[data-appearance="island"] .btn-sticker.yellow,
-:root[data-appearance="island"] .primary-button,
+:root[data-appearance="island"] .btn-sticker.yellow:where(:not(:disabled)),
+:root[data-appearance="island"] .primary-button:where(:not(:disabled)),
 :root[data-appearance="island"] .sidebar-footer .footer-nav-btn.active {
-  border-radius: 999px !important;
+  border-radius: 999px;
   border: 0 !important;
   background: #1D1D1F !important;
   color: #FFFFFF !important;
   box-shadow: var(--shadow-3) !important;
 }
-:root[data-appearance="island"] .btn-sticker.yellow svg,
+:root[data-appearance="island"] .btn-sticker.yellow:where(:not(:disabled)) svg,
 :root[data-appearance="island"] .sidebar-footer .footer-nav-btn.active svg {
   color: #FFFFFF !important;
 }
-:root[data-appearance="island"] #new-session svg {
+:root[data-appearance="island"] #new-session:where(:not(:disabled)) svg {
   color: currentColor !important;
 }
 :root[data-appearance="island"] input[type="range"] {
   accent-color: #1D1D1F;
   height: 8px !important;
   border: 0 !important;
-  border-radius: 999px !important;
-  background: linear-gradient(90deg, #1D1D1F 0%, #1D1D1F var(--pct, 50%), #E2E2E8 var(--pct, 50%), #E2E2E8 100%) !important;
+  border-radius: 999px;
 }
 :root[data-appearance="island"] input[type="range"]::-webkit-slider-thumb {
   border-radius: 50% !important;
   border: 1.5px solid rgba(0, 0, 0, .18) !important;
-  box-shadow: var(--shadow-2) !important;
+  box-shadow: var(--shadow-2);
   margin-top: -6.5px;
 }
 :root[data-appearance="island"] input[type="checkbox"] {
   accent-color: #1D1D1F;
 }
-:root[data-appearance="island"] .btn-sticker.red,
-:root[data-appearance="island"] .danger-button {
-  border-radius: 999px !important;
+:root[data-appearance="island"] .btn-sticker.red:where(:not(:disabled)),
+:root[data-appearance="island"] .danger-button:where(:not(:disabled)) {
+  border-radius: 999px;
   border: 0 !important;
-  box-shadow: var(--shadow-2) !important;
+  box-shadow: var(--shadow-2);
 }
-:root[data-appearance="island"] .btn-sticker.green {
-  border-radius: 999px !important;
+:root[data-appearance="island"] .btn-sticker.green:where(:not(:disabled)) {
+  border-radius: 999px;
   border: 0 !important;
-  box-shadow: var(--shadow-2) !important;
+  box-shadow: var(--shadow-2);
 }
 
 /* Unified Island Inputs, Composer & Tabs */
 :root[data-appearance="island"] .composer-box {
-  border-radius: 999px !important;
+  border-radius: 999px;
   border: 1px solid var(--line-soft) !important;
   background: var(--surface) !important;
-  box-shadow: var(--shadow-card) !important;
+  box-shadow: var(--shadow-card);
   padding: 8px 10px 8px 12px !important;
 }
-:root[data-appearance="island"] .composer-box .mic-btn {
+:root[data-appearance="island"] .composer-box .mic-btn:not(.listening):not([aria-pressed="true"]) {
   border-radius: 50% !important;
   border: 0 !important;
-  background: var(--surface-alt) !important;
+  background: var(--surface-alt);
 }
 :root[data-appearance="island"] .input-box,
 :root[data-appearance="island"] .textarea-box,
@@ -328,12 +416,12 @@
 :root[data-appearance="island"] .assistant-content input:not([type="range"]):not([type="checkbox"]):not([type="radio"]),
 :root[data-appearance="island"] .assistant-content select,
 :root[data-appearance="island"] .assistant-content textarea {
-  border-radius: 14px !important;
+  border-radius: 14px;
   border: 1px solid var(--input-border) !important;
   background: var(--surface-alt) !important;
 }
 :root[data-appearance="island"] .desktop-cmd-block .device-url-row {
-  border-radius: 14px !important;
+  border-radius: 14px;
   border: 1px solid rgba(0, 0, 0, .14) !important;
   background: #1C1B18 !important;
 }
@@ -345,14 +433,14 @@
   -webkit-text-fill-color: #F2F0E8 !important;
 }
 :root[data-appearance="island"] .session-item {
-  border-radius: 999px !important;
+  border-radius: 999px;
   padding: 8px 14px !important;
   border: 0 !important;
 }
 :root[data-appearance="island"] .session-item.active {
   background: var(--surface) !important;
   border: 0 !important;
-  box-shadow: var(--shadow-2) !important;
+  box-shadow: var(--shadow-2);
 }
 :root[data-appearance="island"] .settings-sidebar {
   background: transparent !important;
@@ -361,7 +449,7 @@
 :root[data-appearance="island"] .settings-nav button,
 :root[data-appearance="island"] .insight-tab,
 :root[data-appearance="island"] .device-tabbar button {
-  border-radius: 999px !important;
+  border-radius: 999px;
 }
 :root[data-appearance="island"] .settings-nav button.active,
 :root[data-appearance="island"] .insight-tab.active,
@@ -370,7 +458,7 @@
 :root[data-appearance="island"] .device-tabbar button[aria-selected="true"] {
   background: var(--surface) !important;
   color: var(--ink) !important;
-  box-shadow: var(--shadow-2) !important;
+  box-shadow: var(--shadow-2);
   border: 0 !important;
 }
 :root[data-appearance="island"] .insight-tab[aria-selected="true"] .insight-tab-icon,
@@ -383,6 +471,12 @@
    APPEARANCE 3: SWISS GRID (瑞士网格 · 纯浅色)
    ========================================================================== */
 :root[data-appearance="swiss"] {
+  --card-radius: 2px;
+  --input-radius: 2px;
+  --button-radius: 2px;
+  --range-radius: 2px;
+  --track: #EAEAE4;
+  --range-fill: var(--accent);
   --paper: #F7F7F5;
   --sidebar: #EFEFEB;
   --surface: #FFFFFF;
@@ -392,7 +486,7 @@
   --btn-hover: #EAEAE4;
   --ink: #111111;
   --muted: #555550;
-  --subtle: #888882;
+  --subtle: #64645F;
   --line-soft: #111111;
   --ink-border: #111111;
   --input-border: #111111;
@@ -400,7 +494,7 @@
   --hover: #E7E7E2;
   --selected: #FFFFFF;
   --primary: #FF4D00;
-  --primary-text: #FFFFFF;
+  --primary-text: #111111;
   --accent: #FF4D00;
   --accent-soft: rgba(255, 77, 0, .12);
   --yellow: #FF4D00;
@@ -421,8 +515,8 @@
   --ui-fg-muted: var(--muted);
   --ui-border: #111111;
   --ui-border-strong: #111111;
-  --ui-primary: #FF4D00;
-  --ui-primary-fg: #FFFFFF;
+  --ui-primary: var(--primary);
+  --ui-primary-fg: var(--primary-text);
 }
 
 :root[data-appearance="swiss"] .sidebar {
@@ -442,9 +536,9 @@
   border-bottom: 1px solid #111111 !important;
 }
 :root[data-appearance="swiss"] .welcome-card {
-  background: transparent !important;
-  border: 0 !important;
-  box-shadow: none !important;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
 }
 :root[data-appearance="swiss"] .welcome-title {
   font-family: var(--ui-font-sans, inherit) !important;
@@ -468,14 +562,13 @@
 :root[data-appearance="swiss"] .doc-row,
 :root[data-appearance="swiss"] .appearance-card,
 :root[data-appearance="swiss"] dialog {
-  border-radius: 2px !important;
+  border-radius: 2px;
   border: 1px solid #111111 !important;
   background: var(--surface) !important;
   box-shadow: none !important;
 }
-:root[data-appearance="swiss"] .composer-perm-popover,
 :root[data-appearance="swiss"] .toolbar-dd-menu {
-  border-radius: 2px !important;
+  border-radius: 2px;
   border: 1.5px solid #111111 !important;
   background: var(--surface) !important;
   box-shadow: 4px 4px 0 #111111 !important;
@@ -492,48 +585,47 @@
 }
 
 /* Unified Swiss Buttons */
-:root[data-appearance="swiss"] #new-session,
+:root[data-appearance="swiss"] #new-session:where(:not(:disabled)),
 :root[data-appearance="swiss"] .sidebar-footer .footer-nav-btn,
-:root[data-appearance="swiss"] .btn-soft,
-:root[data-appearance="swiss"] .secondary-button,
+:root[data-appearance="swiss"] .btn-soft:where(:not(:disabled)),
+:root[data-appearance="swiss"] .secondary-button:where(:not(:disabled)),
 :root[data-appearance="swiss"] .header-btn,
 :root[data-appearance="swiss"] .toolbar-app-btn,
-:root[data-appearance="swiss"] .composer-perm-pill,
-:root[data-appearance="swiss"] .composer-box .mic-btn {
-  border-radius: 2px !important;
+:root[data-appearance="swiss"] .composer-box .mic-btn:not(.listening):not([aria-pressed="true"]) {
+  border-radius: 2px;
   border: 1px solid #111111 !important;
   background: var(--surface) !important;
   color: #111111 !important;
   box-shadow: none !important;
   font-weight: 600;
 }
-:root[data-appearance="swiss"] #new-session:hover,
+:root[data-appearance="swiss"] #new-session:hover:not(:disabled),
 :root[data-appearance="swiss"] .sidebar-footer .footer-nav-btn:hover,
-:root[data-appearance="swiss"] .btn-soft:hover,
-:root[data-appearance="swiss"] .secondary-button:hover {
+:root[data-appearance="swiss"] .btn-soft:hover:not(:disabled),
+:root[data-appearance="swiss"] .secondary-button:hover:not(:disabled) {
   background: #111111 !important;
   color: #FFFFFF !important;
 }
-:root[data-appearance="swiss"] .btn-sticker.yellow,
-:root[data-appearance="swiss"] .primary-button,
+:root[data-appearance="swiss"] .btn-sticker.yellow:where(:not(:disabled)),
+:root[data-appearance="swiss"] .primary-button:where(:not(:disabled)),
 :root[data-appearance="swiss"] .sidebar-footer .footer-nav-btn.active {
-  border-radius: 2px !important;
+  border-radius: 2px;
   border: 1px solid #FF4D00 !important;
   background: #FF4D00 !important;
-  color: #FFFFFF !important;
+  color: var(--primary-text) !important;
   box-shadow: none !important;
 }
-:root[data-appearance="swiss"] .btn-sticker.yellow svg,
+:root[data-appearance="swiss"] .btn-sticker.yellow:where(:not(:disabled)) svg,
 :root[data-appearance="swiss"] .sidebar-footer .footer-nav-btn.active svg {
-  color: #FFFFFF !important;
+  color: var(--primary-text) !important;
 }
-:root[data-appearance="swiss"] #new-session svg {
+:root[data-appearance="swiss"] #new-session:where(:not(:disabled)) svg {
   color: currentColor !important;
 }
 :root[data-appearance="swiss"] .xy-avatar {
-  background: transparent !important;
-  border: 0 !important;
-  box-shadow: none !important;
+  background: transparent;
+  border: 0;
+  box-shadow: none;
 }
 :root[data-appearance="swiss"] .voice-orb.hw-orb {
   border: 0 !important;
@@ -543,12 +635,11 @@
 }
 :root[data-appearance="swiss"] input[type="range"] {
   accent-color: #FF4D00;
-  border-radius: 2px !important;
+  border-radius: 2px;
   border: 1px solid #111111 !important;
-  background: linear-gradient(90deg, #FF4D00 0%, #FF4D00 var(--pct, 50%), #EAEAE4 var(--pct, 50%), #EAEAE4 100%) !important;
 }
 :root[data-appearance="swiss"] input[type="range"]::-webkit-slider-thumb {
-  border-radius: 2px !important;
+  border-radius: 2px;
   border: 1.5px solid #111111 !important;
   box-shadow: none !important;
 }
@@ -558,7 +649,7 @@
 :root[data-appearance="swiss"] .btn-sticker.red,
 :root[data-appearance="swiss"] .btn-sticker.green,
 :root[data-appearance="swiss"] .danger-button {
-  border-radius: 2px !important;
+  border-radius: 2px;
   box-shadow: none !important;
 }
 
@@ -572,13 +663,13 @@
 :root[data-appearance="swiss"] .assistant-content input:not([type="range"]):not([type="checkbox"]):not([type="radio"]),
 :root[data-appearance="swiss"] .assistant-content select,
 :root[data-appearance="swiss"] .assistant-content textarea {
-  border-radius: 2px !important;
+  border-radius: 2px;
   border: 1px solid #111111 !important;
   background: var(--surface) !important;
   box-shadow: none !important;
 }
 :root[data-appearance="swiss"] .desktop-cmd-block .device-url-row {
-  border-radius: 2px !important;
+  border-radius: 2px;
   border: 1px solid #111111 !important;
   background: #1C1B18 !important;
 }
@@ -605,11 +696,10 @@
 :root[data-appearance="swiss"] .device-tabbar button,
 :root[data-appearance="swiss"] .switch-track,
 :root[data-appearance="swiss"] .switch-track::after,
-:root[data-appearance="swiss"] .badge,
 :root[data-appearance="swiss"] .soft-badge,
 :root[data-appearance="swiss"] .sticker-badge,
 :root[data-appearance="swiss"] .capsule {
-  border-radius: 2px !important;
+  border-radius: 2px;
 }
 :root[data-appearance="swiss"] .settings-nav button.active,
 :root[data-appearance="swiss"] .insight-tab.active,
@@ -640,7 +730,7 @@
 :root[data-appearance="swiss"] .harness-dialog select,
 :root[data-appearance="swiss"] .harness-dialog textarea,
 :root[data-appearance="swiss"] .harness-dialog .api-disclosure {
-  border-radius: 2px !important;
+  border-radius: 2px;
 }
 :root[data-appearance="swiss"] .insight-tabbar,
 :root[data-appearance="swiss"] .slim-eval-summary,
@@ -658,3 +748,201 @@
   background: #FF4D00 !important;
   border-color: #FF4D00 !important;
 }
+
+
+/* Compact settings layouts and shared interaction feedback */
+.appearance-swatch.sw-industrial { background:#EAE9E4; color:#111; border:2px solid; border-radius:6px; }
+.sw-industrial .appearance-swatch-dot { background:#F74200; }
+.sw-industrial .appearance-swatch-cta { background:#111; border-radius:2px; }
+@media (max-width: 820px) {
+  .appearance-grid { grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; }
+  .appearance-card { padding:8px; }
+  .appearance-name { font-size:13px; }
+  .appearance-check { flex:none; }
+  .composer-wrap { padding-inline:12px; }
+}
+@media (max-width: 380px) {
+  .appearance-desc { display:none; }
+  .appearance-meta { gap:2px; }
+}
+:root[data-appearance="island"] :is(.switch, .skill-switch) :is(.switch-track, .skill-switch-track) {
+  border: 1px solid var(--line-soft);
+}
+:root[data-appearance="island"] :is(.switch-track, .skill-switch-track)::after {
+  top:3px; left:3px; border:0; box-shadow:0 1px 3px rgb(0 0 0 / .18);
+}
+:root[data-appearance="island"] :is(.slim-row, .slim-row-icon, .harness-dialog .api-disclosure) { border-radius:12px; }
+:root[data-appearance="island"] :is(.slim-search, .soft-badge, .sticker-badge, .capsule) {
+  border:1px solid var(--line-soft); border-radius:999px;
+}
+:root[data-appearance="island"] .insight-tabbar { border:0; }
+:root[data-appearance="island"] .slim-tab.is-active { background:var(--ink); color:white; }
+:root[data-appearance="island"] .message.user .user-text { background:var(--ink); border:0; box-shadow:none; }
+:root[data-appearance="island"] .card-soft { box-shadow:0 2px 8px rgb(0 0 0 / .05); }
+:root[data-appearance="swiss"] .settings-sidebar { border-bottom:1px solid var(--ink); background:var(--surface); }
+:root[data-appearance="swiss"] .toolbar-left { gap:8px; }
+:root[data-appearance="swiss"] .message.user .user-text { background:var(--ink); border-radius:2px; }
+:root[data-appearance="swiss"] .skill-switch-track,
+:root[data-appearance="swiss"] .skill-switch-track::after { border-radius:2px; }
+:root[data-appearance="swiss"] :is(.skill-switch,.switch) input:checked + span { background:var(--accent); }
+
+/* Industrial · ELY Orthographic light palette */
+:root[data-appearance="industrial"] {
+  --paper: #EAE9E4;
+  --sidebar: var(--paper);
+  --surface: #F7F6F2;
+  --surface-alt: #EAE9E4;
+  --surface-elevated: var(--surface);
+  --ink: #111111;
+  --muted: #5C5A54;
+  --subtle: var(--muted);
+  --ink-border: var(--ink);
+  --line-soft: #B6B5B0;
+  --input-border: var(--ink);
+  --btn-bg: var(--surface);
+  --btn-hover: #D2D1CC;
+  --track: var(--btn-hover);
+  --range-fill: var(--accent);
+  --range-radius: 2px;
+  --hover: var(--btn-hover);
+  --selected: var(--surface);
+  --primary: var(--ink);
+  --primary-text: var(--surface);
+  --accent: #F74200;
+  --accent-soft: #FFE1D6;
+  --yellow: var(--primary);
+  --yellow-band: var(--surface);
+  --yellow-tint: var(--accent-soft);
+  --mint-band: var(--surface);
+  --red: #C43400;
+  --green: #38754B;
+  --blue: var(--ink);
+  --blue-tint: var(--surface);
+  --blue-band: var(--surface);
+  --focus: var(--accent);
+  --shadow-2: none;
+  --shadow-3: none;
+  --shadow-4: none;
+  --shadow-sticker: none;
+  --shadow-focus: none;
+  --shadow-card: none;
+  --shadow-popover: none;
+  --ui-shadow-md: none;
+  --ui-primary: var(--primary);
+  --ui-primary-fg: var(--primary-text);
+  --ui-accent: var(--accent);
+  --ui-border: var(--ink);
+  --ui-warning: var(--red);
+  --card-radius: 12px;
+  --button-radius: 4px;
+  --input-radius: 4px;
+  --font-serif: var(--ui-font-sans, sans-serif);
+}
+:root[data-appearance="industrial"] :is(.sidebar, .toolbar, .settings-sidebar, .brand-band, .sidebar-footer) {
+  background:var(--paper); border-color:var(--ink);
+}
+:root[data-appearance="industrial"] :is(.card-soft, .card-assistant, .approval-card, .hw-card,
+  .ui-card, .insight-panel, .api-panel, .api-workbench-modal, .kb-upload-panel, .test-panel,
+  .desktop-setup-box, .composer-box, .desktop-node-card, .card, .android-card, .preview-card, dialog) {
+  border:2px solid var(--ink); border-radius:var(--card-radius); background:var(--surface); box-shadow:none;
+}
+:root[data-appearance="industrial"] :is(.card-soft-head, .card-assistant-head, .approval-card-head) {
+  padding:12px 16px; background:var(--surface); border-bottom:1px solid var(--ink);
+}
+:root[data-appearance="industrial"] :is(.toolbar-dd-menu, .slim-dropdown) {
+  border:2px solid var(--ink); border-radius:4px; background:var(--surface); box-shadow:none;
+}
+:root[data-appearance="industrial"] :is(.appearance-card, .session-item, .slim-row, .doc-row,
+  .slim-row-icon, .slim-tab, .insight-tab, .api-disclosure, .message.user .user-text) {
+  border-radius:4px; box-shadow:none;
+}
+:root[data-appearance="industrial"] .appearance-card[aria-pressed="true"],
+:root[data-appearance="industrial"] .session-item.active {
+  border:2px solid var(--ink); border-left:6px solid var(--accent); background:var(--surface);
+}
+:root[data-appearance="industrial"] :is(.btn-soft, .secondary-button, .toolbar-app-btn, .header-btn,
+  .settings-nav button, .footer-nav-btn, .composer-box .mic-btn,
+  .toolbar .icon-button, .slim-search, .cta-secondary, .btn-sticker, .primary-button, .danger-button) {
+  border:1px solid var(--ink); border-radius:4px; box-shadow:none; font-weight:600;
+}
+:root[data-appearance="industrial"] :is(.btn-sticker.yellow, .primary-button):not(:disabled),
+:root[data-appearance="industrial"] :is(.settings-nav button.active,
+  .insight-tab[aria-selected="true"], .footer-nav-btn.active, .message.user .user-text) {
+  background:var(--ink); color:var(--surface);
+}
+:root[data-appearance="industrial"] :is(.slim-tab.is-active, .device-tabbar button[aria-selected="true"]) {
+  background:var(--accent); color:var(--ink); border-color:var(--ink);
+}
+:root[data-appearance="industrial"] :is(.settings-row, .assistant-content, .harness-dialog, .standalone)
+  :is(input:not([type="checkbox"],[type="radio"],[type="range"],[type="file"]), textarea, select) {
+  border-color:var(--ink); border-radius:4px; box-shadow:none;
+}
+:root[data-appearance="industrial"] :is(.val-pill, .slim-row-meta, .trace-tree-sub, .approval-summary, .device-url-row input) {
+  font-family:var(--font-mono, monospace); font-variant-numeric:tabular-nums;
+}
+:root[data-appearance="industrial"] :is(.switch-track, .skill-switch-track) {
+  border-color:var(--ink); background:var(--track); box-shadow:none;
+}
+:root[data-appearance="industrial"] :is(.switch-track, .skill-switch-track)::after {
+  background:var(--surface); border-color:var(--ink); box-shadow:none;
+}
+:root[data-appearance="industrial"] input:checked + :is(.switch-track, .skill-switch-track) {
+  background:var(--accent);
+}
+:root[data-appearance="industrial"] :is(.btn-soft, .secondary-button, .toolbar-app-btn, .cta-secondary, .slim-tab:not(.is-active)):hover:not(:disabled) {
+  background:var(--hover); color:var(--ink);
+}
+:root[data-appearance="industrial"] :is(.btn-soft, .secondary-button, .toolbar-app-btn, .cta-secondary):active:not(:disabled) {
+  background:var(--ink); color:var(--surface);
+}
+:root[data-appearance="industrial"] :is(.btn-sticker.yellow, .primary-button, .cta-primary, .standalone button):active:not(:disabled) {
+  background:var(--accent); color:var(--ink); filter:none;
+}
+:root[data-appearance="industrial"] :focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+
+:root[data-appearance="industrial"] #new-session { border-radius:4px; box-shadow:none; }
+:root[data-appearance="industrial"] #new-session:active:not(:disabled),
+:root[data-appearance="industrial"] #new-session:active:not(:disabled) svg { background:var(--accent); color:var(--ink); }
+:root[data-appearance="industrial"] .settings-nav button.active { border-radius:4px; }
+:root[data-appearance="industrial"] input[type="range"]::-webkit-slider-thumb { border-radius:4px; }
+:root[data-appearance="industrial"] input[type="range"]::-moz-range-thumb { border-radius:4px; }
+:root[data-appearance="industrial"] .slim-search:focus-within input { outline:none; }
+
+:root[data-appearance="island"] :is(.voice-orb, .hw-orb) {
+  background:transparent; border:0; box-shadow:none;
+}
+:root[data-appearance="industrial"] :is(.voice-orb, .hw-orb, .welcome-card) {
+  background:transparent; border:0; box-shadow:none;
+}
+:root[data-appearance="island"] .icon-button {
+  border-radius:50%; border:0; background:transparent; box-shadow:none;
+}
+:root[data-appearance="island"] .icon-button:hover:not(:disabled) { background:var(--hover); }
+:root[data-appearance="industrial"] .welcome-title {
+  font-family:var(--ui-font-sans, sans-serif); font-weight:700; color:var(--ink);
+}
+:root[data-appearance="industrial"] :is(.input-box, .select-box, .textarea-box, .slim-select),
+:root[data-appearance="industrial"] .settings-page input.input-box:not([type="range"]):not([type="checkbox"]) {
+  border:1px solid var(--ink); border-radius:var(--input-radius);
+  background:var(--surface); color:var(--ink); box-shadow:none;
+}
+:root[data-appearance="industrial"] :is(.capsule, .soft-badge, .sticker-badge) {
+  border-radius:999px; border:1px solid var(--ink); box-shadow:none;
+}
+:root[data-appearance="industrial"] :is(.insight-tabbar, .slim-eval-summary, .hw-mini-box) {
+  background:var(--surface); border:1px solid var(--ink); border-radius:4px; box-shadow:none;
+}
+:root[data-appearance="industrial"] .hw-mini-screen { background:var(--ink); }
+:root[data-appearance="industrial"] .hw-mini-screen span { background:var(--accent); }
+
+/* Disabled controls keep their shape and never inherit the primary fill. */
+:root[data-appearance] button:is(.btn-sticker, .primary-button, .secondary-button, .danger-button,
+  .btn-soft, .standalone button):disabled,
+:root[data-appearance] #new-session:disabled,
+:root[data-appearance] #stop-turn:disabled,
+:root[data-appearance] .standalone .cta-primary[aria-disabled="true"] {
+  opacity:1; background:var(--surface-alt); color:var(--muted);
+  border:1px dashed var(--subtle); border-radius:var(--button-radius);
+  box-shadow:none; transform:none; cursor:not-allowed;
+}
+:root[data-appearance] .btn-sticker:disabled svg { color:currentColor; }

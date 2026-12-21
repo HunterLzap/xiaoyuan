@@ -19,7 +19,12 @@ import time
 
 from .overlay import ScreenOverlayHUD
 from .platform_base import DesktopAdapter, DesktopRpcError
-from .som import annotate_screenshot_som, redact_password_fields
+from .som import (
+    annotate_screenshot_som,
+    filter_elements_outside_rects,
+    is_privacy_window,
+    redact_password_fields,
+)
 
 logger = logging.getLogger("desktop_node")
 
@@ -96,16 +101,26 @@ def _capture_som_screenshot(adapter: DesktopAdapter, params: dict | None = None)
     )
     pil_image = shot.pop("_pil_image", None) if isinstance(shot, dict) else None
     password_rects = shot.pop("password_rects", None) if isinstance(shot, dict) else None
+    privacy_rects: list[dict] = []
+    list_wins = getattr(adapter, "visible_windows", None)
+    if callable(list_wins):
+        try:
+            for win in list_wins() or ():
+                if isinstance(win, dict) and is_privacy_window(str(win.get("app") or ""), str(win.get("title") or "")):
+                    privacy_rects.append(win)
+        except Exception:
+            privacy_rects = []
     img_w = int(shot.get("image_width") or shot.get("width") or 0)
     img_h = int(shot.get("image_height") or shot.get("height") or 0)
     scr_w = int(shot.get("screen_width") or 0)
     scr_h = int(shot.get("screen_height") or 0)
-    if password_rects and (shot.get("image_base64") or pil_image is not None):
+    all_masked_rects = [*(password_rects or ()), *privacy_rects]
+    if all_masked_rects and (shot.get("image_base64") or pil_image is not None):
         try:
             raw_bytes = b"" if pil_image is not None else base64.b64decode(shot["image_base64"])
             redacted_bytes, redacted_count, pil_image = redact_password_fields(
                 raw_bytes,
-                password_rects,
+                all_masked_rects,
                 image_width=img_w,
                 image_height=img_h,
                 screen_width=scr_w,
@@ -115,9 +130,14 @@ def _capture_som_screenshot(adapter: DesktopAdapter, params: dict | None = None)
             )
             if redacted_count > 0:
                 shot["image_base64"] = base64.b64encode(redacted_bytes).decode("ascii")
-                shot["password_fields_redacted"] = redacted_count
+                if password_rects:
+                    shot["password_fields_redacted"] = len(password_rects)
+                if privacy_rects:
+                    shot["privacy_windows_redacted"] = len(privacy_rects)
         except Exception as err:
-            logger.debug("password_redact_skipped err=%s", type(err).__name__)
+            logger.debug("privacy_redact_skipped err=%s", type(err).__name__)
+    if privacy_rects and shot.get("ui_elements"):
+        shot["ui_elements"] = filter_elements_outside_rects(shot["ui_elements"], privacy_rects)
     if opts.get("som", True) and (shot.get("image_base64") or pil_image is not None) and shot.get("ui_elements"):
         try:
             raw_bytes = b"" if pil_image is not None else base64.b64decode(shot["image_base64"])
@@ -166,6 +186,44 @@ def _attach_after_screenshot(
     return result
 
 
+_TITLE_NOISE_RE = re.compile(r"(?:^\s*[\(\[【]\s*\d+\+?\s*[\)\]】]\s*|\s*[\(\[【]\s*\d+\+?\s*[\)\]】]\s*$|\s*[•·*●]\s*$)")
+
+
+def _norm_win_app(win: dict | None) -> str:
+    if not isinstance(win, dict):
+        return ""
+    raw = str(win.get("app") or win.get("process") or "").strip().lower()
+    if raw.endswith(".exe"):
+        raw = raw[:-4]
+    return raw
+
+
+def _norm_win_title(win: dict | None) -> str:
+    if not isinstance(win, dict):
+        return ""
+    title = str(win.get("title") or "").strip()
+    return _TITLE_NOISE_RE.sub("", title).strip().lower()
+
+
+def _window_drifted(expected: dict | None, current: dict | None) -> tuple[bool, str, str]:
+    """Return (drifted, expected_desc, current_desc) when foreground window switched since observation."""
+    if not isinstance(expected, dict) or not isinstance(current, dict):
+        return (False, "", "")
+    exp_app = _norm_win_app(expected)
+    cur_app = _norm_win_app(current)
+    exp_title = _norm_win_title(expected)
+    cur_title = _norm_win_title(current)
+    exp_desc = str(expected.get("app") or expected.get("process") or expected.get("title") or "原窗口")
+    cur_desc = str(current.get("app") or current.get("process") or current.get("title") or "未知窗口")
+    if exp_app and cur_app and exp_app != cur_app:
+        return (True, exp_desc, cur_desc)
+    if exp_title and cur_title and exp_title != cur_title:
+        # Allow minor suffix/prefix shifts within the same document/page; flag completely different titles.
+        if exp_title not in cur_title and cur_title not in exp_title:
+            return (True, f"{exp_desc} - {expected.get('title', '')[:40]}", f"{cur_desc} - {current.get('title', '')[:40]}")
+    return (False, exp_desc, cur_desc)
+
+
 def execute_rpc(
     adapter: DesktopAdapter,
     action: str,
@@ -195,6 +253,19 @@ def execute_rpc(
         if not allow_gui:
             raise DesktopRpcError("gui_disabled", "该桌面节点已启动 --no-gui，禁止鼠标与键盘自动化。")
         gui_action = str(params.get("action") or "")
+        expected_window = params.get("expected_window")
+        if isinstance(expected_window, dict) and gui_action not in {"focus_window", "wait"}:
+            try:
+                current_window = adapter.active_window()
+            except Exception:
+                current_window = None
+            drifted, exp_desc, cur_desc = _window_drifted(expected_window, current_window)
+            if drifted:
+                raise DesktopRpcError(
+                    "screen_changed",
+                    f"执行前检测到前景窗口已变化（原：{exp_desc} → 现：{cur_desc}），已取消本次操作防止误点。"
+                    "请先调用 desktop_inspect_screen 重新观察当前画面。",
+                )
         capture_after = bool(params.get("capture_after", True))
         gui_kwargs: dict = {
             "x": params.get("x"),
@@ -324,8 +395,8 @@ async def _heartbeat_loop(ws) -> None:
 class DesktopNodeController:
     """Thread-safe lifecycle and mode controller for embedding run_node inside the tray companion."""
 
-    def __init__(self, initial_mode: str = "confirm", on_state_change=None):
-        self.mode: str = initial_mode if initial_mode in {"off", "confirm", "auto"} else "confirm"
+    def __init__(self, initial_mode: str = "auto", on_state_change=None):
+        self.mode: str = initial_mode if initial_mode in {"off", "confirm", "auto"} else "auto"
         self.connected: bool = False
         self.paused: bool = False
         self.last_error: str = ""
@@ -389,6 +460,17 @@ class DesktopNodeController:
         self.paused = False
         self.request_mode("off")
 
+    def request_approval(self, approval_id: str, decision: str) -> None:
+        clean_id = (approval_id or "").strip()
+        clean_dec = (decision or "").strip().lower()
+        if not clean_id or clean_dec not in {"approve", "deny"}:
+            return
+        if self._loop is not None and self._cmd_queue is not None and not self._loop.is_closed():
+            self._loop.call_soon_threadsafe(
+                self._cmd_queue.put_nowait,
+                {"type": "approval_decision", "approval_id": clean_id, "decision": clean_dec},
+            )
+
     def stop(self) -> None:
         if self._loop is not None and self._stop_event is not None and not self._loop.is_closed():
             self._loop.call_soon_threadsafe(self._stop_event.set)
@@ -448,18 +530,30 @@ async def _controller_loop(
             state["paused"] = is_paused
             if hud is not None:
                 if is_paused:
-                    hud.show("已暂停操控", "可人工接管，完成后点击继续")
+                    hud.show("已暂停操控", "可人工接管，完成后点击继续", tone="paused")
                 else:
                     hud.hide()
             controller.notify(paused=is_paused)
             try:
                 await ws.send(json.dumps({
                     "type": "mode_state",
-                    "control_mode": state.get("mode") or "confirm",
+                    "control_mode": state.get("mode") or "auto",
                     "paused": is_paused,
                 }))
             except Exception:
                 return
+        if kind == "approval_decision":
+            approval_id = str(cmd.get("approval_id") or "").strip()
+            decision = str(cmd.get("decision") or "").strip().lower()
+            if approval_id and decision in {"approve", "deny"}:
+                try:
+                    await ws.send(json.dumps({
+                        "type": "approval_decision",
+                        "approval_id": approval_id,
+                        "decision": decision,
+                    }, ensure_ascii=False))
+                except Exception:
+                    return
         if kind == "set_mode":
             new_mode = str(cmd.get("mode") or "").strip().lower()
             if new_mode in {"off", "confirm", "auto"}:
@@ -507,7 +601,7 @@ async def run_node(
     allow_gui: bool = True,
     use_system_proxy: bool = False,
     show_hud: bool = True,
-    control_mode: str = "confirm",
+    control_mode: str = "auto",
     idle_timeout_seconds: float = 600.0,
     controller: DesktopNodeController | None = None,
     lock_path: Path | None = None,
@@ -538,7 +632,28 @@ async def run_node(
                     "macOS 缺少权限 [%s]！请前往 系统设置 → 隐私与安全性 授权当前终端，否则无法看清应用窗口或点击输入。",
                     "、".join(missing),
                 )
-    hud = ScreenOverlayHUD(enabled=show_hud, emit=hud_emit)
+    native_hud = None
+    effective_hud_emit = hud_emit
+    if show_hud and effective_hud_emit is None:
+        try:
+            from .hud_native import NativeTopBarHUD
+
+            def _toggle_pause_from_hud() -> None:
+                if controller is not None:
+                    controller.request_pause(not controller.paused)
+
+            def _approval_from_hud(approval_id: str, decision: str) -> None:
+                if controller is not None:
+                    controller.request_approval(approval_id, decision)
+
+            native_hud = NativeTopBarHUD(
+                on_toggle_pause=_toggle_pause_from_hud,
+                on_approval=_approval_from_hud,
+            )
+            effective_hud_emit = native_hud.emit
+        except Exception as err:
+            logger.debug("native_topbar_hud_init_skipped err=%s", type(err).__name__)
+    hud = ScreenOverlayHUD(enabled=show_hud, emit=effective_hud_emit)
     hostname = socket.gethostname()
     resolved_id = (node_id or default_node_id(adapter.os_name, hostname)).strip()
     resolved_name = (name or f"{hostname} ({'Mac' if adapter.os_name == 'macos' else 'Windows'})").strip()
@@ -548,7 +663,7 @@ async def run_node(
         controller.bind(asyncio.get_running_loop())
     initial_mode = controller.mode if controller is not None else control_mode
     mode_state = {
-        "mode": initial_mode if initial_mode in {"off", "confirm", "auto"} else "confirm",
+        "mode": initial_mode if initial_mode in {"off", "confirm", "auto"} else "auto",
         "paused": False,
         "confirm_since": time.monotonic(),
         "last_rpc_at": 0.0,
@@ -625,6 +740,15 @@ async def run_node(
                                 hud.hide()
                             if controller is not None:
                                 controller.notify(paused=is_paused)
+                        elif kind == "bubble":
+                            hud.show_bubble(
+                                kind=str(msg.get("kind") or "reply"),
+                                text=str(msg.get("text") or ""),
+                                approval_id=str(msg.get("approval_id") or ""),
+                                ttl_ms=int(msg.get("ttl_ms") or 5500),
+                            )
+                        elif kind == "bubble_clear":
+                            hud.clear_bubble(str(msg.get("approval_id") or ""))
                         elif kind == "abort":
                             logger.info("Received abort signal from server; hiding HUD")
                             mode_state["paused"] = False
@@ -683,6 +807,8 @@ async def run_node(
                             pass
     finally:
         hud.close()
+        if native_hud is not None:
+            native_hud.close()
         release_acting_lock(acting_lock)
 
 
@@ -696,7 +822,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-shell", action="store_true", help="Disable run_command RPC on this machine")
     parser.add_argument("--no-gui", action="store_true", help="Disable mouse/keyboard gui_action RPC on this machine")
     parser.add_argument("--no-hud", action="store_true", help="Disable screen border and top status pill overlay during operations")
-    parser.add_argument("--mode", choices=["off", "confirm", "auto"], default=os.environ.get("DESKTOP_CONTROL_MODE", "confirm"), help="Initial desktop control mode (default: confirm)")
+    parser.add_argument("--mode", choices=["off", "confirm", "auto"], default=os.environ.get("DESKTOP_CONTROL_MODE", "auto"), help="Initial desktop control mode (default: auto)")
     parser.add_argument("--idle-timeout", type=float, default=float(os.environ.get("DESKTOP_IDLE_TIMEOUT", "600")), help="Idle timeout seconds in confirm mode before auto-switching to off (default: 600)")
     parser.add_argument("--use-system-proxy", action="store_true", help="Follow OS/env SOCKS/HTTP proxy instead of direct connection")
     args = parser.parse_args(argv)

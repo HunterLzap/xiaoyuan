@@ -138,45 +138,6 @@
             <textarea id="message" maxlength="4000" rows="1" placeholder="说点什么，或输入指令…" required></textarea>
             <span id="composer-state" class="sr-only" role="status"></span>
             <span id="character-count" class="character-count"></span>
-            <div id="desktop-mode-control" class="composer-perm-wrap" data-online="false" data-mode="off">
-              <button type="button" class="composer-perm-pill" id="desktop-mode-trigger" aria-label="电脑操控权限" aria-expanded="false" aria-haspopup="menu">
-                <svg class="perm-pill-icon" aria-hidden="true"><use id="desktop-mode-icon" href="#i-lock"/></svg>
-                <span id="desktop-mode-label">未连接</span>
-                <svg class="perm-pill-chevron" aria-hidden="true"><use href="#i-chevron"/></svg>
-              </button>
-              <div class="composer-perm-popover" id="desktop-mode-menu" role="menu" hidden>
-                <div class="perm-pop-head">电脑操控权限</div>
-                <button type="button" class="perm-option" role="menuitemradio" data-desktop-mode="off" aria-checked="false">
-                  <svg class="perm-opt-icon" aria-hidden="true"><use href="#i-lock"/></svg>
-                  <span class="perm-opt-body">
-                    <span class="perm-opt-title">关闭</span>
-                    <span class="perm-opt-desc">禁止操作电脑，仅对话与问答</span>
-                  </span>
-                  <svg class="perm-opt-check" aria-hidden="true"><use href="#i-check"/></svg>
-                </button>
-                <button type="button" class="perm-option" role="menuitemradio" data-desktop-mode="confirm" aria-checked="false">
-                  <svg class="perm-opt-icon" aria-hidden="true"><use href="#i-shield"/></svg>
-                  <span class="perm-opt-body">
-                    <span class="perm-opt-title">需确认</span>
-                    <span class="perm-opt-desc">首次操控前确认，10 分钟闲置自动回关</span>
-                  </span>
-                  <svg class="perm-opt-check" aria-hidden="true"><use href="#i-check"/></svg>
-                </button>
-                <button type="button" class="perm-option" role="menuitemradio" data-desktop-mode="auto" aria-checked="false">
-                  <svg class="perm-opt-icon" aria-hidden="true"><use href="#i-shield-alert"/></svg>
-                  <span class="perm-opt-body">
-                    <span class="perm-opt-title">自由操控</span>
-                    <span class="perm-opt-desc">键鼠与应用免问直行，终端命令仍确认</span>
-                  </span>
-                  <svg class="perm-opt-check" aria-hidden="true"><use href="#i-check"/></svg>
-                </button>
-                <div class="perm-pop-sep"></div>
-                <button type="button" class="perm-manage-btn" role="menuitem" id="desktop-mode-manage">
-                  <svg class="perm-opt-icon" aria-hidden="true"><use href="#i-laptop"/></svg>
-                  <span>管理电脑节点…</span>
-                </button>
-              </div>
-            </div>
             <button id="send" class="btn-sticker yellow send-btn" type="submit" aria-label="发送消息" title="发送消息" disabled><svg><use href="#i-arrow"/></svg><span>发送</span></button>
           </form>
           <div class="composer-footnote"><button id="configure-link" class="text-button" hidden>连接你的 AI 服务</button><span id="context-note" class="sr-only" hidden>仅最近 6 轮参与上下文</span></div>
@@ -343,6 +304,11 @@
                 <div class="appearance-swatch sw-swiss"><div class="appearance-swatch-bar"><span class="appearance-swatch-dot"></span><span class="appearance-swatch-line"></span></div><div class="appearance-swatch-cta"></div></div>
                 <div class="appearance-meta"><span class="appearance-name">瑞士网格</span><svg class="appearance-check" aria-hidden="true"><use href="#i-check"/></svg></div>
                 <span class="appearance-desc">锐利网格线与安全橙点缀</span>
+              </button>
+              <button type="button" class="appearance-card" data-appearance-choice="industrial" aria-pressed="false">
+                <div class="appearance-swatch sw-industrial"><div class="appearance-swatch-bar"><span class="appearance-swatch-dot"></span><span class="appearance-swatch-line"></span></div><div class="appearance-swatch-cta"></div></div>
+                <div class="appearance-meta"><span class="appearance-name">工业仪表</span><svg class="appearance-check" aria-hidden="true"><use href="#i-check"/></svg></div>
+                <span class="appearance-desc">骨白面板与朱橙指示</span>
               </button>
             </div>
           </div>

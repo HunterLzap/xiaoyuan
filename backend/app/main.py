@@ -175,6 +175,30 @@ def create_app(settings: Settings | None = None, provider: ChatProvider | None =
         app.state.devices.error_logger = log_system_error
         app.state.desktop.error_logger = log_system_error
         app.state.service.desktop = app.state.desktop
+
+        async def _handle_desktop_bubble_approval(approval_id: str, decision: str) -> None:
+            try:
+                res = app.state.service.resolve_approval(approval_id, decision)
+            except ProviderError as err:
+                logger.info("desktop_bubble_approval_ignored approval_id=%s code=%s", approval_id, err.code)
+                await app.state.desktop.clear_bubble(approval_id=approval_id)
+                return
+            await app.state.desktop.clear_bubble(approval_id=approval_id)
+            if decision != "approve":
+                return
+            raw_sid = str(res.get("session_id") or "").strip()
+            if not raw_sid:
+                return
+            try:
+                sid = UUID(raw_sid)
+                req = ChatRequest(session_id=sid, message="确认执行")
+                async for _event, _payload in app.state.service.stream_chat(req, source="desktop_bubble"):
+                    pass
+            except Exception:
+                logger.exception("desktop_bubble_continue_failed approval_id=%s", approval_id)
+
+        if hasattr(app.state.desktop, "on_approval_decision"):
+            app.state.desktop.on_approval_decision = _handle_desktop_bubble_approval
         if hasattr(app.state.service, "tool_gateway") and hasattr(app.state.desktop, "get_control_mode"):
             app.state.service.tool_gateway.desktop_mode_getter = app.state.desktop.get_control_mode
         if hasattr(app.state.service, "tool_gateway") and hasattr(app.state.desktop, "check_sensitive_guardrail"):
@@ -261,7 +285,7 @@ def create_app(settings: Settings | None = None, provider: ChatProvider | None =
         base = Path(__file__).parent
         stamps = [
             int((base / name).stat().st_mtime)
-            for name in ("app.html", "app.css", "appearance.css", "paths.js", "app.js", "harness.js", "voice.js")
+            for name in ("app.html", "app.css", "appearance.css", "download.js", "paths.js", "app.js", "harness.js", "voice.js")
             if (base / name).exists()
         ]
         ui_dir = base / "ui"
@@ -373,7 +397,7 @@ def create_app(settings: Settings | None = None, provider: ChatProvider | None =
         if gate.enabled:
             path = request.url.path
             open_paths = {
-                "/health", "/favicon.ico", "/login", "/download.js",
+                "/health", "/favicon.ico", "/login", "/download.js", "/appearance.css",
                 "/api/auth/login", "/api/auth/logout",
                 "/api/releases/upload", "/api/releases/activate",
                 "/assets/brand-silhouette.svg", "/assets/avatar-small.svg",
@@ -511,7 +535,11 @@ def create_app(settings: Settings | None = None, provider: ChatProvider | None =
 
     @app.post("/api/approvals/{approval_id}")
     async def decide_approval(approval_id: str, body: ApprovalDecisionRequest):
-        return app.state.service.resolve_approval(approval_id, body.decision, session_id=body.session_id)
+        res = app.state.service.resolve_approval(approval_id, body.decision, session_id=body.session_id)
+        desktop_hub_inst = getattr(app.state, "desktop", None)
+        if desktop_hub_inst is not None and hasattr(desktop_hub_inst, "clear_bubble"):
+            await desktop_hub_inst.clear_bubble(approval_id=approval_id)
+        return res
 
     @app.post("/api/desktop/mode")
     async def set_desktop_control_mode(body: dict):

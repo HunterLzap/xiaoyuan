@@ -282,6 +282,67 @@ class WindowsDesktopAdapter(DesktopAdapter):
                 app_name = ""
         return {"app": app_name, "title": title}
 
+    def visible_windows(self) -> list[dict[str, Any]]:
+        _ensure_dpi_aware()
+        user32 = ctypes.windll.user32
+        kernel32 = ctypes.windll.kernel32
+        windows: list[dict[str, Any]] = []
+
+        class _RECT(ctypes.Structure):
+            _fields_ = [("left", ctypes.c_long), ("top", ctypes.c_long), ("right", ctypes.c_long), ("bottom", ctypes.c_long)]
+
+        enum_proc_t = ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)
+
+        def _cb(hwnd, _lparam):
+            try:
+                if not user32.IsWindowVisible(hwnd) or user32.IsIconic(hwnd):
+                    return True
+                length = user32.GetWindowTextLengthW(hwnd)
+                if length <= 0:
+                    return True
+                rect = _RECT()
+                if not user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+                    return True
+                w = int(rect.right - rect.left)
+                h = int(rect.bottom - rect.top)
+                if w < 40 or h < 40:
+                    return True
+                buf = ctypes.create_unicode_buffer(length + 1)
+                user32.GetWindowTextW(hwnd, buf, length + 1)
+                title = buf.value.strip()
+                app_name = ""
+                pid = wintypes.DWORD()
+                user32.GetWindowThreadProcessId(wintypes.HWND(hwnd), ctypes.byref(pid))
+                if pid.value:
+                    kernel32.OpenProcess.restype = wintypes.HANDLE
+                    handle = kernel32.OpenProcess(0x1000, False, pid.value)
+                    if handle:
+                        proc_handle = wintypes.HANDLE(handle)
+                        try:
+                            exe_buf = ctypes.create_unicode_buffer(1024)
+                            size = wintypes.DWORD(len(exe_buf))
+                            if kernel32.QueryFullProcessImageNameW(proc_handle, 0, exe_buf, ctypes.byref(size)):
+                                app_name = Path(exe_buf.value).stem
+                        finally:
+                            kernel32.CloseHandle(proc_handle)
+                windows.append({
+                    "app": app_name,
+                    "title": title,
+                    "x": rect.left + w / 2.0,
+                    "y": rect.top + h / 2.0,
+                    "width": w,
+                    "height": h,
+                })
+            except Exception:
+                pass
+            return True
+
+        try:
+            user32.EnumWindows(enum_proc_t(_cb), 0)
+        except Exception:
+            return []
+        return windows
+
     def capture_screenshot(self, max_width: int = 1280, max_height: int = 800, quality: int = 80) -> dict[str, Any]:
         screen = self.screen_size()
         active = self.active_window()

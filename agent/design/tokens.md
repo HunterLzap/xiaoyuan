@@ -1,33 +1,14 @@
-# 现有明暗主题与颜色规范
+# 工作台浅色外观变量
 
-palette：`current-codex-grayscale`，取自 `backend/app/app.css` 前两条规则，沿用用户此前确认的视觉。以下是规范记录，不要求本轮修改CSS或引入第二套变量名。
+更新：2026-12-19。以 [appearance.css](../../backend/app/appearance.css) 为准。`:root` 给出经典默认值，`data-appearance` 选择外观。主页面先载入 UIHub、组件和布局，再载入外观。下载与登录页仅加载共享外观和自身布局，页面内变量映射到同一组语义色。
 
-| 现有变量 | 浅色 | 深色 | 用途 |
-| --- | --- | --- | --- |
-| `--bg` | `#ffffff` | `#202020` | 页面与输入底色 |
-| `--sidebar` | `#f5f5f5` | `#191919` | 侧栏 |
-| `--surface` | `#fafafa` | `#282828` | 次级面板 |
-| `--hover` | `#eaeaea` | `#303030` | 悬停 |
-| `--selected` | `#e5e5e5` | `#353535` | 选中 |
-| `--text` | `#242424` | `#ededed` | 主文字 |
-| `--muted` | `#686868` | `#b4b4b4` | 次要文字 |
-| `--subtle` | `#767676` | `#a2a2a2` | 辅助文字 |
-| `--border` | `#e3e3e3` | `#383838` | 分隔边框 |
-| `--input-border` | `#d5d5d5` | `#484848` | 表单边框 |
-| `--primary` | `#202020` | `#ececec` | 主操作背景 |
-| `--primary-text` | `#ffffff` | `#202020` | 主操作文字 |
-| `--user` | `#f1f1f1` | `#303030` | 用户消息与代码底色 |
-| `--error` | `#ab2c2c` | `#ffabab` | 失败文字 |
-| `--error-bg` | `#fff4f4` | `#382424` | 失败背景 |
-| `--success` | `#29644a` | `#9bceaf` | 成功状态 |
-| `--focus` | `#777777` | `#b6b6b6` | 焦点指示 |
+| 外观 | 画布 | 卡片 | 主按钮底色 / 文字 | 卡片圆角 |
+| --- | --- | --- | --- | --- |
+| classic | #F6F4EE | #FFFFFF | #FBEA5A / #1C1B18 | 14px |
+| island | #F4F4F6 | #FFFFFF | #1D1D1F / #FFFFFF | 22px |
+| swiss | #F7F7F5 | #FFFFFF | #FF4D00 / #111111 | 2px |
+| industrial | #EAE9E4 | #F7F6F2 | #111111 / #F7F6F2 | 12px |
 
-## 使用规则
-
-- 主题由 `:root[data-theme="dark"]` 切换，沿用现有JavaScript存储偏好；不要另加不兼容的 `.dark` 主题机制。
-- 卡片/嵌套层使用现有surface、hover或selected，主文字和辅助文字各用对应token。新增组件不自行硬编码主题色。
-- 当前没有独立的accent、warning、surface-2变量；强调使用现有primary，警告用明确文字和图标表达。需要新语义色时先补设计决定，不能编造“已批准”的颜色。
-- `--primary` 是背景，文字配 `--primary-text`；错误配error/error-bg，成功不能只靠绿色，必须同时有文字。
-- 沿用7–8px普通控件、10–12px内容容器、16px输入区等现有圆角；不以规范化为由重排既有CSS。
-- 灰阶基线不等于已完成无障碍对比度验收。新增小字号、禁用或焦点状态时实际核对明暗两套效果。
-- 新增的助手配置页、API 能力管理、知识库管理**沿用本文件既有灰阶 token**，不引入第二套变量；三张参考图只作结构参考，不采其配色。
+- 画布和容器使用 `--paper`、`--surface`、`--surface-alt`，正文与说明使用 `--ink`、`--muted`。主操作使用 `--primary` 和 `--primary-text`。
+- 工业仪表参考 [ELY 视觉规范](https://github.com/ELY-Open-Source/ELY-NSH-Components/blob/HEAD/docs/style-spec.md)，采用 1–2px 描边与无投影面板。朱橙 `#F74200` 用于状态和焦点，填充时配墨黑文字。
+- 审批结果同时使用文字与色彩。头像保持透明，语音状态继续沿用原画布。外观预览色块在切换后仍展示各自的色板。

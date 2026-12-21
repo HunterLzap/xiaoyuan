@@ -89,6 +89,10 @@ class DesktopAdapter(ABC):
     def ui_tree(self, max_elements: int = 70) -> dict[str, Any]:
         return inspect_ui_tree(os_name=self.os_name, focus_only=False, max_elements=max_elements)
 
+    def visible_windows(self) -> list[dict[str, Any]]:
+        """Optional enumeration of visible top-level windows for local privacy masking."""
+        return []
+
     def post_action_readback(self) -> dict[str, Any]:
         ui = inspect_ui_tree(os_name=self.os_name, focus_only=True)
         return {

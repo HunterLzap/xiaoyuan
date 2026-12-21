@@ -1,31 +1,22 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-appearance="classic">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex, nofollow">
   <title>小圆 · 访问验证</title>
   <link rel="icon" type="image/svg+xml" href="__APP_BASE_PATH__/assets/avatar-small.svg?v=__ASSET_VERSION__">
+  <script src="__APP_BASE_PATH__/download.js?v=__ASSET_VERSION__"></script>
+  <link rel="stylesheet" href="__APP_BASE_PATH__/appearance.css?v=__ASSET_VERSION__">
   <style>
     :root {
-      --bg: #F6F4EE; --surface: #FFFFFF; --input-bg: #FAF8F2;
-      --ink: #1C1B18; --line: rgba(28, 27, 24, .14);
-      --radius: 18px; --input-radius: 12px; --pill: 999px;
-      --cta-bg: #1C1B18; --cta-fg: #FFFFFF;
-      --shadow: 0 12px 32px -10px rgba(28, 27, 24, .12), 0 1px 3px rgba(28, 27, 24, .04);
-    }
-    :root[data-appearance="island"] {
-      --bg: #F4F4F6; --surface: #FFFFFF; --input-bg: #F4F4F6;
-      --ink: #1D1D1F; --line: rgba(0, 0, 0, .09);
-      --radius: 22px; --input-radius: 14px; --pill: 999px;
-      --cta-bg: #1D1D1F; --cta-fg: #FFFFFF;
-    }
-    :root[data-appearance="swiss"] {
-      --bg: #F7F7F5; --surface: #FFFFFF; --input-bg: #FFFFFF;
-      --ink: #111111; --line: #111111;
-      --radius: 3px; --input-radius: 2px; --pill: 3px;
-      --cta-bg: #FF4D00; --cta-fg: #FFFFFF;
-      --shadow: 4px 4px 0 #111111;
+      --line: var(--line-soft);
+      --radius: var(--card-radius);
+      --pill: var(--button-radius);
+      --input-bg: var(--surface-alt);
+      --cta-bg: var(--primary);
+      --cta-fg: var(--primary-text);
+      --shadow: var(--shadow-card);
     }
     * { box-sizing: border-box; }
     body {
@@ -45,7 +36,7 @@
     input {
       width: 100%; height: 42px; padding: 0 14px; border-radius: var(--input-radius);
       border: 1px solid var(--line); background: var(--input-bg); color: var(--ink);
-      font: inherit; font-size: 14px; outline: none; text-align: center; letter-spacing: .04em;
+      font: inherit; font-size: 14px; outline-offset: 3px; text-align: center; letter-spacing: .04em;
     }
     input:focus { border-color: var(--ink); background: var(--surface); }
     button {
@@ -53,11 +44,10 @@
       font: inherit; font-size: 14px; font-weight: 600; cursor: pointer;
     }
     button:hover { opacity: .9; }
-    button:disabled { opacity: .5; cursor: default; }
     .err { color: #DC2626; font-size: 12.5px; min-height: 18px; }
   </style>
 </head>
-<body>
+<body class="standalone">
   <main class="card">
     <img class="logo" src="__APP_BASE_PATH__/assets/brand-silhouette.svg?v=__ASSET_VERSION__" alt="小圆">
     <h1>进入小圆工作台</h1>
@@ -67,6 +57,5 @@
       <div class="err" id="err" role="alert"></div>
     </form>
   </main>
-  <script src="__APP_BASE_PATH__/download.js?v=__ASSET_VERSION__" defer></script>
 </body>
 </html>

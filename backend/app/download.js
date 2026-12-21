@@ -2,16 +2,25 @@
 (function () {
   "use strict";
 
-  // Sync saved pure-light appearance from localStorage (unified key with legacy migration)
-  try {
-    const saved = window.localStorage.getItem("atoms3r.appearance")
-      || window.localStorage.getItem("xiaoyuan.appearance");
-    if (saved === "classic" || saved === "island" || saved === "swiss") {
-      document.documentElement.dataset.appearance = saved;
-      window.localStorage.setItem("atoms3r.appearance", saved);
-    }
-  } catch { /* ignore */ }
+  function syncAppearance() {
+    try {
+      const saved = localStorage.getItem("atoms3r.appearance") || localStorage.getItem("xiaoyuan.appearance");
+      const mode = ["classic", "island", "swiss", "industrial"].includes(saved) ? saved : "classic";
+      document.documentElement.dataset.appearance = mode;
+      if (saved === mode && !localStorage.getItem("atoms3r.appearance")) {
+        localStorage.setItem("atoms3r.appearance", mode);
+      }
+    } catch { /* Keep the HTML default when storage is unavailable. */ }
+  }
+  syncAppearance();
+  window.addEventListener("storage", event => {
+    if (!event.key || event.key === "atoms3r.appearance" || event.key === "xiaoyuan.appearance") syncAppearance();
+  });
+  window.addEventListener("pageshow", syncAppearance);
+})();
 
+document.addEventListener("DOMContentLoaded", function initPage() {
+  "use strict";
   // ---- 1. Passcode Login Page (/login) ----
   const loginForm = document.getElementById("loginForm");
   if (loginForm) {
@@ -207,4 +216,4 @@
       androidMeta.textContent = "暂时无法读取版本信息，请刷新页面重试。";
       historyList.innerHTML = '<p class="meta-line">暂时无法加载版本记录，请刷新重试。</p>';
     });
-})();
+}, { once: true });

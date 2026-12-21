@@ -549,7 +549,7 @@ class ToolGateway:
                 desktop_mode = self.desktop_mode_getter()
         if name in DESKTOP_LEASE_TOOLS or name == "desktop_run_command":
             if desktop_mode == "off":
-                raise ProviderError(409, "desktop_control_off", "电脑操控未开启，请先点击顶栏操控开关。")
+                raise ProviderError(409, "desktop_control_off", "电脑操控已关闭或暂停，请先在桌面托盘恢复操控。")
         if tool.spec.permission in ("write", "paid"):
             guardrail_hit = ""
             floor_hit = ""

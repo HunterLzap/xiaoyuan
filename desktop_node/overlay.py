@@ -77,6 +77,36 @@ class ScreenOverlayHUD:
             self._hide_timer = timer
             timer.start()
 
+    def show_bubble(
+        self,
+        *,
+        kind: str = "reply",
+        text: str = "",
+        approval_id: str = "",
+        ttl_ms: int = 5500,
+    ) -> None:
+        if not self.enabled:
+            return
+        with self._lock:
+            self._cancel_timer_locked()
+        self._send({
+            "event": "hud",
+            "op": "bubble",
+            "kind": "confirm" if kind == "confirm" else "reply",
+            "text": (text or "").strip()[:280],
+            "approval_id": str(approval_id or "").strip(),
+            "ttl_ms": max(1500, min(int(ttl_ms), 30000)),
+        })
+
+    def clear_bubble(self, approval_id: str = "") -> None:
+        if not self.enabled:
+            return
+        self._send({
+            "event": "hud",
+            "op": "bubble_clear",
+            "approval_id": str(approval_id or "").strip(),
+        })
+
     def hide(self) -> None:
         with self._lock:
             self._cancel_timer_locked()

@@ -182,6 +182,40 @@ class MacOSDesktopAdapter(DesktopAdapter):
         app, _, title = proc.stdout.strip().partition("\t")
         return {"app": app, "title": title}
 
+    def visible_windows(self) -> list[dict[str, Any]]:
+        try:
+            import Quartz  # type: ignore[import-not-found]
+        except Exception:
+            return []
+        try:
+            opts = Quartz.kCGWindowListOptionOnScreenOnly | Quartz.kCGWindowListExcludeDesktopElements
+            raw_list = Quartz.CGWindowListCopyWindowInfo(opts, Quartz.kCGNullWindowID) or []
+        except Exception:
+            return []
+        windows: list[dict[str, Any]] = []
+        for item in raw_list:
+            try:
+                if int(item.get("kCGWindowLayer", 0)) != 0:
+                    continue
+                bounds = item.get("kCGWindowBounds") or {}
+                w = float(bounds.get("Width", 0))
+                h = float(bounds.get("Height", 0))
+                if w < 40 or h < 40:
+                    continue
+                x = float(bounds.get("X", 0))
+                y = float(bounds.get("Y", 0))
+                windows.append({
+                    "app": str(item.get("kCGWindowOwnerName") or ""),
+                    "title": str(item.get("kCGWindowName") or ""),
+                    "x": x + w / 2.0,
+                    "y": y + h / 2.0,
+                    "width": w,
+                    "height": h,
+                })
+            except Exception:
+                continue
+        return windows
+
     def capture_screenshot(self, max_width: int = 1280, max_height: int = 800, quality: int = 80) -> dict[str, Any]:
         if not self._has_screen_recording_access():
             try:

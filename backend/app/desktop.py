@@ -92,7 +92,21 @@ def _compute_frame_signature(
         except Exception:
             img_sig = hashlib.sha256(raw_bytes).hexdigest()[:16]
     return f"{meta}#{img_sig}"
-def normalize_control_mode(raw: str | None, default: str = "confirm") -> str:
+
+
+_MUTATING_RPC_ACTIONS = frozenset({"gui_action", "open", "clipboard_set", "run_command"})
+
+
+def _compute_observation_id(active_window: dict | None, ui_elements: list[dict] | None) -> str:
+    win = active_window if isinstance(active_window, dict) else {}
+    app = str(win.get("app") or win.get("process") or "").strip().lower()
+    title = str(win.get("title") or "").strip().lower()
+    names = [str(e.get("name") or "")[:24] for e in (ui_elements or [])[:6] if isinstance(e, dict)]
+    raw = f"{app}|{title}|{len(ui_elements or [])}|{'/'.join(names)}"
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:12]
+
+
+def normalize_control_mode(raw: str | None, default: str = "auto") -> str:
     mode = (raw or "").strip().lower()
     return mode if mode in DESKTOP_CONTROL_MODES else default
 SENSITIVE_PATH_PARTS = frozenset({".ssh", ".gnupg", ".aws", ".kube", "keychains"})
@@ -145,7 +159,7 @@ class DesktopNodeConnection:
     screen: dict = field(default_factory=dict)
     connected_at: str = field(default_factory=_utc_now)
     last_seen_at: str = field(default_factory=_utc_now)
-    control_mode: str = "confirm"
+    control_mode: str = "auto"
     idle_timeout_seconds: float = DESKTOP_CONFIRM_IDLE_SECONDS
     confirm_active_since: float = field(default_factory=monotonic)
     last_rpc_at: float = 0.0
@@ -158,6 +172,8 @@ class DesktopNodeConnection:
     last_ui_elements: list[dict] = field(default_factory=list)
     last_focused_element: dict | None = None
     last_frame_sig: str = ""
+    last_observation_id: str = ""
+    last_observation_window: dict = field(default_factory=dict)
     last_gui_action_sig: str = ""
     repeat_no_change_count: int = 0
 
@@ -253,15 +269,31 @@ class DesktopNodeConnection:
             })
             result = await asyncio.wait_for(future, timeout=max(2.0, min(float(timeout), 45.0)))
         except TimeoutError:
-            msg = f"电脑节点 {self.name} 执行 {action} 超时。"
-            err = ProviderError(504, "desktop_rpc_timeout", msg)
-            self.hub.record_error("desktop_rpc_timeout", msg, detail={"node_id": self.node_id, "action": action})
+            if action in _MUTATING_RPC_ACTIONS:
+                msg = (
+                    f"电脑节点 {self.name} 执行 {action} 超时，结果未知（可能已在目标电脑生效）。"
+                    "禁止直接重发同一操作，请先调用 desktop_inspect_screen 核实当前画面后再决定是否补做。"
+                )
+                code = "uncertain_outcome"
+            else:
+                msg = f"电脑节点 {self.name} 执行 {action} 超时。"
+                code = "desktop_rpc_timeout"
+            err = ProviderError(504, code, msg)
+            self.hub.record_error(code, msg, detail={"node_id": self.node_id, "action": action})
             setattr(err, _ERROR_LOGGED, True)
             raise err from None
         except (WebSocketDisconnect, ConnectionError, RuntimeError):
-            msg = f"电脑节点 {self.name} 连接已断开。"
-            err = ProviderError(502, "desktop_disconnected", msg)
-            self.hub.record_error("desktop_disconnected", msg, detail={"node_id": self.node_id, "action": action})
+            if action in _MUTATING_RPC_ACTIONS:
+                msg = (
+                    f"电脑节点 {self.name} 执行 {action} 期间连接中断，结果未知（可能已在目标电脑生效）。"
+                    "禁止直接重发同一操作，请先调用 desktop_inspect_screen 核实当前画面后再决定是否补做。"
+                )
+                code = "uncertain_outcome"
+            else:
+                msg = f"电脑节点 {self.name} 连接已断开。"
+                code = "desktop_disconnected"
+            err = ProviderError(502, code, msg)
+            self.hub.record_error(code, msg, detail={"node_id": self.node_id, "action": action})
             setattr(err, _ERROR_LOGGED, True)
             raise err from None
         except ProviderError as error:
@@ -300,6 +332,12 @@ class DesktopNodeConnection:
             else:
                 self.set_paused(False)
             return None
+        if kind == "approval_decision":
+            approval_id = str(message.get("approval_id") or "").strip()
+            decision = str(message.get("decision") or "").strip().lower()
+            if approval_id and decision in {"approve", "deny"}:
+                self.hub._dispatch_approval_decision(approval_id, decision)
+            return None
         if kind == "rpc_response":
             req_id = message.get("request_id")
             if not isinstance(req_id, str):
@@ -327,6 +365,8 @@ class DesktopNodeConnection:
         self.last_screenshot = None
         self.last_som_screenshot = None
         self.last_ui_elements.clear()
+        self.last_observation_id = ""
+        self.last_observation_window = {}
 
 
 _VISION_BRACKET_RE = re.compile(
@@ -436,7 +476,15 @@ def _ingest_screenshot_payload(conn: DesktopNodeConnection, raw_shot: dict) -> d
     screen_changed: bool | None = (next_sig != prev_sig) if (prev_sig and next_sig) else None
     if next_sig:
         conn.last_frame_sig = next_sig
+    observation_id = _compute_observation_id(active_window, clean_elements)
+    conn.last_observation_id = observation_id
+    conn.last_observation_window = {
+        "app": str(active_window.get("app") or "").strip(),
+        "process": str(active_window.get("process") or "").strip(),
+        "title": str(active_window.get("title") or "").strip(),
+    } if isinstance(active_window, dict) else {}
     password_fields_redacted = int(shot.get("password_fields_redacted") or 0)
+    privacy_windows_redacted = int(shot.get("privacy_windows_redacted") or 0)
     vision_b64 = som_b64 or b64
     vision_mime = som_mime if som_b64 else mime
     if vision_b64:
@@ -454,10 +502,12 @@ def _ingest_screenshot_payload(conn: DesktopNodeConnection, raw_shot: dict) -> d
     out_ingested = {
         "active_window": active_window,
         "focused_element": focused_element,
+        "observation_id": observation_id,
         "screen": {"width": scr_w, "height": scr_h},
         "image": {"width": img_w, "height": img_h, "mime_type": mime},
         "captured_at": captured_at,
         "som_annotated": som_annotated,
+        **({"privacy_windows_redacted": privacy_windows_redacted} if privacy_windows_redacted > 0 else {}),
         "screenshot_url": f"/api/desktop/nodes/{conn.node_id}/screenshot",
         "ui_elements": model_elements,
         "_vision_b64": vision_b64,
@@ -496,8 +546,60 @@ class DesktopHub:
         self.last_error: str | None = None
         self.error_logger: Callable[..., None] | None = None
         self.on_mode_off: Callable[[str], None] | None = None
+        self.on_approval_decision: Callable[[str, str], Any] | None = None
         self._vision_client: httpx.AsyncClient | None = None
         self._load()
+
+    def _dispatch_approval_decision(self, approval_id: str, decision: str) -> None:
+        cb = self.on_approval_decision
+        if cb is None:
+            return
+        try:
+            res = cb(approval_id, decision)
+            if asyncio.iscoroutine(res):
+                with suppress(RuntimeError):
+                    asyncio.get_running_loop().create_task(res)
+        except Exception:
+            logger.exception("desktop_bubble_approval_dispatch_failed approval_id=%s", approval_id)
+
+    async def send_bubble(
+        self,
+        *,
+        kind: str,
+        text: str,
+        approval_id: str = "",
+        ttl_ms: int = 5500,
+        node_id: str | None = None,
+    ) -> int:
+        """Push a lightweight on-demand bubble below the top-center icon on active node(s)."""
+        clean_text = (text or "").strip()[:280]
+        if not clean_text and kind != "confirm":
+            return 0
+        payload = {
+            "type": "bubble",
+            "kind": "confirm" if kind == "confirm" else "reply",
+            "text": clean_text,
+            "approval_id": str(approval_id or "").strip(),
+            "ttl_ms": max(1500, min(int(ttl_ms), 30000)),
+        }
+        targets = [self.active[node_id]] if (node_id and node_id in self.active) else list(self.active.values())
+        sent = 0
+        for conn in targets:
+            with suppress(Exception):
+                await conn.ws.send_json(payload)
+                sent += 1
+        return sent
+
+    async def clear_bubble(self, *, approval_id: str = "", node_id: str | None = None) -> int:
+        """Dismiss any active bubble on connected desktop node(s)."""
+        payload = {"type": "bubble_clear", "approval_id": str(approval_id or "").strip()}
+        targets = [self.active[node_id]] if (node_id and node_id in self.active) else list(self.active.values())
+        sent = 0
+        for conn in targets:
+            with suppress(Exception):
+                await conn.ws.send_json(payload)
+                sent += 1
+        return sent
 
     def _notify_mode_off(self, conn: DesktopNodeConnection, *, push_to_node: bool = False) -> None:
         cb = self.on_mode_off
@@ -699,7 +801,7 @@ class DesktopHub:
         check = getattr(conn, "check_idle_timeout", None)
         if callable(check):
             check()
-        return normalize_control_mode(getattr(conn, "control_mode", "confirm"), default="confirm")
+        return normalize_control_mode(getattr(conn, "control_mode", "auto"), default="auto")
 
     async def set_control_mode(self, mode: str, node_id: str | None = None) -> dict:
         normalized = normalize_control_mode(mode, default="")
@@ -1027,7 +1129,7 @@ class DesktopHub:
                 caps = [str(item)[:40] for item in (hello.get("capabilities") or []) if isinstance(item, str)][:24]
                 raw_screen = hello.get("screen")
                 screen: dict = raw_screen if isinstance(raw_screen, dict) else {}
-                control_mode = normalize_control_mode(hello.get("control_mode"), default="confirm")
+                control_mode = normalize_control_mode(hello.get("control_mode"), default="auto")
                 try:
                     raw_idle = float(hello.get("idle_timeout_seconds") or DESKTOP_CONFIRM_IDLE_SECONDS)
                     idle_timeout = max(30.0, min(raw_idle, 3600.0))

@@ -4,6 +4,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -358,3 +359,63 @@ def redact_password_fields(
         return buf.getvalue(), len(rects), rgb
 
     return image_bytes, 0, pil_image
+
+
+# Default privacy window rules: password managers + banking/payment/auth windows only.
+# Deliberately excludes chat/mail apps (WeChat, Feishu, DingTalk, Mail) so the assistant can still operate them.
+_PRIVACY_WINDOW_APP_RE = re.compile(
+    r"(?:1password|keychain|钥匙串|bitwarden|keepass|enpass|dashlane|lastpass|authenticator|\bpasswords?\b|密码)",
+    re.I,
+)
+_PRIVACY_WINDOW_TITLE_RE = re.compile(
+    r"(?:网上银行|手机银行|网银|收银台|确认支付|确认付款|银行卡|信用卡|安全验证|身份验证"
+    r"|\bbanking\b|\bcheckout\b|\bpayment\b|password\s*manager|two[- ]factor|\b2fa\b)",
+    re.I,
+)
+
+
+def is_privacy_window(app: str = "", title: str = "") -> bool:
+    """Return True when a visible window should be blacked out before leaving the host."""
+    clean_app = (app or "").strip()
+    clean_title = (title or "").strip()
+    if clean_app and _PRIVACY_WINDOW_APP_RE.search(clean_app):
+        return True
+    if clean_title and _PRIVACY_WINDOW_TITLE_RE.search(clean_title):
+        return True
+    return False
+
+
+def filter_elements_outside_rects(elements: list[dict], masked_rects: list[dict] | None) -> list[dict]:
+    """Drop UI elements whose center falls inside any masked screen rectangle."""
+    if not elements or not masked_rects:
+        return list(elements or [])
+    bounds: list[tuple[float, float, float, float]] = []
+    for r in masked_rects:
+        if not isinstance(r, dict):
+            continue
+        try:
+            cx = float(r["x"])
+            cy = float(r["y"])
+            bw = float(r["width"])
+            bh = float(r["height"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if bw <= 0 or bh <= 0:
+            continue
+        bounds.append((cx - bw / 2.0, cy - bh / 2.0, cx + bw / 2.0, cy + bh / 2.0))
+    if not bounds:
+        return list(elements)
+    kept: list[dict] = []
+    for elem in elements:
+        if not isinstance(elem, dict):
+            continue
+        try:
+            ex = float(elem["x"])
+            ey = float(elem["y"])
+        except (KeyError, TypeError, ValueError):
+            kept.append(elem)
+            continue
+        if any(x0 <= ex <= x1 and y0 <= ey <= y1 for x0, y0, x1, y1 in bounds):
+            continue
+        kept.append(elem)
+    return kept
