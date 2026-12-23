@@ -11,6 +11,7 @@ APP_USER="${APP_USER:-voice-assistant}"
 APP_GROUP="${APP_GROUP:-voice-assistant}"
 REF="${REF:-main}"
 KEEP_RELEASES="${KEEP_RELEASES:-2}"
+KEEP_BACKUPS="${KEEP_BACKUPS:-10}"
 ACCESS_ENV_FILE="${ACCESS_ENV_FILE:-/etc/xiaodan/access.env}"
 PIP_SYNC="auto"
 ROLLBACK_TARGET=""
@@ -62,9 +63,113 @@ run() {
 
 RELEASES_DIR="${BASE_DIR}/releases"
 SHARED_DIR="${BASE_DIR}/shared"
+BACKUPS_DIR="${SHARED_DIR}/backups"
 VENV_DIR="${BASE_DIR}/.venv"
 CACHE_DIR="${BASE_DIR}/.cache"
 CURRENT_LINK="${BASE_DIR}/current"
+
+resolve_python() {
+  if [[ -x "${VENV_DIR}/bin/python" ]]; then
+    printf '%s' "${VENV_DIR}/bin/python"
+  elif command -v python3 >/dev/null 2>&1; then
+    command -v python3
+  else
+    return 1
+  fi
+}
+
+read_release_commit() {
+  local rel_dir="$1"
+  local meta_file="${rel_dir}/release.json"
+  [[ -r "$meta_file" ]] || return 1
+  local pybin=""
+  if pybin="$(resolve_python 2>/dev/null)"; then
+    "$pybin" - "$meta_file" <<'PY' 2>/dev/null || return 1
+import json, sys
+with open(sys.argv[1], "r", encoding="utf-8") as fh:
+    data = json.load(fh)
+val = str(data.get("commit") or "").strip()
+if val:
+    print(val)
+PY
+    return 0
+  fi
+  sed -nE 's/.*"commit"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/p' "$meta_file" | head -n 1
+}
+
+backup_sqlite_dbs() {
+  local label="$1"
+  local data_dir="${SHARED_DIR}/data"
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    log "[dry-run] snapshot SQLite databases from ${data_dir} to ${BACKUPS_DIR}/${label}"
+    return 0
+  fi
+  if [[ ! -d "$data_dir" ]]; then
+    log "WARN: data directory ${data_dir} does not exist; skipping DB snapshot."
+    return 0
+  fi
+  local backup_target="${BACKUPS_DIR}/${label}"
+  mkdir -p "${BACKUPS_DIR}" "${backup_target}"
+  chmod 700 "${BACKUPS_DIR}" "${backup_target}"
+  local pybin=""
+  pybin="$(resolve_python 2>/dev/null || true)"
+  if [[ -n "$pybin" ]]; then
+    "$pybin" - "$data_dir" "$backup_target" <<'PY'
+import os
+import shutil
+import sqlite3
+import sys
+from pathlib import Path
+
+src_root = Path(sys.argv[1])
+dst_root = Path(sys.argv[2])
+count = 0
+for dirpath, _, filenames in os.walk(src_root):
+    rel_dir = Path(dirpath).relative_to(src_root)
+    if len(rel_dir.parts) > 2:
+        continue
+    for fname in sorted(filenames):
+        if not (fname.endswith(".sqlite3") or fname.endswith(".db")):
+            continue
+        src = Path(dirpath) / fname
+        dst = dst_root / rel_dir / fname
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            src_conn = sqlite3.connect(f"file:{src}?mode=ro", uri=True, timeout=5.0)
+        except sqlite3.Error:
+            src_conn = sqlite3.connect(str(src), timeout=5.0)
+        try:
+            dst_conn = sqlite3.connect(str(dst))
+            try:
+                src_conn.backup(dst_conn)
+            finally:
+                dst_conn.close()
+        finally:
+            src_conn.close()
+        count += 1
+print(f"[deploy] Snapshotted {count} SQLite database(s) to {dst_root}")
+PY
+  else
+    log "ERROR: Python sqlite3 online backup unavailable; refusing to raw-copy active WAL SQLite files."
+    return 1
+  fi
+  if [[ "$(id -u)" -eq 0 ]]; then
+    chown -R "${APP_USER}:${APP_GROUP}" "${backup_target}"
+  fi
+  if [[ "$KEEP_BACKUPS" =~ ^[0-9]+$ && "$KEEP_BACKUPS" -gt 0 ]]; then
+    local old_backups
+    old_backups="$(ls -1dt "${BACKUPS_DIR}"/*/ 2>/dev/null | xargs -r -n1 basename || true)"
+    local bcount=0
+    local bname
+    for bname in $old_backups; do
+      bcount=$((bcount + 1))
+      if [[ "$bcount" -gt "$KEEP_BACKUPS" ]]; then
+        log "Pruning old DB snapshot: ${bname}"
+        rm -rf "${BACKUPS_DIR:?}/${bname}"
+      fi
+    done
+  fi
+}
 
 read_env_value() {
   local file="$1"
@@ -86,13 +191,66 @@ read_env_value() {
   printf '%s' "$val"
 }
 
-wait_for_health() {
-  local attempts=15
+verify_ready_payload() {
+  local payload="$1"
+  local expected_commit="${2:-}"
+  local pybin=""
+  pybin="$(resolve_python 2>/dev/null || true)"
+  if [[ -z "$pybin" ]]; then
+    echo "python unavailable to verify /internal/ready JSON payload" >&2
+    return 1
+  fi
+  "$pybin" - "$payload" "$expected_commit" <<'PY'
+import json
+import sys
+
+raw = sys.argv[1]
+expected_commit = sys.argv[2].strip()
+try:
+    data = json.loads(raw)
+except Exception as exc:
+    print(f"invalid JSON: {exc}", file=sys.stderr)
+    raise SystemExit(1)
+
+if not isinstance(data, dict):
+    print("payload is not a JSON object", file=sys.stderr)
+    raise SystemExit(1)
+
+if data.get("ready") is False:
+    print(f"ready=false: {data}", file=sys.stderr)
+    raise SystemExit(1)
+
+if data.get("db_writable") is not True:
+    print(f"db_writable is not true: {data.get('db_writable')!r}", file=sys.stderr)
+    raise SystemExit(1)
+
+if data.get("device_gateway_ok") is not True:
+    print(f"device_gateway_ok is not true: {data.get('device_gateway_ok')!r}", file=sys.stderr)
+    raise SystemExit(1)
+
+if expected_commit:
+    got_commit = str(data.get("git_commit") or "").strip()
+    if len(got_commit) < 7 or not (
+        got_commit == expected_commit
+        or expected_commit.startswith(got_commit)
+        or got_commit.startswith(expected_commit)
+    ):
+        print(
+            f"git_commit mismatch: got={got_commit!r} expected={expected_commit!r}",
+            file=sys.stderr,
+        )
+        raise SystemExit(1)
+PY
+}
+
+wait_for_ready() {
+  local expected_commit="${1:-}"
+  local allow_legacy_health="${2:-0}"
+  local attempts=20
   local i=1
   if ! command -v curl >/dev/null 2>&1; then
-    sleep 1
-    systemctl is-active "${SERVICE_NAME}.service"
-    return $?
+    log "ERROR: curl is required to verify /internal/ready."
+    return 1
   fi
   local port="${AI_ADMIN_PORT:-}"
   local token="${AI_ADMIN_PROXY_TOKEN:-}"
@@ -112,49 +270,87 @@ wait_for_health() {
   [[ -n "${AI_ADMIN_PROXY_TOKEN:-}" ]] && token="${AI_ADMIN_PROXY_TOKEN}"
   port="${port:-8000}"
 
+  local last_err="service not active"
   while [[ $i -le $attempts ]]; do
     if systemctl is-active --quiet "${SERVICE_NAME}.service"; then
+      local resp=""
+      local http_code=""
+      local body=""
       if [[ -n "$token" ]]; then
-        if printf 'header = "X-Assistant-Admin: %s"\n' "$token" \
-          | curl -fsS --max-time 2 -K - "http://127.0.0.1:${port}/health" >/dev/null 2>&1; then
-          return 0
-        fi
+        resp="$(printf 'header = "X-Assistant-Admin: %s"\n' "$token" \
+          | curl -sS --max-time 2 -w '\n%{http_code}' -K - "http://127.0.0.1:${port}/internal/ready" 2>/dev/null || true)"
       else
-        if curl -fsS --max-time 2 "http://127.0.0.1:${port}/health" >/dev/null 2>&1; then
+        resp="$(curl -sS --max-time 2 -w '\n%{http_code}' "http://127.0.0.1:${port}/internal/ready" 2>/dev/null || true)"
+      fi
+      http_code="${resp##*$'\n'}"
+      body="${resp%$'\n'*}"
+      if [[ "$http_code" == "200" ]]; then
+        if last_err="$(verify_ready_payload "$body" "$expected_commit" 2>&1)"; then
           return 0
         fi
+      elif [[ "$allow_legacy_health" -eq 1 && ( "$http_code" == "404" || "$http_code" == "401" ) ]]; then
+        # Rollback target may be a pre-v0.2.0 release without /internal/ready (404, or 401 behind passcode gate);
+        # verify /health instead.
+        if [[ -n "$token" ]]; then
+          if printf 'header = "X-Assistant-Admin: %s"\n' "$token" \
+            | curl -fsS --max-time 2 -K - "http://127.0.0.1:${port}/health" >/dev/null 2>&1; then
+            log "Rollback target has no /internal/ready (${http_code}); legacy /health OK."
+            return 0
+          fi
+        elif curl -fsS --max-time 2 "http://127.0.0.1:${port}/health" >/dev/null 2>&1; then
+          log "Rollback target has no /internal/ready (${http_code}); legacy /health OK."
+          return 0
+        fi
+        last_err="legacy /health check failed after /internal/ready returned ${http_code}"
+      else
+        last_err="GET http://127.0.0.1:${port}/internal/ready returned HTTP ${http_code:-<connection error>}"
       fi
+    else
+      last_err="${SERVICE_NAME}.service is not active"
     fi
     sleep 1
     i=$((i + 1))
   done
+  log "ERROR: /internal/ready check did not pass after ${attempts}s: ${last_err}"
   return 1
 }
 
 switch_and_restart() {
   local target_dir="$1"
   local allow_rollback="${2:-1}"
+  local expected_commit="${3:-}"
+  local allow_legacy_health="${4:-0}"
+  if [[ "$allow_rollback" -eq 0 ]]; then
+    allow_legacy_health=1
+  fi
   local prev_dir=""
   if [[ -L "$CURRENT_LINK" ]]; then
     prev_dir="$(readlink -f "$CURRENT_LINK" || true)"
   fi
   local tmp_link="${BASE_DIR}/.current.next.$$"
   if [[ "$DRY_RUN" -eq 1 ]]; then
-    log "[dry-run] switch ${CURRENT_LINK} -> ${target_dir} and restart ${SERVICE_NAME}"
+    log "[dry-run] switch ${CURRENT_LINK} -> ${target_dir} and restart ${SERVICE_NAME} (expected_commit=${expected_commit:-<none>})"
     return 0
   fi
   ln -sfn "$target_dir" "$tmp_link"
   mv -Tf "$tmp_link" "$CURRENT_LINK"
   log "current -> $(readlink -f "$CURRENT_LINK")"
   if command -v systemctl >/dev/null 2>&1 && systemctl list-unit-files "${SERVICE_NAME}.service" --no-legend 2>/dev/null | grep -q "${SERVICE_NAME}"; then
-    systemctl restart "${SERVICE_NAME}.service"
-    if wait_for_health; then
-      log "Restarted ${SERVICE_NAME}.service cleanly (health OK)."
+    local restart_ok=0
+    if systemctl restart "${SERVICE_NAME}.service"; then
+      restart_ok=1
     else
-      log "ERROR: ${SERVICE_NAME}.service failed health check after restart!"
+      log "ERROR: systemctl restart ${SERVICE_NAME}.service returned non-zero!"
+    fi
+    if [[ "$restart_ok" -eq 1 ]] && wait_for_ready "$expected_commit" "$allow_legacy_health"; then
+      log "Restarted ${SERVICE_NAME}.service cleanly (/internal/ready OK)."
+    else
+      log "ERROR: ${SERVICE_NAME}.service failed restart or /internal/ready verification!"
       if [[ "$allow_rollback" -eq 1 && -n "$prev_dir" && -d "$prev_dir" && "$prev_dir" != "$target_dir" ]]; then
         log "Auto-rolling back to previous release: ${prev_dir}"
-        switch_and_restart "$prev_dir" 0 || true
+        local prev_commit=""
+        prev_commit="$(read_release_commit "$prev_dir" || true)"
+        switch_and_restart "$prev_dir" 0 "$prev_commit" || true
       fi
       exit 1
     fi
@@ -167,7 +363,9 @@ if [[ -n "$ROLLBACK_TARGET" ]]; then
   target="${RELEASES_DIR}/${ROLLBACK_TARGET}"
   [[ -d "$target" ]] || { echo "Rollback release not found: $target" >&2; exit 1; }
   log "Rolling back to ${ROLLBACK_TARGET}..."
-  switch_and_restart "$target"
+  backup_sqlite_dbs "pre-rollback-${ROLLBACK_TARGET}-$(date +%Y%m%d-%H%M%S)"
+  target_commit="$(read_release_commit "$target" || true)"
+  switch_and_restart "$target" 1 "$target_commit" 1
   exit 0
 fi
 
@@ -290,7 +488,8 @@ if [[ "$need_pip" -eq 1 && -x "${VENV_DIR}/bin/pip" ]]; then
   fi
 fi
 
-switch_and_restart "${RELEASE_DIR}"
+backup_sqlite_dbs "pre-${RELEASE_NAME}"
+switch_and_restart "${RELEASE_DIR}" 1 "${TARGET_COMMIT}"
 
 if [[ "$DRY_RUN" -eq 0 && "$KEEP_RELEASES" =~ ^[0-9]+$ && "$KEEP_RELEASES" -gt 0 ]]; then
   active_name="$(basename "$(readlink -f "$CURRENT_LINK")")"

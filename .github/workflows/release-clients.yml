@@ -149,22 +149,99 @@ jobs:
           VER="${VER#v}"
           echo "version=${VER}" >> "$GITHUB_OUTPUT"
       - name: Restore stable debug keystore (for in-place APK upgrades)
+        id: keystore
         env:
           ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          IS_OFFICIAL_RELEASE: ${{ github.event_name == 'push' || inputs.upload != false }}
         shell: bash
         run: |
           if [ -n "$ANDROID_KEYSTORE_B64" ]; then
             mkdir -p "$HOME/.android"
             echo "$ANDROID_KEYSTORE_B64" | base64 -d > "$HOME/.android/debug.keystore"
-            echo "Restored persistent debug.keystore"
+            chmod 600 "$HOME/.android/debug.keystore"
+            EXPECTED_SHA256=$(keytool -list -v \
+              -keystore "$HOME/.android/debug.keystore" \
+              -storepass android \
+              -alias androiddebugkey \
+              | grep -iE 'SHA-?256:' | head -n 1 \
+              | sed -E 's/.*SHA-?256:[[:space:]]*//I; s/://g' \
+              | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')
+            if [ -z "$EXPECTED_SHA256" ]; then
+              echo "::error::Failed to extract SHA-256 fingerprint from restored debug.keystore (alias=androiddebugkey)."
+              exit 1
+            fi
+            echo "expected_cert_sha256=${EXPECTED_SHA256}" >> "$GITHUB_OUTPUT"
+            echo "Restored persistent debug.keystore (cert SHA-256: ${EXPECTED_SHA256})"
           else
-            echo "::warning::ANDROID_KEYSTORE_B64 secret is not configured; Gradle will generate an ephemeral debug.keystore and in-place APK upgrades may fail with signature mismatch."
+            if [ "$IS_OFFICIAL_RELEASE" = "true" ]; then
+              echo "::error::ANDROID_KEYSTORE_B64 secret is required on all official release paths (tag push or upload=true)."
+              exit 1
+            fi
+            echo "::warning::ANDROID_KEYSTORE_B64 secret is not configured in dry-run mode; Gradle will generate an ephemeral debug.keystore."
           fi
       - name: Build Android APK
         working-directory: android
         run: |
           chmod +x gradlew
           ./gradlew testDebugUnitTest assembleDebug -PappVersionName="${{ steps.meta.outputs.version }}"
+      - name: Verify APK signing certificate SHA-256 fingerprint
+        if: steps.keystore.outputs.expected_cert_sha256 != '' || github.event_name == 'push' || inputs.upload != false
+        env:
+          EXPECTED_SHA256: ${{ steps.keystore.outputs.expected_cert_sha256 }}
+          PINNED_CERT_SHA256: ${{ vars.ANDROID_SIGNING_CERT_SHA256 }}
+          IS_OFFICIAL_RELEASE: ${{ github.event_name == 'push' || inputs.upload != false }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [ "$IS_OFFICIAL_RELEASE" = "true" ] && [ -z "$EXPECTED_SHA256" ]; then
+            echo "::error::Missing expected keystore certificate SHA-256 fingerprint on official release path."
+            exit 1
+          fi
+          APK=$(find android/app/build/outputs/apk -name "*.apk" | head -n 1)
+          if [ -z "$APK" ] || [ ! -f "$APK" ]; then
+            echo "::error::No built APK found under android/app/build/outputs/apk."
+            exit 1
+          fi
+          APKSIGNER=""
+          for sdk_root in "${ANDROID_HOME:-}" "${ANDROID_SDK_ROOT:-}" "/usr/local/lib/android/sdk"; do
+            if [ -n "$sdk_root" ] && [ -d "$sdk_root/build-tools" ]; then
+              APKSIGNER=$(find "$sdk_root/build-tools" -maxdepth 2 -name apksigner -type f 2>/dev/null | sort -V | tail -n 1 || true)
+              [ -n "$APKSIGNER" ] && break
+            fi
+          done
+          if [ -n "$APKSIGNER" ]; then
+            VERIFY_OUT=$("$APKSIGNER" verify --verbose --print-certs "$APK")
+            echo "$VERIFY_OUT"
+            ACTUAL_SHA256=$(printf '%s\n' "$VERIFY_OUT" \
+              | grep -iE 'Signer #1 certificate SHA-256 digest:' | head -n 1 \
+              | awk -F': ' '{print $2}' \
+              | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]:')
+          else
+            VERIFY_OUT=$(keytool -printcert -jarfile "$APK")
+            echo "$VERIFY_OUT"
+            ACTUAL_SHA256=$(printf '%s\n' "$VERIFY_OUT" \
+              | grep -iE 'SHA-?256:' | head -n 1 \
+              | sed -E 's/.*SHA-?256:[[:space:]]*//I; s/://g' \
+              | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]')
+          fi
+          if [ -z "$ACTUAL_SHA256" ]; then
+            echo "::error::Failed to extract signing certificate SHA-256 fingerprint from APK: ${APK}"
+            exit 1
+          fi
+          echo "Expected keystore cert SHA-256: ${EXPECTED_SHA256}"
+          echo "Actual APK cert SHA-256:        ${ACTUAL_SHA256}"
+          if [ "$ACTUAL_SHA256" != "$EXPECTED_SHA256" ]; then
+            echo "::error::APK signing certificate SHA-256 mismatch! Refusing to publish."
+            exit 1
+          fi
+          if [ -n "$PINNED_CERT_SHA256" ]; then
+            PINNED_NORM=$(printf '%s' "$PINNED_CERT_SHA256" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]:')
+            if [ "$ACTUAL_SHA256" != "$PINNED_NORM" ]; then
+              echo "::error::APK signing certificate SHA-256 does not match ANDROID_SIGNING_CERT_SHA256 (${PINNED_NORM})!"
+              exit 1
+            fi
+          fi
+          echo "APK signing certificate SHA-256 verified successfully."
       - name: Retain artifact (dry-run mode)
         if: github.event_name == 'workflow_dispatch' && inputs.upload == false
         uses: actions/upload-artifact@v4

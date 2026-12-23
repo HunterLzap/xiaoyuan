@@ -1,16 +1,44 @@
 """Single local SQLite file; each complete conversation snapshot is atomic."""
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Callable
 from contextlib import closing, suppress
-from pathlib import Path
 import json
+import logging
+from pathlib import Path
 import sqlite3
+from typing import Any
 from uuid import UUID
+import weakref
 
 from .schemas import SessionDetail, SessionSummary
+
+logger = logging.getLogger(__name__)
+_LOOP_DB_LOCKS: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[str, asyncio.Lock]] = (
+    weakref.WeakKeyDictionary()
+)
+
+
+def get_db_lock(path: Path) -> asyncio.Lock:
+    """Return a shared asyncio.Lock keyed by canonical physical .sqlite3 path in the active loop."""
+    loop = asyncio.get_running_loop()
+    key = str(path.resolve())
+    locks = _LOOP_DB_LOCKS.get(loop)
+    if locks is None:
+        locks = {}
+        _LOOP_DB_LOCKS[loop] = locks
+    lock = locks.get(key)
+    if lock is None:
+        lock = asyncio.Lock()
+        locks[key] = lock
+    return lock
 
 
 class HistoryStore:
     def __init__(self, path: Path):
         self.path = path
+        self._bg_tasks: set[asyncio.Task[Any]] = set()
         path.parent.mkdir(parents=True, exist_ok=True)
         with closing(self._connect()) as connection, connection:
             with suppress(sqlite3.OperationalError):
@@ -115,9 +143,7 @@ class HistoryStore:
         end = (offset + limit) if limit is not None else None
         return merged[offset:end]
 
-    def save(self, conversation: SessionDetail) -> None:
-        data = conversation.model_dump(mode="json")
-        snapshot = json.dumps(data, ensure_ascii=False)
+    def _save_row(self, row: tuple[str, str, str, str, str, int]) -> None:
         with closing(self._connect()) as connection, connection:
             connection.execute(
                 """INSERT INTO conversations(session_id, snapshot, title, created_at, updated_at, message_count)
@@ -128,16 +154,56 @@ class HistoryStore:
                        created_at=excluded.created_at,
                        updated_at=excluded.updated_at,
                        message_count=excluded.message_count""",
-                (
-                    str(conversation.session_id),
-                    snapshot,
-                    data["title"],
-                    data["created_at"],
-                    data["updated_at"],
-                    len(conversation.messages),
-                ),
+                row,
             )
+
+    @staticmethod
+    def _serialize_snapshot(conversation: SessionDetail) -> tuple[str, str, str, str, str, int]:
+        data = conversation.model_dump(mode="json")
+        snapshot = json.dumps(data, ensure_ascii=False)
+        return (
+            str(conversation.session_id),
+            snapshot,
+            data["title"],
+            data["created_at"],
+            data["updated_at"],
+            len(conversation.messages),
+        )
+
+    def save(self, conversation: SessionDetail) -> None:
+        self._save_row(self._serialize_snapshot(conversation))
 
     def delete(self, session_id: UUID) -> None:
         with closing(self._connect()) as connection, connection:
             connection.execute("DELETE FROM conversations WHERE session_id=?", (str(session_id),))
+
+    async def _run_locked_write(self, write_fn: Callable[[Any], None], payload: Any) -> None:
+        db_lock = get_db_lock(self.path)
+
+        async def _locked_write() -> None:
+            async with db_lock:
+                await asyncio.to_thread(write_fn, payload)
+
+        task: asyncio.Task[None] = asyncio.create_task(_locked_write())
+        self._bg_tasks.add(task)
+
+        def _on_done(done_task: asyncio.Task[None]) -> None:
+            self._bg_tasks.discard(done_task)
+            if not done_task.cancelled():
+                exc = done_task.exception()
+                if exc is not None:
+                    logger.warning("history_store_bg_write_failed err=%s", type(exc).__name__)
+
+        task.add_done_callback(_on_done)
+        await asyncio.shield(task)
+
+    async def save_async(self, conversation: SessionDetail) -> None:
+        immutable_snapshot = conversation.model_copy(deep=True)
+        await self._run_locked_write(self.save, immutable_snapshot)
+
+    async def delete_async(self, session_id: UUID) -> None:
+        await self._run_locked_write(self.delete, session_id)
+
+    async def flush(self) -> None:
+        if self._bg_tasks:
+            await asyncio.gather(*list(self._bg_tasks), return_exceptions=True)

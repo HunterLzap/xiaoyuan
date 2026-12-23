@@ -17,12 +17,14 @@ import secrets
 import socket
 import tempfile
 from time import monotonic
+from typing import Any
 from urllib.parse import urlsplit
 from uuid import uuid4
 
 from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
 import httpx
 
+from .api_requests import validate_outbound_url_async
 from .config import ROOT, Settings
 from .llm import ProviderError
 
@@ -94,27 +96,55 @@ def _compute_frame_signature(
     return f"{meta}#{img_sig}"
 
 
+def _decode_and_sign_image(b64: str, active_window: dict | None, focused_element: dict | None) -> tuple[bytes | None, str]:
+    raw_bytes: bytes | None = None
+    if b64:
+        with suppress(ValueError, TypeError):
+            raw_bytes = base64.b64decode(b64)
+    sig = _compute_frame_signature(raw_bytes, active_window, focused_element) if (raw_bytes or active_window or focused_element) else ""
+    return raw_bytes, sig
+
+
 _MUTATING_RPC_ACTIONS = frozenset({"gui_action", "open", "clipboard_set", "run_command"})
-
-
-def _compute_observation_id(active_window: dict | None, ui_elements: list[dict] | None) -> str:
-    win = active_window if isinstance(active_window, dict) else {}
-    app = str(win.get("app") or win.get("process") or "").strip().lower()
-    title = str(win.get("title") or "").strip().lower()
-    names = [str(e.get("name") or "")[:24] for e in (ui_elements or [])[:6] if isinstance(e, dict)]
-    raw = f"{app}|{title}|{len(ui_elements or [])}|{'/'.join(names)}"
-    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:12]
+MAX_OBSERVATIONS_PER_NODE = 3
 
 
 def normalize_control_mode(raw: str | None, default: str = "auto") -> str:
     mode = (raw or "").strip().lower()
     return mode if mode in DESKTOP_CONTROL_MODES else default
-SENSITIVE_PATH_PARTS = frozenset({".ssh", ".gnupg", ".aws", ".kube", "keychains"})
+
+
+SENSITIVE_PATH_PARTS = frozenset({".ssh", ".gnupg", ".aws", ".kube", "keychains", ".xiaoyuan"})
 SENSITIVE_FILENAMES = frozenset({
     ".env", "id_rsa", "id_ed25519", "id_ecdsa", "id_dsa", "desktop_nodes.json",
-    "assistant_state.sqlite3", "devices.json", "cookies", "login data",
+    "desktop_client.json", "assistant_state.sqlite3", "devices.json", "cookies", "login data",
 })
 SENSITIVE_SUFFIXES = (".pem", ".key", ".p12", ".pfx", ".keystore", ".jks")
+
+
+@dataclass(frozen=True)
+class ObservationSnapshot:
+    """Immutable screen observation cached on DesktopNodeConnection (max 3 per node)."""
+
+    observation_id: str
+    node_id: str
+    connection_generation: int
+    captured_at: str
+    active_window: dict[str, Any]
+    focused_element: dict[str, Any] | None
+    screen_width: int
+    screen_height: int
+    image_width: int
+    image_height: int
+    som_annotated: bool
+    privacy_guard_status: str
+    ui_elements: tuple[dict[str, Any], ...]
+
+    def find_element(self, element_index: int) -> dict[str, Any] | None:
+        for item in self.ui_elements:
+            if item.get("index") == element_index:
+                return dict(item)
+        return None
 
 
 def _utc_now() -> str:
@@ -165,8 +195,12 @@ class DesktopNodeConnection:
     last_rpc_at: float = 0.0
     paused: bool = False
     pause_event: asyncio.Event = field(default_factory=asyncio.Event)
+    connection_generation: int = 0
+    exec_epoch: int = 0
     _abort_seq: int = 0
     pending: dict[str, asyncio.Future] = field(default_factory=dict)
+    pending_actions: dict[str, str] = field(default_factory=dict)
+    observations: dict[str, ObservationSnapshot] = field(default_factory=dict)
     last_screenshot: dict | None = None
     last_som_screenshot: dict | None = None
     last_ui_elements: list[dict] = field(default_factory=list)
@@ -174,12 +208,57 @@ class DesktopNodeConnection:
     last_frame_sig: str = ""
     last_observation_id: str = ""
     last_observation_window: dict = field(default_factory=dict)
+    last_privacy_guard_status: str = "ok"
     last_gui_action_sig: str = ""
     repeat_no_change_count: int = 0
 
     def __post_init__(self) -> None:
         if not self.paused:
             self.pause_event.set()
+
+    def record_observation(self, snapshot: ObservationSnapshot) -> None:
+        if snapshot.observation_id in self.observations:
+            # Never silently overwrite an existing immutable observation snapshot.
+            unique_id = f"{snapshot.observation_id}_{uuid4().hex[:6]}"
+            snapshot = ObservationSnapshot(
+                observation_id=unique_id,
+                node_id=snapshot.node_id,
+                connection_generation=snapshot.connection_generation,
+                captured_at=snapshot.captured_at,
+                active_window=snapshot.active_window,
+                focused_element=snapshot.focused_element,
+                screen_width=snapshot.screen_width,
+                screen_height=snapshot.screen_height,
+                image_width=snapshot.image_width,
+                image_height=snapshot.image_height,
+                som_annotated=snapshot.som_annotated,
+                privacy_guard_status=snapshot.privacy_guard_status,
+                ui_elements=snapshot.ui_elements,
+            )
+        self.observations[snapshot.observation_id] = snapshot
+        while len(self.observations) > MAX_OBSERVATIONS_PER_NODE:
+            oldest_key = next(iter(self.observations))
+            self.observations.pop(oldest_key, None)
+        self.last_observation_id = snapshot.observation_id
+        self.last_privacy_guard_status = snapshot.privacy_guard_status
+
+    def get_observation(self, observation_id: str) -> ObservationSnapshot | None:
+        if not observation_id:
+            return None
+        return self.observations.get(observation_id)
+
+    def invalidate_observations(self) -> None:
+        self.observations.clear()
+        self.last_observation_id = ""
+        self.last_observation_window = {}
+        self.last_ui_elements.clear()
+
+    def bump_exec_epoch(self, minimum: int | None = None) -> int:
+        next_epoch = self.exec_epoch + 1
+        if minimum is not None:
+            next_epoch = max(next_epoch, int(minimum))
+        self.exec_epoch = next_epoch
+        return self.exec_epoch
 
     def set_paused(self, paused: bool) -> bool:
         self.paused = bool(paused)
@@ -223,10 +302,19 @@ class DesktopNodeConnection:
         if normalized == "confirm":
             self.confirm_active_since = monotonic()
         elif normalized == "off":
-            for future in list(self.pending.values()):
+            self.bump_exec_epoch()
+            for req_id, future in list(self.pending.items()):
                 if not future.done():
-                    future.set_exception(ProviderError(409, "desktop_control_off", "电脑操控已关闭。"))
+                    if self.pending_actions.get(req_id) in _MUTATING_RPC_ACTIONS:
+                        future.set_exception(ProviderError(
+                            502,
+                            "uncertain_outcome",
+                            "电脑操控在写操作执行期间被关闭，结果未知；请先观察屏幕确认状态，不要自动重试。",
+                        ))
+                    else:
+                        future.set_exception(ProviderError(409, "desktop_control_off", "电脑操控已关闭。"))
             self.pending.clear()
+            self.pending_actions.clear()
             # Unblock any RPC waiting inside wait_if_paused() so it sees control_mode == "off" instead of deadlocking.
             self.set_paused(False)
         return self.control_mode
@@ -245,31 +333,53 @@ class DesktopNodeConnection:
             "online": True,
             "control_mode": self.control_mode,
             "paused": self.paused,
+            "exec_epoch": self.exec_epoch,
+            "connection_generation": self.connection_generation,
             "connected_at": self.connected_at,
             "last_seen_at": self.last_seen_at,
             "has_screenshot": shot is not None,
             "screenshot_captured_at": shot.get("captured_at") if shot else None,
         }
 
-    async def rpc(self, action: str, params: dict | None = None, timeout: float = DESKTOP_RPC_TIMEOUT) -> dict:
+    async def rpc(
+        self,
+        action: str,
+        params: dict | None = None,
+        timeout: float = DESKTOP_RPC_TIMEOUT,
+        *,
+        expected_epoch: int | None = None,
+        expected_generation: int | None = None,
+    ) -> dict:
+        if expected_epoch is not None and self.paused:
+            raise ProviderError(409, "desktop_aborted", "电脑操控已暂停，操作未执行。")
         await self.wait_if_paused()
         self.check_idle_timeout()
         if self.control_mode == "off":
             raise ProviderError(409, "desktop_control_off", "电脑操控未开启，请先点击操控权限开关。")
+        if expected_generation is not None and self.connection_generation != expected_generation:
+            raise ProviderError(409, "screen_changed", "电脑节点连接已重建，原操作已作废，未执行。")
+        if expected_epoch is not None and (self.exec_epoch != expected_epoch or self.paused):
+            raise ProviderError(409, "desktop_aborted", "操控已中止或暂停，原操作未执行。")
         req_id = uuid4().hex
+        epoch = self.exec_epoch
+        gen = self.connection_generation
         loop = asyncio.get_running_loop()
         future: asyncio.Future = loop.create_future()
         self.pending[req_id] = future
+        self.pending_actions[req_id] = action
         try:
             await self.ws.send_json({
                 "type": "rpc_request",
                 "request_id": req_id,
                 "action": action,
                 "params": params or {},
+                "exec_epoch": epoch,
+                "connection_generation": gen,
             })
             result = await asyncio.wait_for(future, timeout=max(2.0, min(float(timeout), 45.0)))
         except TimeoutError:
             if action in _MUTATING_RPC_ACTIONS:
+                self.invalidate_observations()
                 msg = (
                     f"电脑节点 {self.name} 执行 {action} 超时，结果未知（可能已在目标电脑生效）。"
                     "禁止直接重发同一操作，请先调用 desktop_inspect_screen 核实当前画面后再决定是否补做。"
@@ -284,6 +394,7 @@ class DesktopNodeConnection:
             raise err from None
         except (WebSocketDisconnect, ConnectionError, RuntimeError):
             if action in _MUTATING_RPC_ACTIONS:
+                self.invalidate_observations()
                 msg = (
                     f"电脑节点 {self.name} 执行 {action} 期间连接中断，结果未知（可能已在目标电脑生效）。"
                     "禁止直接重发同一操作，请先调用 desktop_inspect_screen 核实当前画面后再决定是否补做。"
@@ -297,13 +408,18 @@ class DesktopNodeConnection:
             setattr(err, _ERROR_LOGGED, True)
             raise err from None
         except ProviderError as error:
+            if action in _MUTATING_RPC_ACTIONS and error.code in {"uncertain_outcome", "screen_changed"}:
+                self.invalidate_observations()
             self.hub.record_error(error.code, error.message, detail={"node_id": self.node_id, "action": action})
             setattr(error, _ERROR_LOGGED, True)
             raise
         finally:
             self.pending.pop(req_id, None)
+            self.pending_actions.pop(req_id, None)
         self.last_seen_at = _utc_now()
         self.last_rpc_at = monotonic()
+        if action in _MUTATING_RPC_ACTIONS:
+            self.invalidate_observations()
         return result if isinstance(result, dict) else {"value": result}
 
     def handle_message(self, message: dict) -> str | None:
@@ -313,12 +429,14 @@ class DesktopNodeConnection:
             return "pong"
         if kind == "pong":
             return None
-        if kind == "mode_state":
+        if kind in {"mode_state", "status"}:
             reported = normalize_control_mode(message.get("control_mode"), default="")
             if reported:
                 self.set_control_mode(reported)
                 if reported == "off":
                     self.hub._notify_mode_off(self, push_to_node=False)
+            if isinstance(message.get("exec_epoch"), int):
+                self.exec_epoch = max(self.exec_epoch, int(message["exec_epoch"]))
             if "paused" in message and self.control_mode != "off":
                 self.set_paused(bool(message.get("paused")))
             return None
@@ -327,16 +445,16 @@ class DesktopNodeConnection:
                 self.screen = message["screen"]
             if isinstance(message.get("capabilities"), list):
                 self.capabilities = [str(item) for item in message["capabilities"][:24]]
+            if isinstance(message.get("exec_epoch"), int):
+                self.exec_epoch = max(self.exec_epoch, int(message["exec_epoch"]))
             if "paused" in message:
                 self.set_paused(bool(message.get("paused")))
-            else:
-                self.set_paused(False)
             return None
         if kind == "approval_decision":
             approval_id = str(message.get("approval_id") or "").strip()
             decision = str(message.get("decision") or "").strip().lower()
-            if approval_id and decision in {"approve", "deny"}:
-                self.hub._dispatch_approval_decision(approval_id, decision)
+            if approval_id and decision in {"approve", "deny", "approve_desktop_lease"}:
+                self.hub._dispatch_approval_decision(approval_id, decision, source_node_id=self.node_id)
             return None
         if kind == "rpc_response":
             req_id = message.get("request_id")
@@ -352,21 +470,40 @@ class DesktopNodeConnection:
                 err: dict = raw_err if isinstance(raw_err, dict) else {}
                 code = str(err.get("code") or "desktop_rpc_failed")
                 msg = str(err.get("message") or "桌面节点执行失败。")
-                future.set_exception(ProviderError(502, code, msg))
+                status = 409 if code in {"screen_changed", "desktop_aborted", "self_approval_blocked"} else 502
+                exc = ProviderError(
+                    status,
+                    code,
+                    msg,
+                    partial_side_effect=bool(err.get("partial_side_effect")),
+                    completed_steps=int(err.get("completed_steps") or 0) if err.get("partial_side_effect") else 0,
+                    detail=dict(err["detail"]) if isinstance(err.get("detail"), dict) else None,
+                )
+                future.set_exception(exc)
         return None
 
     def close(self) -> None:
         self._abort_seq += 1
-        for future in self.pending.values():
+        self.bump_exec_epoch()
+        for req_id, future in list(self.pending.items()):
             if not future.done():
-                future.set_exception(ProviderError(409, "desktop_disconnected", "电脑节点已断开，操作未确认完成。"))
+                action = self.pending_actions.get(req_id, "")
+                if action in _MUTATING_RPC_ACTIONS:
+                    future.set_exception(ProviderError(
+                        502,
+                        "uncertain_outcome",
+                        f"电脑节点 {self.name} 执行 {action} 期间连接中断，结果未知（可能已在目标电脑生效）。"
+                        "禁止直接重发同一操作，请先调用 desktop_inspect_screen 核实当前画面后再决定是否补做。",
+                    ))
+                else:
+                    future.set_exception(ProviderError(409, "desktop_disconnected", "电脑节点已断开，操作未确认完成。"))
         self.pending.clear()
-        self.set_paused(False)
+        self.pending_actions.clear()
+        # Wake any waiter in wait_if_paused so it sees _abort_seq changed; do NOT clear self.paused.
+        self.pause_event.set()
         self.last_screenshot = None
         self.last_som_screenshot = None
-        self.last_ui_elements.clear()
-        self.last_observation_id = ""
-        self.last_observation_window = {}
+        self.invalidate_observations()
 
 
 _VISION_BRACKET_RE = re.compile(
@@ -404,8 +541,17 @@ def _extract_vision_screen_coords(
     return out
 
 
-def _ingest_screenshot_payload(conn: DesktopNodeConnection, raw_shot: dict) -> dict:
-    """Normalize a node screenshot payload and refresh cached UI tree & frames on conn."""
+def _ingest_screenshot_payload(
+    conn: DesktopNodeConnection,
+    raw_shot: dict,
+    *,
+    decoded_bytes: bytes | None = None,
+    frame_sig: str | None = None,
+) -> dict:
+    """Normalize a node screenshot payload and cache an immutable ObservationSnapshot on conn.
+
+    Preserves the desktop_node's single SoM element index table (never re-truncates or re-indexes).
+    """
     shot = raw_shot if isinstance(raw_shot, dict) else {}
     b64 = shot.get("image_base64") or ""
     mime = str(shot.get("mime_type") or "image/jpeg")
@@ -416,13 +562,18 @@ def _ingest_screenshot_payload(conn: DesktopNodeConnection, raw_shot: dict) -> d
     img_h = int(shot.get("image_height") or shot.get("height") or 0)
     scr_w = int(shot.get("screen_width") or conn.screen.get("width") or img_w or 0)
     scr_h = int(shot.get("screen_height") or conn.screen.get("height") or img_h or 0)
-    active_window = shot.get("active_window") or {}
+    active_window = dict(shot.get("active_window") or {}) if isinstance(shot.get("active_window"), dict) else {}
     raw_focused = shot.get("focused_element")
-    focused_element = raw_focused if isinstance(raw_focused, dict) else None
-    raw_ui = shot.get("ui_elements")
+    focused_element = dict(raw_focused) if isinstance(raw_focused, dict) else None
+    raw_ui = shot.get("ui_elements") if isinstance(shot.get("ui_elements"), list) else shot.get("elements")
     raw_elements: list = raw_ui if isinstance(raw_ui, list) else []
-    clean_elements: list[dict] = []
-    for elem in raw_elements[:70]:
+    clean_elements: list[dict[str, Any]] = []
+    seen_indices: set[int] = set()
+    has_explicit_indices = any(
+        isinstance(e, dict) and isinstance(e.get("index"), int) and not isinstance(e.get("index"), bool)
+        for e in raw_elements
+    )
+    for fallback_idx, elem in enumerate(raw_elements):
         if not isinstance(elem, dict):
             continue
         try:
@@ -430,8 +581,20 @@ def _ingest_screenshot_payload(conn: DesktopNodeConnection, raw_shot: dict) -> d
             cy = int(elem["y"])
         except (KeyError, TypeError, ValueError):
             continue
-        item = {
-            "index": len(clean_elements),
+        raw_idx = elem.get("index")
+        if isinstance(raw_idx, int) and not isinstance(raw_idx, bool):
+            elem_index = raw_idx
+        elif has_explicit_indices:
+            # Reject/skip malformed unindexed element when payload uses authoritative desktop indices.
+            continue
+        else:
+            elem_index = fallback_idx
+        if elem_index in seen_indices:
+            # Drop duplicate index so by_idx and find_element() always resolve the exact same element.
+            continue
+        seen_indices.add(elem_index)
+        item: dict[str, Any] = {
+            "index": elem_index,
             "role": str(elem.get("role") or "")[:32],
             "name": str(elem.get("name") or "")[:64],
             "value": str(elem.get("value") or "")[:60],
@@ -439,12 +602,14 @@ def _ingest_screenshot_payload(conn: DesktopNodeConnection, raw_shot: dict) -> d
             "y": cy,
             "focused": bool(elem.get("focused")),
         }
+        if elem.get("is_password"):
+            item["is_password"] = True
         if elem.get("width") is not None and elem.get("height") is not None:
             with suppress(TypeError, ValueError):
                 item["width"] = int(elem["width"])
                 item["height"] = int(elem["height"])
         clean_elements.append(item)
-    conn.last_ui_elements = clean_elements.copy()
+    conn.last_ui_elements = [dict(item) for item in clean_elements]
     conn.last_focused_element = dict(focused_element) if isinstance(focused_element, dict) else None
     model_elements = [
         {
@@ -457,34 +622,60 @@ def _ingest_screenshot_payload(conn: DesktopNodeConnection, raw_shot: dict) -> d
         for item in clean_elements
     ]
     captured_at = _utc_now()
-    raw_bytes: bytes | None = None
-    if b64:
-        with suppress(ValueError, TypeError):
-            raw_bytes = base64.b64decode(b64)
-            conn.last_screenshot = {
-                "bytes": raw_bytes,
-                "mime_type": mime,
-                "image_width": img_w,
-                "image_height": img_h,
-                "screen_width": scr_w,
-                "screen_height": scr_h,
-                "active_window": active_window,
-                "captured_at": captured_at,
-            }
+    if decoded_bytes is None and frame_sig is None:
+        raw_bytes, next_sig = _decode_and_sign_image(b64, active_window, focused_element)
+    else:
+        raw_bytes, next_sig = decoded_bytes, (frame_sig or "")
+    if raw_bytes is not None:
+        conn.last_screenshot = {
+            "bytes": raw_bytes,
+            "mime_type": mime,
+            "image_width": img_w,
+            "image_height": img_h,
+            "screen_width": scr_w,
+            "screen_height": scr_h,
+            "active_window": active_window,
+            "captured_at": captured_at,
+        }
     prev_sig = getattr(conn, "last_frame_sig", "") or ""
-    next_sig = _compute_frame_signature(raw_bytes, active_window, focused_element) if (raw_bytes or active_window or focused_element) else ""
     screen_changed: bool | None = (next_sig != prev_sig) if (prev_sig and next_sig) else None
     if next_sig:
         conn.last_frame_sig = next_sig
-    observation_id = _compute_observation_id(active_window, clean_elements)
-    conn.last_observation_id = observation_id
-    conn.last_observation_window = {
+    password_fields_redacted = int(shot.get("password_fields_redacted") or 0)
+    privacy_windows_redacted = int(shot.get("privacy_windows_redacted") or 0)
+    raw_pgs = str(shot.get("privacy_guard_status") or "").strip().lower()
+    if raw_pgs in {"ok", "redacted", "unavailable"}:
+        privacy_guard_status = raw_pgs
+    elif password_fields_redacted > 0 or privacy_windows_redacted > 0:
+        privacy_guard_status = "redacted"
+    else:
+        privacy_guard_status = "ok"
+    observation_id = str(shot.get("observation_id") or "").strip() or f"obs_{uuid4().hex[:16]}"
+    obs_window = {
         "app": str(active_window.get("app") or "").strip(),
         "process": str(active_window.get("process") or "").strip(),
         "title": str(active_window.get("title") or "").strip(),
-    } if isinstance(active_window, dict) else {}
-    password_fields_redacted = int(shot.get("password_fields_redacted") or 0)
-    privacy_windows_redacted = int(shot.get("privacy_windows_redacted") or 0)
+    }
+    conn.last_observation_window = obs_window
+    snapshot = ObservationSnapshot(
+        observation_id=observation_id,
+        node_id=conn.node_id,
+        connection_generation=int(getattr(conn, "connection_generation", 0) or 0),
+        captured_at=captured_at,
+        active_window=dict(obs_window),
+        focused_element=dict(focused_element) if focused_element is not None else None,
+        screen_width=scr_w,
+        screen_height=scr_h,
+        image_width=img_w,
+        image_height=img_h,
+        som_annotated=som_annotated,
+        privacy_guard_status=privacy_guard_status,
+        ui_elements=tuple(dict(item) for item in clean_elements),
+    )
+    if hasattr(conn, "record_observation"):
+        conn.record_observation(snapshot)
+    else:
+        conn.last_observation_id = observation_id
     vision_b64 = som_b64 or b64
     vision_mime = som_mime if som_b64 else mime
     if vision_b64:
@@ -496,6 +687,7 @@ def _ingest_screenshot_payload(conn: DesktopNodeConnection, raw_shot: dict) -> d
             "screen_height": scr_h,
             "som_annotated": som_annotated,
             "captured_at": captured_at,
+            "observation_id": observation_id,
         }
     else:
         conn.last_som_screenshot = None
@@ -503,6 +695,7 @@ def _ingest_screenshot_payload(conn: DesktopNodeConnection, raw_shot: dict) -> d
         "active_window": active_window,
         "focused_element": focused_element,
         "observation_id": observation_id,
+        "privacy_guard_status": privacy_guard_status,
         "screen": {"width": scr_w, "height": scr_h},
         "image": {"width": img_w, "height": img_h, "mime_type": mime},
         "captured_at": captured_at,
@@ -518,6 +711,17 @@ def _ingest_screenshot_payload(conn: DesktopNodeConnection, raw_shot: dict) -> d
     if password_fields_redacted > 0:
         out_ingested["password_fields_redacted"] = password_fields_redacted
     return out_ingested
+
+
+async def _ingest_screenshot_payload_async(conn: DesktopNodeConnection, raw_shot: dict) -> dict:
+    """Offload base64 decode & PIL thumbnail signature to a worker thread before updating conn."""
+    shot = raw_shot if isinstance(raw_shot, dict) else {}
+    b64 = shot.get("image_base64") or ""
+    active_window = shot.get("active_window") if isinstance(shot.get("active_window"), dict) else {}
+    raw_focused = shot.get("focused_element")
+    focused_element = raw_focused if isinstance(raw_focused, dict) else None
+    raw_bytes, frame_sig = await asyncio.to_thread(_decode_and_sign_image, b64, active_window, focused_element)
+    return _ingest_screenshot_payload(conn, shot, decoded_bytes=raw_bytes, frame_sig=frame_sig)
 
 
 class DesktopHub:
@@ -543,19 +747,23 @@ class DesktopHub:
         self.default_node_id: str = ""
         self.saved_nodes: dict[str, dict] = {}
         self.active: dict[str, DesktopNodeConnection] = {}
+        self._next_generation: int = 0
         self.last_error: str | None = None
         self.error_logger: Callable[..., None] | None = None
         self.on_mode_off: Callable[[str], None] | None = None
-        self.on_approval_decision: Callable[[str, str], Any] | None = None
+        self.on_approval_decision: Callable[..., Any] | None = None
         self._vision_client: httpx.AsyncClient | None = None
         self._load()
 
-    def _dispatch_approval_decision(self, approval_id: str, decision: str) -> None:
+    def _dispatch_approval_decision(self, approval_id: str, decision: str, *, source_node_id: str = "") -> None:
         cb = self.on_approval_decision
         if cb is None:
             return
         try:
-            res = cb(approval_id, decision)
+            try:
+                res = cb(approval_id, decision, source_node_id=source_node_id)
+            except TypeError:
+                res = cb(approval_id, decision)
             if asyncio.iscoroutine(res):
                 with suppress(RuntimeError):
                     asyncio.get_running_loop().create_task(res)
@@ -571,7 +779,7 @@ class DesktopHub:
         ttl_ms: int = 5500,
         node_id: str | None = None,
     ) -> int:
-        """Push a lightweight on-demand bubble below the top-center icon on active node(s)."""
+        """Push a lightweight on-demand bubble to the targeted node (never broadcasts if target offline)."""
         clean_text = (text or "").strip()[:280]
         if not clean_text and kind != "confirm":
             return 0
@@ -582,7 +790,13 @@ class DesktopHub:
             "approval_id": str(approval_id or "").strip(),
             "ttl_ms": max(1500, min(int(ttl_ms), 30000)),
         }
-        targets = [self.active[node_id]] if (node_id and node_id in self.active) else list(self.active.values())
+        if node_id:
+            target = self.active.get(node_id)
+            if target is None:
+                return 0
+            targets = [target]
+        else:
+            targets = list(self.active.values())
         sent = 0
         for conn in targets:
             with suppress(Exception):
@@ -591,9 +805,15 @@ class DesktopHub:
         return sent
 
     async def clear_bubble(self, *, approval_id: str = "", node_id: str | None = None) -> int:
-        """Dismiss any active bubble on connected desktop node(s)."""
+        """Dismiss any active bubble on the targeted node (never broadcasts if target offline)."""
         payload = {"type": "bubble_clear", "approval_id": str(approval_id or "").strip()}
-        targets = [self.active[node_id]] if (node_id and node_id in self.active) else list(self.active.values())
+        if node_id:
+            target = self.active.get(node_id)
+            if target is None:
+                return 0
+            targets = [target]
+        else:
+            targets = list(self.active.values())
         sent = 0
         for conn in targets:
             with suppress(Exception):
@@ -833,19 +1053,35 @@ class DesktopHub:
 
     async def set_paused(self, paused: bool, node_id: str | None = None) -> dict:
         conn = self.resolve_node(node_id)
-        state = conn.set_paused(paused)
-        with suppress(Exception):
-            await conn.ws.send_json({"type": "pause_state", "paused": state})
-        return {"ok": True, "node_id": conn.node_id, "paused": state}
+        desired = bool(paused)
+        if desired:
+            conn.bump_exec_epoch()
+            conn.set_paused(True)
+        try:
+            await conn.ws.send_json({
+                "type": "pause_state",
+                "paused": desired,
+                "exec_epoch": conn.exec_epoch,
+                "connection_generation": conn.connection_generation,
+            })
+        except Exception as exc:
+            msg = f"无法将{'暂停' if desired else '恢复'}指令送达电脑节点 {conn.name}，请在本机双击 Esc 或点击托盘暂停。"
+            self.record_error("desktop_pause_failed", msg, detail={"node_id": conn.node_id, "err": type(exc).__name__})
+            raise ProviderError(502, "desktop_pause_failed", msg) from None
+        state = conn.set_paused(desired)
+        return {
+            "ok": True,
+            "node_id": conn.node_id,
+            "paused": state,
+            "exec_epoch": conn.exec_epoch,
+            "connection_generation": conn.connection_generation,
+        }
 
     def check_sensitive_guardrail(self, *, target: str = "", node_id: str | None = None) -> str:
         app_name = ""
         title = ""
         if self.active:
-            try:
-                conn = self.resolve_node(node_id)
-            except ProviderError:
-                conn = next(iter(self.active.values()))
+            conn = self.resolve_node(node_id)
             win_getter = getattr(conn, "active_window_info", None)
             win = win_getter() if callable(win_getter) else {}
             if isinstance(win, dict):
@@ -853,60 +1089,211 @@ class DesktopHub:
                 title = str(win.get("title") or "")
         return match_sensitive_app(app_name=app_name, window_title=title, target=target)
 
-    def action_context(self, *, node_id: str | None = None, element_index: int | None = None) -> dict:
-        """Return active window, OS, focused element, and optional matched UI element label/role for risk checks."""
-        ctx: dict = {
+    def action_context(
+        self,
+        *,
+        node_id: str | None = None,
+        element_index: int | None = None,
+        step_indices: list[int] | None = None,
+        observation_id: str | None = None,
+    ) -> dict:
+        """Return node metadata, active window, focused element, and matched UI elements for risk checks."""
+        ctx: dict[str, Any] = {
+            "node_id": "",
+            "connection_generation": 0,
+            "observation_id": "",
             "active_window": {},
             "focused_element": None,
             "os_name": "",
             "element_label": "",
             "element_role": "",
+            "element_rect": None,
+            "step_elements": {},
         }
         if not self.active:
             return ctx
-        try:
-            conn = self.resolve_node(node_id)
-        except ProviderError:
-            conn = next(iter(self.active.values()))
+        conn = self.resolve_node(node_id)
+        ctx["node_id"] = str(getattr(conn, "node_id", "") or "")
+        ctx["connection_generation"] = int(getattr(conn, "connection_generation", 0) or 0)
         ctx["os_name"] = str(getattr(conn, "os_name", "") or "")
-        win_getter = getattr(conn, "active_window_info", None)
-        win = win_getter() if callable(win_getter) else {}
-        if isinstance(win, dict):
-            ctx["active_window"] = dict(win)
-        foc = getattr(conn, "last_focused_element", None)
-        if isinstance(foc, dict):
-            ctx["focused_element"] = dict(foc)
+        obs: ObservationSnapshot | None = None
+        req_obs_id = (observation_id or "").strip()
+        if req_obs_id and hasattr(conn, "get_observation"):
+            obs = conn.get_observation(req_obs_id)
+        elif getattr(conn, "last_observation_id", "") and hasattr(conn, "get_observation"):
+            obs = conn.get_observation(conn.last_observation_id)
+        if obs is not None:
+            ctx["observation_id"] = obs.observation_id
+            ctx["active_window"] = dict(obs.active_window)
+            ctx["focused_element"] = dict(obs.focused_element) if isinstance(obs.focused_element, dict) else None
+        else:
+            ctx["observation_id"] = str(getattr(conn, "last_observation_id", "") or "")
+            win_getter = getattr(conn, "active_window_info", None)
+            win = win_getter() if callable(win_getter) else {}
+            if isinstance(win, dict):
+                ctx["active_window"] = dict(win)
+            foc = getattr(conn, "last_focused_element", None)
+            if isinstance(foc, dict):
+                ctx["focused_element"] = dict(foc)
+
+        wanted_indices: list[int] = []
         if element_index is not None:
-            elements = getattr(conn, "last_ui_elements", None)
-            if not isinstance(elements, list) or not elements:
-                shot = getattr(conn, "last_screenshot", None)
-                elements = shot.get("ui_elements") if isinstance(shot, dict) else None
-            if isinstance(elements, list):
-                for el in elements:
-                    if isinstance(el, dict) and el.get("index") == element_index:
-                        ctx["element_label"] = str(
-                            el.get("name") or el.get("title") or el.get("value") or el.get("description") or ""
-                        ).strip()
-                        ctx["element_role"] = str(el.get("role") or el.get("control_type") or "").strip()
-                        break
+            wanted_indices.append(int(element_index))
+        if step_indices:
+            for idx in step_indices:
+                if isinstance(idx, int) and idx not in wanted_indices:
+                    wanted_indices.append(idx)
+
+        if wanted_indices:
+            elements: list[dict[str, Any]] | tuple[dict[str, Any], ...] | None = None
+            if obs is not None:
+                elements = obs.ui_elements
+            else:
+                elements = getattr(conn, "last_ui_elements", None)
+                if not isinstance(elements, list) or not elements:
+                    shot = getattr(conn, "last_screenshot", None)
+                    elements = shot.get("ui_elements") if isinstance(shot, dict) else None
+            if isinstance(elements, (list, tuple)):
+                by_idx = {
+                    int(el["index"]): dict(el)
+                    for el in elements
+                    if isinstance(el, dict) and isinstance(el.get("index"), int)
+                }
+                for idx in wanted_indices:
+                    matched = by_idx.get(idx)
+                    if matched is not None:
+                        ctx["step_elements"][idx] = matched
+                if element_index is not None and int(element_index) in by_idx:
+                    el = by_idx[int(element_index)]
+                    ctx["element_label"] = str(
+                        el.get("name") or el.get("title") or el.get("value") or el.get("description") or ""
+                    ).strip()
+                    ctx["element_role"] = str(el.get("role") or el.get("control_type") or "").strip()
+                    if el.get("x") is not None and el.get("y") is not None:
+                        rect: dict[str, int] = {"x": int(el["x"]), "y": int(el["y"])}
+                        if el.get("width") is not None and el.get("height") is not None:
+                            rect["width"] = int(el["width"])
+                            rect["height"] = int(el["height"])
+                        ctx["element_rect"] = rect
         return ctx
+
+    async def stop_control(self, node_id: str | None = None) -> dict[str, Any]:
+        """Explicitly abort active/queued desktop operations and report delivery truthfully."""
+        if node_id:
+            conn = self.active.get(node_id)
+            if conn is None:
+                return {
+                    "ok": True,
+                    "stopped": False,
+                    "aborted_nodes": 0,
+                    "failed_nodes": 1,
+                    "message": f"未确认送达停止指令：节点 {node_id} 当前离线，请在本机双击 Esc 或点击托盘暂停。",
+                }
+            targets = [conn]
+        else:
+            targets = list(self.active.values())
+        if not targets:
+            return {
+                "ok": True,
+                "stopped": False,
+                "aborted_nodes": 0,
+                "failed_nodes": 0,
+                "message": "当前没有在线的电脑节点，如本机仍在执行请双击 Esc 或点击托盘暂停。",
+            }
+        aborted_nodes = 0
+        failed_nodes = 0
+        for conn in targets:
+            if hasattr(conn, "_abort_seq"):
+                conn._abort_seq += 1
+            if hasattr(conn, "bump_exec_epoch"):
+                conn.bump_exec_epoch()
+            pending_actions = getattr(conn, "pending_actions", {}) or {}
+            mutated_in_flight = False
+            for req_id, future in list(conn.pending.items()):
+                if not future.done():
+                    act = pending_actions.get(req_id, "")
+                    if act in _MUTATING_RPC_ACTIONS:
+                        mutated_in_flight = True
+                        future.set_exception(ProviderError(
+                            409,
+                            "uncertain_outcome",
+                            f"用户中止时写操作 {act} 已在途发送，结果未知（可能已在目标电脑生效）。"
+                            "禁止直接重发同一操作，请先调用 desktop_inspect_screen 核实当前画面。",
+                        ))
+                    else:
+                        future.set_exception(ProviderError(409, "desktop_aborted", "用户已中止当前电脑操作。"))
+            conn.pending.clear()
+            if hasattr(conn, "pending_actions"):
+                conn.pending_actions.clear()
+            if mutated_in_flight and hasattr(conn, "invalidate_observations"):
+                conn.invalidate_observations()
+            if hasattr(conn, "pause_event"):
+                conn.pause_event.set()
+            try:
+                await conn.ws.send_json({
+                    "type": "abort",
+                    "exec_epoch": getattr(conn, "exec_epoch", 0),
+                    "connection_generation": getattr(conn, "connection_generation", 0),
+                })
+                aborted_nodes += 1
+            except Exception as exc:
+                failed_nodes += 1
+                self.record_error(
+                    "desktop_abort_failed",
+                    f"停止指令未送达节点 {conn.name}",
+                    detail={"node_id": conn.node_id, "err": type(exc).__name__},
+                )
+        stopped = aborted_nodes > 0 and failed_nodes == 0
+        return {
+            "ok": True,
+            "stopped": stopped,
+            "aborted_nodes": aborted_nodes,
+            "failed_nodes": failed_nodes,
+            "message": (
+                "已向桌面节点送达停止指令。"
+                if stopped else
+                "未能确认所有电脑节点已收到停止指令，请在本机双击 Esc 或点击托盘暂停。"
+            ),
+        }
 
     async def abort_all(self) -> int:
         aborted = 0
         for conn in list(self.active.values()):
-            # Bump abort sequence and fail pending futures BEFORE waking pause_event so a paused
-            # RPC raises desktop_aborted instead of proceeding to send a stray click.
+            # Bump abort sequence and exec_epoch and fail pending futures BEFORE waking pause_event
+            # so a paused RPC raises desktop_aborted instead of proceeding to send a stray click.
             if hasattr(conn, "_abort_seq"):
                 conn._abort_seq += 1
-            for future in list(conn.pending.values()):
+            if hasattr(conn, "bump_exec_epoch"):
+                conn.bump_exec_epoch()
+            pending_actions = getattr(conn, "pending_actions", {}) or {}
+            mutated_in_flight = False
+            for req_id, future in list(conn.pending.items()):
                 if not future.done():
-                    future.set_exception(ProviderError(409, "desktop_aborted", "用户已中止当前电脑操作。"))
+                    act = pending_actions.get(req_id, "")
+                    if act in _MUTATING_RPC_ACTIONS:
+                        mutated_in_flight = True
+                        future.set_exception(ProviderError(
+                            409,
+                            "uncertain_outcome",
+                            f"用户中止时写操作 {act} 已在途发送，结果未知（可能已在目标电脑生效）。"
+                            "禁止直接重发同一操作，请先调用 desktop_inspect_screen 核实当前画面。",
+                        ))
+                    else:
+                        future.set_exception(ProviderError(409, "desktop_aborted", "用户已中止当前电脑操作。"))
                     aborted += 1
             conn.pending.clear()
-            if hasattr(conn, "set_paused"):
-                conn.set_paused(False)
+            if hasattr(conn, "pending_actions"):
+                conn.pending_actions.clear()
+            if mutated_in_flight and hasattr(conn, "invalidate_observations"):
+                conn.invalidate_observations()
+            if hasattr(conn, "pause_event"):
+                conn.pause_event.set()
             with suppress(Exception):
-                await conn.ws.send_json({"type": "abort"})
+                await conn.ws.send_json({
+                    "type": "abort",
+                    "exec_epoch": getattr(conn, "exec_epoch", 0),
+                    "connection_generation": getattr(conn, "connection_generation", 0),
+                })
                 aborted += 1
         return aborted
 
@@ -927,6 +1314,13 @@ class DesktopHub:
         ingested.pop("_vision_mime", None)
         return ingested
 
+    async def ingest_after_screenshot_async(self, conn: DesktopNodeConnection, raw_shot: dict) -> dict:
+        """Async version offloading image decode/resize to worker thread."""
+        ingested = await _ingest_screenshot_payload_async(conn, raw_shot)
+        ingested.pop("_vision_b64", None)
+        ingested.pop("_vision_mime", None)
+        return ingested
+
     async def inspect_screen(
         self,
         node_id: str | None = None,
@@ -940,7 +1334,7 @@ class DesktopHub:
             {"max_width": 1024, "max_height": 640, "quality": 65, "som": include_som},
             timeout=25.0,
         )
-        ingested = _ingest_screenshot_payload(conn, shot)
+        ingested = await _ingest_screenshot_payload_async(conn, shot)
         vision_b64 = ingested.pop("_vision_b64", "")
         vision_mime = ingested.pop("_vision_mime", "image/jpeg")
         clean_elements = ingested.pop("ui_elements", [])
@@ -976,7 +1370,7 @@ class DesktopHub:
 
     def _get_vision_client(self) -> httpx.AsyncClient:
         if self._vision_client is None or self._vision_client.is_closed:
-            self._vision_client = httpx.AsyncClient(timeout=25.0, trust_env=False)
+            self._vision_client = httpx.AsyncClient(timeout=25.0, trust_env=False, follow_redirects=False)
         return self._vision_client
 
     async def _analyze_screenshot(
@@ -1027,6 +1421,10 @@ class DesktopHub:
             "temperature": 0.1,
         }
         try:
+            await validate_outbound_url_async(
+                f"{base_url}/chat/completions",
+                public_mode=bool(getattr(settings, "public_origin", "")),
+            )
             client = self._get_vision_client()
             resp = await client.post(
                 f"{base_url}/chat/completions",
@@ -1073,30 +1471,89 @@ class DesktopHub:
             model = configured_model or (getattr(settings, "model", "") or "").strip()
         return default_coord_space_for_model(model)
 
+    def resolve_observation(
+        self,
+        conn: DesktopNodeConnection,
+        observation_id: str | None,
+        *,
+        required: bool = False,
+    ) -> ObservationSnapshot | None:
+        clean_id = (observation_id or "").strip()
+        current_id = str(getattr(conn, "last_observation_id", "") or "").strip()
+        if not clean_id:
+            if required:
+                raise ProviderError(
+                    409,
+                    "screen_changed",
+                    "缺少当前画面对应的 observation_id，请先调用 desktop_inspect_screen 获取最新画面再操作。",
+                )
+            return None
+        if not current_id or clean_id != current_id:
+            raise ProviderError(
+                409,
+                "screen_changed",
+                "屏幕画面已变化，原 observation_id 已失效；请重新调用 desktop_inspect_screen 确认最新界面。",
+            )
+        snap = conn.get_observation(clean_id) if hasattr(conn, "get_observation") else None
+        if snap is None:
+            raise ProviderError(
+                409,
+                "screen_changed",
+                "目标观察快照已失效，请重新调用 desktop_inspect_screen 确认最新界面。",
+            )
+        return snap
+
     def convert_coordinates(
-        self, conn: DesktopNodeConnection, x: int | None, y: int | None, coord_space: str = "image",
+        self,
+        conn: DesktopNodeConnection,
+        x: int | None,
+        y: int | None,
+        coord_space: str = "image",
+        *,
+        observation: ObservationSnapshot | None = None,
     ) -> tuple[int | None, int | None]:
         if x is None or y is None or coord_space == "screen":
             return x, y
-        shot = conn.last_screenshot or {}
-        img_w = shot.get("image_width") or 0
-        img_h = shot.get("image_height") or 0
-        scr_w = shot.get("screen_width") or conn.screen.get("width") or 0
-        scr_h = shot.get("screen_height") or conn.screen.get("height") or 0
+        if observation is not None:
+            img_w = observation.image_width
+            img_h = observation.image_height
+            scr_w = observation.screen_width or conn.screen.get("width") or 0
+            scr_h = observation.screen_height or conn.screen.get("height") or 0
+        else:
+            shot = conn.last_screenshot or {}
+            img_w = shot.get("image_width") or 0
+            img_h = shot.get("image_height") or 0
+            scr_w = shot.get("screen_width") or conn.screen.get("width") or 0
+            scr_h = shot.get("screen_height") or conn.screen.get("height") or 0
         if coord_space == "norm1000" and scr_w > 0 and scr_h > 0:
             return round(x * scr_w / 1000.0), round(y * scr_h / 1000.0)
         if img_w > 0 and img_h > 0 and scr_w > 0 and scr_h > 0:
             return round(x * scr_w / img_w), round(y * scr_h / img_h)
         return x, y
 
-    def resolve_ui_element(self, conn: DesktopNodeConnection, element_index: int) -> tuple[int, int, dict]:
+    def resolve_ui_element(
+        self,
+        conn: DesktopNodeConnection,
+        element_index: int,
+        *,
+        observation_id: str | None = None,
+    ) -> tuple[int, int, dict]:
+        if observation_id is not None:
+            snap = self.resolve_observation(conn, observation_id, required=True)
+            assert snap is not None
+            if not snap.ui_elements:
+                raise ProviderError(422, "ui_tree_empty", "当前观察未包含控件树，请改用坐标或重新调用 desktop_inspect_screen。")
+            matched = snap.find_element(element_index)
+            if matched is None:
+                raise ProviderError(422, "invalid_element_index", f"控件索引 element_index={element_index} 在当前观察中不存在。")
+            return int(matched["x"]), int(matched["y"]), matched
         elements = conn.last_ui_elements or []
         if not elements:
             raise ProviderError(422, "ui_tree_empty", "尚未获取当前窗口控件树或应用未导出控件，请改用坐标或重新调用 desktop_inspect_screen。")
-        if element_index < 0 or element_index >= len(elements):
-            raise ProviderError(422, "invalid_element_index", f"控件索引 element_index={element_index} 超出当前范围（0..{len(elements) - 1}）。")
-        elem = elements[element_index]
-        return int(elem["x"]), int(elem["y"]), elem
+        for elem in elements:
+            if isinstance(elem, dict) and elem.get("index") == element_index:
+                return int(elem["x"]), int(elem["y"]), dict(elem)
+        raise ProviderError(422, "invalid_element_index", f"控件索引 element_index={element_index} 超出当前范围。")
 
     def mount_routes(self, gateway_app: FastAPI) -> None:
         @gateway_app.websocket("/desktop/v1/")
@@ -1136,16 +1593,22 @@ class DesktopHub:
                 except (TypeError, ValueError):
                     idle_timeout = DESKTOP_CONFIRM_IDLE_SECONDS
                 paused = bool(hello.get("paused", False)) if control_mode != "off" else False
-                conn = DesktopNodeConnection(
-                    ws=ws, hub=self, node_id=node_id, name=name,
-                    os_name=os_name, hostname=hostname, arch=arch,
-                    capabilities=caps, screen=screen,
-                    control_mode=control_mode, idle_timeout_seconds=idle_timeout,
-                    paused=paused,
-                )
+                reported_epoch = int(hello.get("exec_epoch") or 0) if isinstance(hello.get("exec_epoch"), int) else 0
                 old_conn: DesktopNodeConnection | None = None
                 async with self.lock:
+                    self._next_generation += 1
+                    gen = self._next_generation
                     old_conn = self.active.get(node_id)
+                    base_epoch = max(reported_epoch, (old_conn.exec_epoch + 1) if old_conn is not None else 0)
+                    conn = DesktopNodeConnection(
+                        ws=ws, hub=self, node_id=node_id, name=name,
+                        os_name=os_name, hostname=hostname, arch=arch,
+                        capabilities=caps, screen=screen,
+                        control_mode=control_mode, idle_timeout_seconds=idle_timeout,
+                        paused=paused,
+                        connection_generation=gen,
+                        exec_epoch=base_epoch,
+                    )
                     self.active[node_id] = conn
                     self.saved_nodes[node_id] = {
                         "node_id": node_id,
@@ -1170,6 +1633,8 @@ class DesktopHub:
                     "type": "welcome",
                     "node_id": node_id,
                     "default_node_id": self.default_node_id,
+                    "connection_generation": conn.connection_generation,
+                    "exec_epoch": conn.exec_epoch,
                     "server_time": _utc_now(),
                 })
                 logger.info("desktop_node_connected node_id=%s os=%s name=%s", node_id, os_name, name)
@@ -1333,6 +1798,16 @@ def _bailian_planner_copy(config: Settings, model_name: str) -> Settings:
     })
 
 
+def _same_url_origin(url_a: str, url_b: str) -> bool:
+    pa = urlsplit((url_a or "").strip())
+    pb = urlsplit((url_b or "").strip())
+    if not pa.scheme or not pa.hostname or not pb.scheme or not pb.hostname:
+        return False
+    port_a = pa.port or (443 if pa.scheme.lower() == "https" else 80 if pa.scheme.lower() == "http" else None)
+    port_b = pb.port or (443 if pb.scheme.lower() == "https" else 80 if pb.scheme.lower() == "http" else None)
+    return (pa.scheme.lower(), pa.hostname.lower(), port_a) == (pb.scheme.lower(), pb.hostname.lower(), port_b)
+
+
 def build_desktop_planner_config(config: Settings) -> Settings | None:
     """Returns OpenAI-compatible multimodal/text-model Settings for desktop control, or None to keep default."""
     planner = (getattr(config, "desktop_planner_model", "") or "").strip()
@@ -1340,9 +1815,13 @@ def build_desktop_planner_config(config: Settings) -> Settings | None:
     if custom_base_url and planner:
         from pydantic import SecretStr
         is_local_custom = _is_loopback_base_url(custom_base_url)
-        key = config.api_key if config.api_key.get_secret_value().strip() else (
-            SecretStr("local-gateway") if is_local_custom else config.api_key
-        )
+        # Never inherit the main text API key across different URL origins!
+        if _same_url_origin(custom_base_url, config.base_url) and config.api_key.get_secret_value().strip():
+            key = config.api_key
+        elif is_local_custom:
+            key = SecretStr("local-gateway")
+        else:
+            key = SecretStr("")
         return config.model_copy(update={
             "voice_mode": "pipeline",
             "provider": "magpie" if is_local_custom else (config.provider or "custom"),

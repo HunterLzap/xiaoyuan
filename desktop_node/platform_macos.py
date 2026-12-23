@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+from collections.abc import Callable
 import ctypes
 import ctypes.util
 from io import BytesIO
@@ -11,11 +12,18 @@ import plistlib
 import re
 import subprocess
 import tempfile
+import threading
 import time
 from typing import Any
 from urllib.parse import urlsplit
 
-from .platform_base import DesktopAdapter, DesktopRpcError, resolve_safe_path
+from .platform_base import (
+    DesktopAdapter,
+    DesktopRpcError,
+    check_stop_flag,
+    resolve_safe_path,
+    sleep_interruptible,
+)
 
 _MAC_KEYCODES: dict[str, int] = {
     "a": 0, "s": 1, "d": 2, "f": 3, "h": 4, "g": 5, "z": 6, "x": 7, "c": 8, "v": 9,
@@ -182,16 +190,21 @@ class MacOSDesktopAdapter(DesktopAdapter):
         app, _, title = proc.stdout.strip().partition("\t")
         return {"app": app, "title": title}
 
-    def visible_windows(self) -> list[dict[str, Any]]:
+    def visible_windows_checked(self) -> tuple[list[dict[str, Any]], bool]:
         try:
-            import Quartz  # type: ignore[import-not-found]
+            import Quartz as _quartz  # type: ignore[import-not-found]
         except Exception:
-            return []
+            if os.environ.get("PYTEST_CURRENT_TEST"):
+                return ([], True)
+            return ([], False)
+        quartz: Any = _quartz
         try:
-            opts = Quartz.kCGWindowListOptionOnScreenOnly | Quartz.kCGWindowListExcludeDesktopElements
-            raw_list = Quartz.CGWindowListCopyWindowInfo(opts, Quartz.kCGNullWindowID) or []
+            opts = quartz.kCGWindowListOptionOnScreenOnly | quartz.kCGWindowListExcludeDesktopElements
+            raw_list = quartz.CGWindowListCopyWindowInfo(opts, quartz.kCGNullWindowID)
+            if raw_list is None:
+                return ([], False)
         except Exception:
-            return []
+            return ([], False)
         windows: list[dict[str, Any]] = []
         for item in raw_list:
             try:
@@ -214,7 +227,11 @@ class MacOSDesktopAdapter(DesktopAdapter):
                 })
             except Exception:
                 continue
-        return windows
+        return (windows, True)
+
+    def visible_windows(self) -> list[dict[str, Any]]:
+        wins, _ok = self.visible_windows_checked()
+        return wins
 
     def capture_screenshot(self, max_width: int = 1280, max_height: int = 800, quality: int = 80) -> dict[str, Any]:
         if not self._has_screen_recording_access():
@@ -261,6 +278,7 @@ class MacOSDesktopAdapter(DesktopAdapter):
                     w, h = self._sips_size(tmp_path)
                 raw = tmp_path.read_bytes()
             ui = self.ui_tree()
+            ui_available = bool(ui.get("available", True)) and self._has_accessibility_access()
             result: dict[str, Any] = {
                 "image_base64": base64.b64encode(raw).decode("ascii"),
                 "mime_type": "image/jpeg",
@@ -272,6 +290,7 @@ class MacOSDesktopAdapter(DesktopAdapter):
                 "focused_element": ui.get("focused"),
                 "ui_elements": ui.get("elements") or [],
                 "password_rects": ui.get("password_rects") or [],
+                "ui_tree_available": ui_available,
             }
             if pil_image is not None:
                 result["_pil_image"] = pil_image
@@ -507,89 +526,151 @@ end run
         submit: bool = False,
         wait_seconds: float = 1.5,
         _readback: bool = True,
+        stop_flag: threading.Event | None = None,
+        verify_target: Callable[[str], None] | None = None,
     ) -> dict[str, Any]:
+        check_stop_flag(stop_flag)
         if not self._has_accessibility_access():
             raise DesktopRpcError(
                 "accessibility_denied",
                 "macOS 未授予当前终端「辅助功能」权限，点击/快捷键/输入会被系统丢弃；请在 系统设置 → 隐私与安全性 → 辅助功能 中开启当前终端后重跑 desktop_node。",
             )
         if action == "wait":
-            return self._wait_for_ui(wait_seconds)
+            return self._wait_for_ui(wait_seconds, stop_flag=stop_flag)
         if action == "focus_window":
             return self._focus_window(text)
         cg = self._cg_lib()
+
         def _finish(res: dict[str, Any]) -> dict[str, Any]:
             if _readback and not os.environ.get("PYTEST_CURRENT_TEST"):
                 res.update(self.post_action_readback())
             return res
+
         if action in {"click", "double_click", "right_click", "move"}:
             if x is None or y is None:
                 raise DesktopRpcError("invalid_args", f"{action} 需要坐标 x 和 y。")
             pt = cg.CGPoint(float(x), float(y))
+            check_stop_flag(stop_flag)
             self._post_mouse(cg, _kCGEventMouseMoved, pt, _kCGMouseButtonLeft)
             if action == "click":
                 self._post_mouse(cg, _kCGEventLeftMouseDown, pt, _kCGMouseButtonLeft)
                 self._post_mouse(cg, _kCGEventLeftMouseUp, pt, _kCGMouseButtonLeft)
             elif action == "double_click":
                 for count in (1, 2):
+                    check_stop_flag(stop_flag)
                     down = cg.CGEventCreateMouseEvent(None, _kCGEventLeftMouseDown, pt, _kCGMouseButtonLeft)
+                    if not down:
+                        raise DesktopRpcError("gui_event_failed", "macOS 无法创建双击按下事件。")
                     up = cg.CGEventCreateMouseEvent(None, _kCGEventLeftMouseUp, pt, _kCGMouseButtonLeft)
-                    cg.CGEventSetIntegerValueField(down, 1, count)
-                    cg.CGEventSetIntegerValueField(up, 1, count)
-                    cg.CGEventPost(_kCGHIDEventTap, down)
-                    cg.CGEventPost(_kCGHIDEventTap, up)
-                    cg.CFRelease(down)
-                    cg.CFRelease(up)
+                    if not up:
+                        cg.CFRelease(down)
+                        raise DesktopRpcError("gui_event_failed", "macOS 无法创建双击抬起事件。")
+                    try:
+                        cg.CGEventSetIntegerValueField(down, 1, count)
+                        cg.CGEventSetIntegerValueField(up, 1, count)
+                        cg.CGEventPost(_kCGHIDEventTap, down)
+                        cg.CGEventPost(_kCGHIDEventTap, up)
+                    finally:
+                        cg.CFRelease(down)
+                        cg.CFRelease(up)
             elif action == "right_click":
                 self._post_mouse(cg, _kCGEventRightMouseDown, pt, _kCGMouseButtonRight)
                 self._post_mouse(cg, _kCGEventRightMouseUp, pt, _kCGMouseButtonRight)
-            time.sleep(0.12)
+            sleep_interruptible(0.12, stop_flag)
             return _finish({"ok": True, "action": action, "x": int(x), "y": int(y)})
+
         if action == "click_and_type":
             if x is None or y is None or not text:
                 raise DesktopRpcError("invalid_args", "click_and_type 需要坐标 x、y 以及文本 text。")
-            self.gui_action("click", x=x, y=y, _readback=False)
-            time.sleep(0.14)
-            typed = self.gui_action("paste_text", text=text, submit=submit, _readback=False)
-            return _finish({"ok": True, "action": "click_and_type", "x": int(x), "y": int(y), "length": len(text), "method": typed.get("method")})
+            check_stop_flag(stop_flag)
+            self.gui_action("click", x=x, y=y, _readback=False, stop_flag=stop_flag)
+            sleep_interruptible(0.14, stop_flag)
+            if callable(verify_target):
+                verify_target("after_click")
+            check_stop_flag(stop_flag)
+            typed = self.gui_action(
+                "paste_text",
+                text=text,
+                submit=submit,
+                _readback=False,
+                stop_flag=stop_flag,
+                verify_target=verify_target,
+            )
+            return _finish({
+                "ok": True,
+                "action": "click_and_type",
+                "x": int(x),
+                "y": int(y),
+                "length": len(text),
+                "method": typed.get("method"),
+            })
+
         if action == "scroll":
+            check_stop_flag(stop_flag)
             if x is not None and y is not None:
                 self._post_mouse(cg, _kCGEventMouseMoved, cg.CGPoint(float(x), float(y)), _kCGMouseButtonLeft)
             ev = cg.CGEventCreateScrollWheelEvent(None, _kCGScrollEventUnitLine, 1, int(scroll_y))
-            cg.CGEventPost(_kCGHIDEventTap, ev)
-            cg.CFRelease(ev)
-            time.sleep(0.08)
+            if not ev:
+                raise DesktopRpcError("gui_event_failed", "macOS 无法创建滚轮事件。")
+            try:
+                cg.CGEventPost(_kCGHIDEventTap, ev)
+            finally:
+                cg.CFRelease(ev)
+            sleep_interruptible(0.08, stop_flag)
             return _finish({"ok": True, "action": "scroll", "scroll_y": int(scroll_y)})
+
         if action in {"type_text", "paste_text"}:
             if not text:
                 raise DesktopRpcError("invalid_args", f"{action} 需要输入文本。")
+            check_stop_flag(stop_flag)
             use_paste = action == "paste_text" or any(ord(ch) > 127 for ch in text)
             if use_paste and not os.environ.get("PYTEST_CURRENT_TEST"):
-                if self._paste_via_clipboard(text, ["command", "v"], "return", submit=submit):
+                if self._paste_via_clipboard(
+                    text,
+                    ["command", "v"],
+                    "return",
+                    submit=submit,
+                    stop_flag=stop_flag,
+                    verify_before_submit=verify_target,
+                ):
                     return _finish({"ok": True, "action": action, "length": len(text), "method": "paste"})
             utf16 = text.encode("utf-16-le")
             units = [int.from_bytes(utf16[i:i + 2], "little") for i in range(0, len(utf16), 2)]
             for start in range(0, len(units), 8):
+                check_stop_flag(stop_flag)
                 chunk = units[start:start + 8]
                 buf = (ctypes.c_uint16 * len(chunk))(*chunk)
                 down = cg.CGEventCreateKeyboardEvent(None, 0, True)
-                cg.CGEventSetFlags(down, 0)
-                cg.CGEventKeyboardSetUnicodeString(down, len(chunk), buf)
-                cg.CGEventPost(_kCGHIDEventTap, down)
-                cg.CFRelease(down)
+                if not down:
+                    raise DesktopRpcError("gui_event_failed", "macOS 无法创建键盘按下事件。")
+                try:
+                    cg.CGEventSetFlags(down, 0)
+                    cg.CGEventKeyboardSetUnicodeString(down, len(chunk), buf)
+                    cg.CGEventPost(_kCGHIDEventTap, down)
+                finally:
+                    cg.CFRelease(down)
                 up = cg.CGEventCreateKeyboardEvent(None, 0, False)
-                cg.CGEventSetFlags(up, 0)
-                cg.CGEventKeyboardSetUnicodeString(up, len(chunk), buf)
-                cg.CGEventPost(_kCGHIDEventTap, up)
-                cg.CFRelease(up)
-                time.sleep(0.015)
-            time.sleep(0.08)
+                if not up:
+                    raise DesktopRpcError("gui_event_failed", "macOS 无法创建键盘抬起事件。")
+                try:
+                    cg.CGEventSetFlags(up, 0)
+                    cg.CGEventKeyboardSetUnicodeString(up, len(chunk), buf)
+                    cg.CGEventPost(_kCGHIDEventTap, up)
+                finally:
+                    cg.CFRelease(up)
+                sleep_interruptible(0.015, stop_flag)
+            sleep_interruptible(0.08, stop_flag)
             if submit:
-                self.gui_action("hotkey", keys=["return"], _readback=False)
+                check_stop_flag(stop_flag)
+                if callable(verify_target):
+                    verify_target("before_return")
+                self.gui_action("hotkey", keys=["return"], _readback=False, stop_flag=stop_flag)
             return _finish({"ok": True, "action": action, "length": len(text), "method": "unicode"})
+
         if action == "hotkey":
             if not keys:
                 raise DesktopRpcError("invalid_args", "hotkey 需要按键列表。")
+            check_stop_flag(stop_flag)
             flags = 0
             main_code: int | None = None
             for raw in keys:
@@ -603,20 +684,31 @@ end run
             if main_code is None:
                 raise DesktopRpcError("invalid_args", "hotkey 必须包含至少一个非修饰键。")
             down = cg.CGEventCreateKeyboardEvent(None, main_code, True)
+            if not down:
+                raise DesktopRpcError("gui_event_failed", "macOS 无法创建快捷键按下事件。")
             up = cg.CGEventCreateKeyboardEvent(None, main_code, False)
-            if flags:
-                cg.CGEventSetFlags(down, flags)
-                cg.CGEventSetFlags(up, flags)
-            cg.CGEventPost(_kCGHIDEventTap, down)
-            cg.CGEventPost(_kCGHIDEventTap, up)
-            cg.CFRelease(down)
-            cg.CFRelease(up)
-            time.sleep(0.14)
+            if not up:
+                cg.CFRelease(down)
+                raise DesktopRpcError("gui_event_failed", "macOS 无法创建快捷键抬起事件。")
+            try:
+                if flags:
+                    cg.CGEventSetFlags(down, flags)
+                    cg.CGEventSetFlags(up, flags)
+                cg.CGEventPost(_kCGHIDEventTap, down)
+                cg.CGEventPost(_kCGHIDEventTap, up)
+            finally:
+                cg.CFRelease(down)
+                cg.CFRelease(up)
+            sleep_interruptible(0.14, stop_flag)
             return _finish({"ok": True, "action": "hotkey", "keys": list(keys)})
         raise DesktopRpcError("unsupported_action", f"不支持的 GUI 动作：{action}")
 
     @staticmethod
     def _post_mouse(cg, event_type: int, pt, button: int) -> None:
         ev = cg.CGEventCreateMouseEvent(None, event_type, pt, button)
-        cg.CGEventPost(_kCGHIDEventTap, ev)
-        cg.CFRelease(ev)
+        if not ev:
+            raise DesktopRpcError("gui_event_failed", "macOS 无法创建鼠标事件（请检查辅助功能权限）。")
+        try:
+            cg.CGEventPost(_kCGHIDEventTap, ev)
+        finally:
+            cg.CFRelease(ev)

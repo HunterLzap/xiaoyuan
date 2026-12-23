@@ -10,6 +10,8 @@ import logging
 import threading
 from typing import Any
 
+from .platform_base import DesktopRpcError
+
 logger = logging.getLogger("desktop_node.overlay")
 
 
@@ -21,9 +23,11 @@ class ScreenOverlayHUD:
         *,
         enabled: bool = True,
         emit: Callable[[dict[str, Any]], None] | None = None,
+        native_hud: Any | None = None,
     ):
         self.enabled = bool(enabled)
         self._emit = emit
+        self._native_hud = native_hud
         self._lock = threading.Lock()
         self._hide_timer: threading.Timer | None = None
 
@@ -42,6 +46,58 @@ class ScreenOverlayHUD:
                 logger.debug("hud_emit_failed err=%s", type(err).__name__)
         else:
             logger.debug("hud_cli_event %s", payload)
+
+    def confirmation_bubble_rect(self) -> tuple[int, int, int, int] | None:
+        """Return active confirmation bubble `(x0, y0, x1, y1)` if visible, else None."""
+        native = self._native_hud
+        getter = getattr(native, "confirmation_bubble_rect", None) if native is not None else None
+        if callable(getter):
+            try:
+                rect = getter()
+                if isinstance(rect, tuple) and len(rect) == 4:
+                    return (int(rect[0]), int(rect[1]), int(rect[2]), int(rect[3]))
+            except Exception:
+                return None
+        return None
+
+    def mark_approval_terminal(self, approval_id: str) -> None:
+        native = self._native_hud
+        marker = getattr(native, "mark_approval_terminal", None) if native is not None else None
+        if callable(marker):
+            try:
+                marker(approval_id)
+            except Exception:
+                pass
+
+    def suspend_for_capture(self, timeout: float = 0.8) -> dict[str, Any] | None:
+        if not self.enabled:
+            return None
+        native = self._native_hud
+        suspender = getattr(native, "suspend_for_capture", None) if native is not None else None
+        if callable(suspender):
+            try:
+                saved = suspender(timeout=timeout)
+                return saved if isinstance(saved, dict) else None
+            except DesktopRpcError:
+                raise
+            except RuntimeError as err:
+                if str(err) == "hud_hide_timeout":
+                    raise
+                return None
+            except Exception:
+                return None
+        return None
+
+    def restore_after_capture(self, saved_state: dict[str, Any] | None) -> None:
+        if not self.enabled or not saved_state:
+            return
+        native = self._native_hud
+        restorer = getattr(native, "restore_after_capture", None) if native is not None else None
+        if callable(restorer):
+            try:
+                restorer(saved_state)
+            except Exception:
+                pass
 
     def show(
         self,
@@ -99,6 +155,8 @@ class ScreenOverlayHUD:
         })
 
     def clear_bubble(self, approval_id: str = "") -> None:
+        if approval_id:
+            self.mark_approval_terminal(approval_id)
         if not self.enabled:
             return
         self._send({

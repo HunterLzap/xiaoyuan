@@ -1,6 +1,7 @@
 """Remote MCP (Streamable HTTP / SSE) client, SQLite store, and ToolRegistry adapter."""
 from __future__ import annotations
 
+import asyncio
 from contextlib import closing, suppress
 from datetime import datetime, timezone
 import json
@@ -13,11 +14,12 @@ from uuid import uuid4
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from .api_requests import validate_url
+from .api_requests import validate_outbound_url_async, validate_url
 from .llm import ProviderError
 from .tools import ToolSpec
 
 _MCP_PROTOCOL_VERSION = "2025-03-26"
+MAX_MCP_RESPONSE_BYTES = 512 * 1024
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
 _READONLY_NAME_RE = re.compile(
     r"^(?:get|list|read|search|find|query|fetch|lookup|describe|inspect|show|check|count|view|browse|ping|status|info|resolve)(?:_|-|$)",
@@ -178,30 +180,45 @@ class RemoteMCPClient:
         if params is not None:
             body["params"] = params
         try:
-            resp = await client.post(self.url, json=body, headers=self._request_headers())
-        except httpx.TimeoutException:
+            async with asyncio.timeout(self.timeout):
+                async with client.stream("POST", self.url, json=body, headers=self._request_headers()) as resp:
+                    sid = resp.headers.get("mcp-session-id") or resp.headers.get("Mcp-Session-Id")
+                    if sid:
+                        self.session_id = sid.strip()
+                    if req_id is None and resp.status_code in (200, 202, 204):
+                        return {}
+                    raw = bytearray()
+                    too_large = False
+                    async for chunk in resp.aiter_bytes():
+                        remaining = MAX_MCP_RESPONSE_BYTES - len(raw)
+                        if len(chunk) > remaining:
+                            raw.extend(chunk[:remaining])
+                            too_large = True
+                            break
+                        raw.extend(chunk)
+                    encoding = resp.encoding or "utf-8"
+                    resp_text = bytes(raw).decode(encoding, errors="replace")
+                    status_code = resp.status_code
+                    ctype = (resp.headers.get("content-type") or "").lower()
+        except (TimeoutError, httpx.TimeoutException):
             raise ProviderError(504, "mcp_timeout", "连接 MCP 服务超时。") from None
         except httpx.HTTPError as exc:
             raise ProviderError(502, "mcp_network_error", f"无法连接 MCP 服务：{type(exc).__name__}") from None
-        sid = resp.headers.get("mcp-session-id") or resp.headers.get("Mcp-Session-Id")
-        if sid:
-            self.session_id = sid.strip()
-        if req_id is None and resp.status_code in (200, 202, 204):
-            return {}
-        if resp.status_code >= 400:
-            detail = resp.text.strip()[:240]
-            raise ProviderError(502, "mcp_http_error", f"MCP 服务返回 HTTP {resp.status_code}：{detail or '请求失败'}")
-        ctype = (resp.headers.get("content-type") or "").lower()
+        if status_code >= 400:
+            detail = resp_text.strip()[:240]
+            raise ProviderError(502, "mcp_http_error", f"MCP 服务返回 HTTP {status_code}：{detail or '请求失败'}")
+        if too_large:
+            raise ProviderError(502, "mcp_response_too_large", "MCP 响应体积超过安全上限（512KB）。")
         payload: dict[str, Any] | None = None
         if "text/event-stream" in ctype:
-            items = _parse_sse_json_messages(resp.text)
+            items = _parse_sse_json_messages(resp_text)
             for item in reversed(items):
                 if item.get("id") == req_id or "result" in item or "error" in item:
                     payload = item
                     break
         else:
             try:
-                parsed = resp.json()
+                parsed = json.loads(resp_text)
                 if isinstance(parsed, dict):
                     payload = parsed
             except ValueError:
@@ -231,7 +248,8 @@ class RemoteMCPClient:
         return init_res
 
     async def list_tools(self) -> list[dict[str, Any]]:
-        async with httpx.AsyncClient(timeout=self.timeout, follow_redirects=False) as client:
+        await validate_outbound_url_async(self.url)
+        async with httpx.AsyncClient(timeout=self.timeout, trust_env=False, follow_redirects=False) as client:
             await self._initialize(client)
             tools: list[dict[str, Any]] = []
             cursor: str | None = None
@@ -249,7 +267,8 @@ class RemoteMCPClient:
             return tools
 
     async def call_tool(self, tool_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
-        async with httpx.AsyncClient(timeout=self.timeout, follow_redirects=False) as client:
+        await validate_outbound_url_async(self.url)
+        async with httpx.AsyncClient(timeout=self.timeout, trust_env=False, follow_redirects=False) as client:
             await self._initialize(client)
             res = await self._rpc(
                 client,
@@ -517,13 +536,20 @@ class MCPStore:
         sid = server_id or uuid4().hex[:12]
         slug = existing["slug"] if existing else self._unique_slug(body.name)
         now = _now_iso()
+        url_changed = existing is not None and body.url != existing["url"]
         if body.clear_auth:
             token = ""
         elif body.auth_token is not None and body.auth_token != "":
             token = body.auth_token
+        elif url_changed:
+            # Changing MCP target URL automatically clears old credentials to prevent cross-host leakage.
+            token = ""
         else:
             token = existing["auth_token"] if existing else ""
-        headers = body.headers if body.headers else (existing["headers"] if existing else {})
+        if url_changed:
+            headers = dict(body.headers) if body.headers else {}
+        else:
+            headers = body.headers if body.headers else (existing["headers"] if existing else {})
         row = {
             "server_id": sid,
             "slug": slug,

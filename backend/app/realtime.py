@@ -1176,6 +1176,7 @@ class RealtimeTurn:
             planner_question = self.user
         self._delegated_cancelled_response = False
         self._delegating_desktop = True
+        self.session.desktop_active = True
         self.tool_task = asyncio.create_task(
             self._run_desktop_planner_turn(planner_question, self.turn_id)
         )
@@ -1249,7 +1250,7 @@ class RealtimeTurn:
             if instant_action is not None:
                 raw_out = await self.tool_context.execute(
                     instant_action.tool_name,
-                    dict(instant_action.arguments),
+                    json.dumps(dict(instant_action.arguments), ensure_ascii=False),
                     f"instant-{turn_id.hex[:8]}",
                 )
                 if self.turn_id != turn_id:
@@ -1278,6 +1279,13 @@ class RealtimeTurn:
                         return
                 if self.source == "device_voice":
                     await self.emit("activity", {"state": "searching", "turn_id": str(turn_id)})
+                if (self.config.desktop_planner_base_url or "").strip():
+                    from .api_requests import validate_outbound_url_async
+                    await validate_outbound_url_async(
+                        planner_cfg.base_url,
+                        public_mode=bool(self.config.public_origin),
+                        resolve_dns=bool(self.config.public_origin),
+                    )
                 if callable(getattr(self.service, "get_desktop_planner", None)):
                     planner_pair: Any = self.service.get_desktop_planner(planner_cfg)
                     turn_planner, should_close_planner = planner_pair
@@ -1358,6 +1366,7 @@ class RealtimeTurn:
         finally:
             if self.turn_id == turn_id:
                 self._delegating_desktop = False
+                self.session.desktop_active = False
             if turn_planner is not None:
                 if should_close_planner and hasattr(turn_planner, "close"):
                     with suppress(Exception):
@@ -1379,14 +1388,27 @@ class RealtimeTurn:
                         text=str(pa.get("summary") or "需要你确认一项电脑操作"),
                         approval_id=str(pa.get("approval_id") or ""),
                         ttl_ms=30000,
+                        node_id=str(pa.get("canonical_node_id") or "") or None,
                     )
             else:
-                with suppress(Exception):
-                    await desktop_hub.send_bubble(
-                        kind="reply",
-                        text=honest.strip()[:180],
-                        ttl_ms=5500,
-                    )
+                reply_node_id = ""
+                for c in reversed(getattr(self.tool_context, "calls", ()) or ()):
+                    if not isinstance(c, dict):
+                        continue
+                    resp_obj = c.get("response")
+                    if isinstance(resp_obj, dict) and resp_obj.get("node_id"):
+                        reply_node_id = str(resp_obj["node_id"]).strip()
+                        break
+                if not reply_node_id and hasattr(desktop_hub, "active") and len(desktop_hub.active) == 1:
+                    reply_node_id = next(iter(desktop_hub.active.keys()))
+                if reply_node_id:
+                    with suppress(Exception):
+                        await desktop_hub.send_bubble(
+                            kind="reply",
+                            text=honest.strip()[:180],
+                            ttl_ms=5500,
+                            node_id=reply_node_id,
+                        )
         self.control_notice = honest
         self.response_done = False
         self.reply = ""
@@ -1419,14 +1441,33 @@ class RealtimeTurn:
                 )))
             else:
                 outputs = []
+                halted_reason: str | None = None
                 for item in items:
-                    if item.get("name") in MUTATING_CONTROL_TOOLS:
+                    name = item.get("name", "")
+                    call_id = item["call_id"]
+                    if halted_reason is not None and not is_readonly_tool(context, name):
+                        skipped = {
+                            "error": halted_reason,
+                            "execution_status": "not_run",
+                            "message": f"因前序操作触发 {halted_reason}，本步写操作未执行。",
+                        }
+                        if hasattr(context, "record_not_run"):
+                            context.record_not_run(name, call_id, halted_reason, skipped)
+                        outputs.append(skipped)
+                        continue
+                    if name in MUTATING_CONTROL_TOOLS:
                         await self.transcription_ready.wait()
                     if self.turn_id != turn_id:
                         return
                     if self.source == "device_voice":
                         await self.emit("activity", {"state": "searching", "turn_id": str(turn_id)})
-                    outputs.append(await context.execute(item.get("name", ""), item.get("arguments", "{}"), item["call_id"]))
+                    out = await context.execute(name, item.get("arguments", "{}"), call_id)
+                    outputs.append(out)
+                    if isinstance(out, dict):
+                        err_code = str(out.get("error") or "")
+                        exec_status = str(out.get("execution_status") or "")
+                        if err_code in {"confirmation_required", "screen_changed", "uncertain_outcome"} or exec_status == "uncertain_outcome":
+                            halted_reason = err_code or "uncertain_outcome"
             if self.turn_id != turn_id:
                 return
             calls_by_id = {call["call_id"]: call for call in getattr(context, "calls", ())}

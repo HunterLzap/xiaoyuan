@@ -11,6 +11,7 @@ import platform
 import queue
 import shutil
 import subprocess
+import sys
 import threading
 
 logger = logging.getLogger("desktop_node.ui_tree")
@@ -187,12 +188,75 @@ if let data = try? JSONSerialization.data(withJSONObject: output, options: []),
 
 _MACOS_UITREE_BIN: Path | None = None
 _MACOS_UITREE_FAILED = False
+MACOS_SWIFT_UITREE_SOURCE = _MACOS_SWIFT_UITREE
+
+
+def _find_prebuilt_macos_uitree_binary() -> Path | None:
+    """Locate a pre-compiled `desktop-uitree` binary inside the bundle or package tree."""
+    candidates: list[Path] = []
+    env_bin = os.environ.get("XIAOYUAN_UITREE_BIN", "").strip()
+    if env_bin:
+        candidates.append(Path(env_bin).expanduser())
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        base = Path(meipass)
+        candidates.extend([
+            base / "desktop_node" / "bin" / "desktop-uitree",
+            base / "desktop-uitree",
+        ])
+    try:
+        exe_dir = Path(sys.executable).resolve().parent
+        candidates.extend([
+            exe_dir / "desktop-uitree",
+            exe_dir.parent / "Resources" / "desktop-uitree",
+            exe_dir.parent / "Frameworks" / "desktop_node" / "bin" / "desktop-uitree",
+        ])
+    except OSError:
+        pass
+    pkg_dir = Path(__file__).resolve().parent
+    candidates.append(pkg_dir / "bin" / "desktop-uitree")
+    for cand in candidates:
+        try:
+            if cand.is_file() and os.access(cand, os.X_OK):
+                return cand
+        except OSError:
+            continue
+    return None
+
+
+def compile_macos_uitree_binary(output_path: Path, *, target: str | None = None) -> Path:
+    """Compile the macOS Swift AXUIElement helper to `output_path` (used by build_tray.py)."""
+    swiftc = shutil.which("swiftc")
+    if not swiftc:
+        raise RuntimeError("swiftc not found; cannot compile desktop-uitree")
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    src = output_path.with_suffix(".swift")
+    tmp_bin = output_path.with_suffix(".tmp")
+    cmd = [swiftc, "-O"]
+    if target:
+        cmd.extend(["-target", target])
+    cmd.extend([str(src), "-o", str(tmp_bin)])
+    try:
+        src.write_text(_MACOS_SWIFT_UITREE, encoding="utf-8")
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60, check=False)
+        if proc.returncode != 0 or not tmp_bin.exists():
+            raise RuntimeError(f"swiftc uitree build failed: {proc.stderr.strip()}")
+        tmp_bin.replace(output_path)
+        os.chmod(output_path, 0o755)
+        return output_path
+    finally:
+        src.unlink(missing_ok=True)
+        tmp_bin.unlink(missing_ok=True)
 
 
 def _ensure_macos_uitree_binary() -> Path | None:
     global _MACOS_UITREE_BIN, _MACOS_UITREE_FAILED
     if _MACOS_UITREE_BIN is not None and _MACOS_UITREE_BIN.is_file():
         return _MACOS_UITREE_BIN
+    prebuilt = _find_prebuilt_macos_uitree_binary()
+    if prebuilt is not None:
+        _MACOS_UITREE_BIN = prebuilt
+        return prebuilt
     if _MACOS_UITREE_FAILED:
         return None
     swiftc = shutil.which("swiftc")
@@ -205,35 +269,20 @@ def _ensure_macos_uitree_binary() -> Path | None:
     if binary.exists() and binary.is_file():
         _MACOS_UITREE_BIN = binary
         return binary
-    cache_dir.mkdir(parents=True, exist_ok=True)
-    src = cache_dir / f"desktop-uitree-{digest}.swift"
-    tmp_bin = cache_dir / f"desktop-uitree-{digest}.tmp"
     try:
-        src.write_text(_MACOS_SWIFT_UITREE, encoding="utf-8")
-        proc = subprocess.run(
-            [swiftc, "-O", str(src), "-o", str(tmp_bin)],
-            capture_output=True, text=True, timeout=45,
-        )
-        if proc.returncode != 0 or not tmp_bin.exists():
-            logger.debug("swiftc uitree build failed: %s", proc.stderr.strip())
-            _MACOS_UITREE_FAILED = True
-            return None
-        tmp_bin.replace(binary)
+        compile_macos_uitree_binary(binary)
         _MACOS_UITREE_BIN = binary
         return binary
-    except (OSError, subprocess.SubprocessError) as error:
+    except (OSError, RuntimeError, subprocess.SubprocessError) as error:
         logger.debug("macos uitree build error: %s", error)
         _MACOS_UITREE_FAILED = True
         return None
-    finally:
-        src.unlink(missing_ok=True)
-        tmp_bin.unlink(missing_ok=True)
 
 
 def _inspect_macos_ui(*, focus_only: bool = False, max_elements: int = 70) -> dict:
-    empty = {"app": "", "focused": None, "elements": [], "password_rects": []}
+    empty = {"app": "", "focused": None, "elements": [], "password_rects": [], "available": False}
     if os.environ.get("PYTEST_CURRENT_TEST"):
-        return empty
+        return {**empty, "available": True}
     binary = _ensure_macos_uitree_binary()
     if binary is None:
         return empty
@@ -251,6 +300,7 @@ def _inspect_macos_ui(*, focus_only: bool = False, max_elements: int = 70) -> di
                 "focused": data.get("focused") if isinstance(data.get("focused"), dict) else None,
                 "elements": data.get("elements") if isinstance(data.get("elements"), list) else [],
                 "password_rects": data.get("password_rects") if isinstance(data.get("password_rects"), list) else [],
+                "available": True,
             }
     except (OSError, subprocess.SubprocessError, ValueError) as error:
         logger.debug("macos uitree inspect error: %s", error)
@@ -489,6 +539,7 @@ class _WindowsUIWorker:
                     "focused": data.get("focused") if isinstance(data.get("focused"), dict) else None,
                     "elements": data.get("elements") if isinstance(data.get("elements"), list) else [],
                     "password_rects": data.get("password_rects") if isinstance(data.get("password_rects"), list) else [],
+                    "available": True,
                 }
             return None
 
@@ -498,9 +549,9 @@ atexit.register(_WINDOWS_UI_WORKER.close)
 
 
 def _inspect_windows_ui(*, focus_only: bool = False, max_elements: int = 70) -> dict:
-    empty = {"app": "", "focused": None, "elements": [], "password_rects": []}
+    empty = {"app": "", "focused": None, "elements": [], "password_rects": [], "available": False}
     if os.environ.get("PYTEST_CURRENT_TEST"):
-        return empty
+        return {**empty, "available": True}
     max_n = max(10, min(int(max_elements), 150))
     cached = _WINDOWS_UI_WORKER.query(focus_only=focus_only, max_elements=max_n, timeout=6.0)
     if cached is not None:
@@ -644,6 +695,7 @@ if (-not {focus_flag} -and $el) {{
                 "focused": data.get("focused") if isinstance(data.get("focused"), dict) else None,
                 "elements": data.get("elements") if isinstance(data.get("elements"), list) else [],
                 "password_rects": data.get("password_rects") if isinstance(data.get("password_rects"), list) else [],
+                "available": True,
             }
     except (OSError, subprocess.SubprocessError, ValueError) as error:
         logger.debug("windows uitree inspect error: %s", error)
@@ -656,4 +708,4 @@ def inspect_ui_tree(*, os_name: str | None = None, focus_only: bool = False, max
         return _inspect_macos_ui(focus_only=focus_only, max_elements=max_elements)
     if target_os == "windows":
         return _inspect_windows_ui(focus_only=focus_only, max_elements=max_elements)
-    return {"app": "", "focused": None, "elements": [], "password_rects": []}
+    return {"app": "", "focused": None, "elements": [], "password_rects": [], "available": False}

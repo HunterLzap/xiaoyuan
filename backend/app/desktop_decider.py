@@ -20,6 +20,8 @@ from typing import Any
 
 import httpx
 
+from .desktop import is_sensitive_path
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_BOCHA_JEV_URL = "https://tokendance.space/gateway/typesafe/v1/systemone"
@@ -27,30 +29,102 @@ DEFAULT_BOCHA_JEV_MODEL = "bocha-jev-v1"
 DEFAULT_BOCHA_JEV_TIMEOUT = 2.5
 DEFAULT_RISK_THRESHOLD = 0.65
 
+_KEY_ALIASES: dict[str, str] = {
+    "command": "cmd",
+    "cmd": "cmd",
+    "control": "ctrl",
+    "ctrl": "ctrl",
+    "ctl": "ctrl",
+    "option": "alt",
+    "opt": "alt",
+    "alt": "alt",
+    "shift": "shift",
+    "windows": "win",
+    "win": "win",
+    "super": "meta",
+    "meta": "meta",
+    "gui": "meta",
+    "escape": "esc",
+    "esc": "esc",
+    "del": "delete",
+    "delete": "delete",
+    "forwarddelete": "delete",
+    "fwddelete": "delete",
+    "enter": "return",
+    "return": "return",
+    "bs": "backspace",
+    "bksp": "backspace",
+    "backspace": "backspace",
+}
+_MODIFIER_ORDER = ("ctrl", "alt", "shift", "cmd", "win", "meta")
+_MODIFIER_RANK = {name: idx for idx, name in enumerate(_MODIFIER_ORDER)}
+
+
+def normalize_hotkey(keys: Any) -> tuple[str, ...]:
+    """Normalize key aliases and modifier ordering into a canonical tuple."""
+    if isinstance(keys, str):
+        raw_items = [p.strip() for p in keys.split("+") if p.strip()] if (len(keys) > 1 and "+" in keys) else [keys.strip()]
+    elif isinstance(keys, (list, tuple)):
+        raw_items = [str(k).strip() for k in keys if str(k).strip()]
+    else:
+        return ()
+    modifiers: list[str] = []
+    regular: list[str] = []
+    seen_mods: set[str] = set()
+    for raw in raw_items:
+        norm = _KEY_ALIASES.get(raw.lower(), raw.lower())
+        if norm in _MODIFIER_RANK:
+            if norm not in seen_mods:
+                seen_mods.add(norm)
+                modifiers.append(norm)
+        else:
+            regular.append(norm)
+    modifiers.sort(key=lambda m: _MODIFIER_RANK[m])
+    return tuple(modifiers + regular)
+
+
 _SAFE_GUI_ACTIONS = frozenset({"scroll", "move", "wait", "focus_window"})
 _SAFE_HOTKEYS = frozenset({
-    ("cmd", "r"), ("ctrl", "r"),
-    ("cmd", "["), ("cmd", "]"), ("alt", "left"), ("alt", "right"),
-    ("cmd", "t"), ("ctrl", "t"),
-    ("cmd", "f"), ("ctrl", "f"),
-    ("cmd", "="), ("cmd", "-"), ("ctrl", "="), ("ctrl", "-"),
-    ("cmd", "c"), ("ctrl", "c"),
-    ("ctrl", "tab"), ("ctrl", "shift", "tab"),
+    normalize_hotkey(k) for k in (
+        ("cmd", "r"), ("ctrl", "r"),
+        ("cmd", "["), ("cmd", "]"), ("alt", "left"), ("alt", "right"),
+        ("cmd", "t"), ("ctrl", "t"),
+        ("cmd", "f"), ("ctrl", "f"),
+        ("cmd", "="), ("cmd", "-"), ("ctrl", "="), ("ctrl", "-"),
+        ("cmd", "c"), ("ctrl", "c"),
+        ("ctrl", "tab"), ("ctrl", "shift", "tab"),
+    )
 })
 
 # Hard-denied hotkeys: lock screen, log out, force quit, Ctrl+Alt+Delete (never executed).
+# Cover cmd/win/meta aliases uniformly since platform_macos maps win/super->Command and
+# platform_windows maps cmd/super->VK_LWIN.
 _FORBIDDEN_HOTKEYS = frozenset({
-    ("ctrl", "cmd", "q"),
-    ("cmd", "ctrl", "q"),
-    ("cmd", "alt", "esc"),
-    ("cmd", "option", "esc"),
-    ("cmd", "shift", "q"),
-    ("win", "l"),
-    ("meta", "l"),
-    ("ctrl", "alt", "delete"),
-    ("ctrl", "alt", "del"),
+    normalize_hotkey(k) for k in (
+        ("ctrl", "cmd", "q"),
+        ("ctrl", "win", "q"),
+        ("ctrl", "meta", "q"),
+        ("cmd", "alt", "esc"),
+        ("win", "alt", "esc"),
+        ("meta", "alt", "esc"),
+        ("cmd", "shift", "q"),
+        ("win", "shift", "q"),
+        ("meta", "shift", "q"),
+        ("win", "l"),
+        ("meta", "l"),
+        ("ctrl", "alt", "delete"),
+    )
 })
 _MAX_DIRECT_TYPE_CHARS = 1000
+_COMMAND_SENSITIVE_PATTERNS = (
+    ".xiaoyuan",
+    "desktop_client.json",
+    "desktop_nodes.json",
+    ".ssh/id_",
+    "/.ssh/",
+    "\\.ssh\\",
+    "assistant_state.sqlite3",
+)
 
 # Floor rules: risky target element labels or destructive hotkeys must ALWAYS ask.
 _RISKY_LABEL_RE = re.compile(
@@ -59,20 +133,31 @@ _RISKY_LABEL_RE = re.compile(
     re.I,
 )
 _DESTRUCTIVE_HOTKEYS = frozenset({
-    ("cmd", "backspace"),
-    ("shift", "delete"),
-    ("cmd", "q"),
-    ("cmd", "w"),
-    ("ctrl", "w"),
-    ("ctrl", "q"),
-    ("ctrl", "f4"),
-    ("alt", "f4"),
-    ("win", "r"),
-    ("meta", "r"),
-    ("cmd", "return"),
-    ("ctrl", "return"),
-    ("cmd", "enter"),
-    ("ctrl", "enter"),
+    normalize_hotkey(k) for k in (
+        ("cmd", "backspace"),
+        ("win", "backspace"),
+        ("meta", "backspace"),
+        ("cmd", "delete"),
+        ("win", "delete"),
+        ("meta", "delete"),
+        ("shift", "delete"),
+        ("cmd", "q"),
+        ("win", "q"),
+        ("meta", "q"),
+        ("cmd", "w"),
+        ("win", "w"),
+        ("meta", "w"),
+        ("ctrl", "w"),
+        ("ctrl", "q"),
+        ("ctrl", "f4"),
+        ("alt", "f4"),
+        ("win", "r"),
+        ("meta", "r"),
+        ("cmd", "return"),
+        ("win", "return"),
+        ("meta", "return"),
+        ("ctrl", "return"),
+    )
 })
 _RETURN_KEYS = frozenset({"return", "enter"})
 _TEXT_INPUT_ROLE_RE = re.compile(r"(?:text|edit|document|search|combobox|input|secure)", re.I)
@@ -125,13 +210,37 @@ def has_newline_text_input(tool_name: str, arguments: dict | None) -> bool:
 
 
 def has_hard_deny(tool_name: str, arguments: dict | None) -> str:
-    """Hard deny rules that are unconditionally refused without asking."""
+    """Hard deny rules that are unconditionally refused without asking (never bypassed by confirmed=True)."""
+    args = arguments if isinstance(arguments, dict) else {}
+    if tool_name == "desktop_open":
+        target = str(args.get("target") or "").strip()
+        if target and is_sensitive_path(target):
+            return "禁止打开敏感凭证或配置文件"
+        return ""
+    if tool_name in {"desktop_read_file", "desktop_list_dir"}:
+        path = str(args.get("path") or "").strip()
+        if path and is_sensitive_path(path):
+            return "禁止访问敏感凭证、密钥或配置目录"
+        return ""
+    if tool_name == "desktop_run_command":
+        cwd = str(args.get("cwd") or "").strip()
+        if cwd and is_sensitive_path(cwd):
+            return "禁止在敏感目录中执行命令"
+        cmd = str(args.get("command") or "").strip()
+        lowered = cmd.lower()
+        for pat in _COMMAND_SENSITIVE_PATTERNS:
+            if pat in lowered:
+                return f"禁止通过终端命令访问敏感配置/凭证路径({pat})"
+        for tok in re.split(r"[\s\"';|&()<>]+", cmd):
+            if tok and is_sensitive_path(tok):
+                return f"禁止通过终端命令访问敏感路径({tok[:48]})"
+        return ""
     if tool_name != "desktop_gui_action":
         return ""
     for step in _iter_gui_steps(arguments):
         action = str(step.get("action") or "").strip().lower()
         if action == "hotkey":
-            keys = tuple(str(k).strip().lower() for k in (step.get("keys") or ()) if str(k).strip())
+            keys = normalize_hotkey(step.get("keys"))
             if keys in _FORBIDDEN_HOTKEYS:
                 return f"禁止执行系统锁屏/注销/强制退出快捷键({'+'.join(keys)})"
         if action in {"type_text", "click_and_type"}:
@@ -153,6 +262,14 @@ def _is_text_focus(focused_element: dict | None, active_window: dict | None) -> 
     return False
 
 
+def _element_label_from_dict(elem: dict | None) -> str:
+    if not isinstance(elem, dict):
+        return ""
+    return str(
+        elem.get("name") or elem.get("title") or elem.get("value") or elem.get("description") or ""
+    ).strip()
+
+
 def has_floor_risk(
     tool_name: str,
     arguments: dict | None,
@@ -160,20 +277,44 @@ def has_floor_risk(
     element_label: str = "",
     focused_element: dict | None = None,
     active_window: dict | None = None,
+    step_elements: dict[int, dict[str, Any]] | None = None,
 ) -> str:
-    """Hard floor rules that a low decider score may NEVER override."""
+    """Hard floor rules that a low decider score may NEVER override (inspects every step in batches)."""
     if has_newline_text_input(tool_name, arguments):
         return "文本包含换行符（可能直接触发发送/提交）"
     if element_label and _RISKY_LABEL_RE.search(element_label):
         return f"高风险目标控件({element_label[:32]})"
     focused_is_pwd = isinstance(focused_element, dict) and bool(focused_element.get("is_password"))
+    is_chat_window = bool(
+        isinstance(active_window, dict)
+        and _CHAT_APP_RE.search(
+            " ".join(str(active_window.get(k) or "") for k in ("app", "process", "title"))
+        )
+    )
     if tool_name == "desktop_gui_action":
         for step in _iter_gui_steps(arguments):
             action = str(step.get("action") or "").strip().lower()
-            if focused_is_pwd and action in {"type_text", "paste_text", "click_and_type"}:
-                return "当前焦点位于密码输入框"
+            step_elem: dict[str, Any] | None = None
+            raw_idx = step.get("element_index")
+            if isinstance(raw_idx, int) and isinstance(step_elements, dict):
+                step_elem = step_elements.get(raw_idx)
+            step_label = _element_label_from_dict(step_elem)
+            if step_label and _RISKY_LABEL_RE.search(step_label):
+                return f"高风险目标控件({step_label[:32]})"
+            step_is_pwd = isinstance(step_elem, dict) and bool(step_elem.get("is_password"))
+            if (focused_is_pwd or step_is_pwd) and action in {"type_text", "paste_text", "click_and_type"}:
+                return "目标或当前焦点位于密码输入框"
+            if bool(step.get("submit")) and action in {"type_text", "paste_text", "click_and_type"}:
+                step_role = str((step_elem or {}).get("role") or "")
+                if (
+                    is_chat_window
+                    or _is_text_focus(focused_element, active_window)
+                    or (step_role and _TEXT_INPUT_ROLE_RE.search(step_role))
+                    or action == "click_and_type"
+                ):
+                    return "输入并自动回车提交（submit=true，可能直接发送消息或提交表单）"
             if action == "hotkey":
-                keys = tuple(str(k).strip().lower() for k in (step.get("keys") or ()) if str(k).strip())
+                keys = normalize_hotkey(step.get("keys"))
                 if keys in _DESTRUCTIVE_HOTKEYS:
                     return f"高风险快捷键({'+'.join(keys)})"
                 if len(keys) == 1 and keys[0] in _RETURN_KEYS and _is_text_focus(focused_element, active_window):
@@ -193,7 +334,7 @@ def is_fast_safe_desktop_action(tool_name: str, arguments: dict | None) -> bool:
         if action in _SAFE_GUI_ACTIONS:
             continue
         if action == "hotkey":
-            keys = tuple(str(k).strip().lower() for k in (step.get("keys") or ()) if str(k).strip())
+            keys = normalize_hotkey(step.get("keys"))
             if keys in _SAFE_HOTKEYS:
                 continue
         return False
@@ -334,6 +475,7 @@ class BochaJevDecider:
         try:
             async with httpx.AsyncClient(
                 timeout=self.timeout_seconds,
+                trust_env=False,
                 follow_redirects=False,
                 transport=self._transport,
             ) as client:

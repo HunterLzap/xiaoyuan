@@ -1,17 +1,29 @@
 """Minimal windowless system-tray companion for Xiaoyuan desktop_node.
 
 Runs desktop_node quietly in the background with a lightweight menu-bar / tray icon:
-- Status display (connected / paused / unpaired / reconnecting)
+- Status display (connected / paused / unpaired / reconnecting / mode)
 - Open Xiaoyuan web workbench in the system default browser
 - Pause / resume remote desktop control
+- Switch between automatic guardrail (`auto`) and per-action confirmation (`confirm`)
+- Persistent shell command toggle (disabled by default)
 - One-time pairing via native input dialog (persisted in ~/.xiaoyuan/desktop_client.json)
 - Toggle launch at login (macOS LaunchAgent / Windows HKCU Run)
 - Quit cleanly
 """
 from __future__ import annotations
 
+import sys
+
+# Line-1 interception for macOS `--hud-worker` subprocess: must run BEFORE importing pystray
+# or attaching stdout log handlers so stdout stays strictly reserved for NDJSON.
+if __name__ == "__main__" and "--hud-worker" in sys.argv[1:]:
+    from desktop_node.hud_native import run_hud_worker_main
+
+    raise SystemExit(run_hud_worker_main())
+
 import argparse
 import asyncio
+import ipaddress
 import json
 import logging
 from logging.handlers import RotatingFileHandler
@@ -22,11 +34,12 @@ import plistlib
 import re
 import socket
 import subprocess
-import sys
 import threading
 from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 import webbrowser
+
+from desktop_node.platform_base import register_sensitive_path
 
 DEFAULT_WEB_URL = "https://ryan406.online/xiaoyuan/"
 PRIMARY_CONFIG_PATH = Path.home() / ".xiaoyuan" / "desktop_client.json"
@@ -38,7 +51,19 @@ WINDOWS_RUN_VALUE_NAME = "XiaoyuanTray"
 logger = logging.getLogger("desktop_node.tray")
 
 
-def normalize_web_url(raw: str | None) -> str:
+def _is_loopback_host(host: str | None) -> bool:
+    clean = (host or "").strip().lower().strip("[]")
+    if not clean:
+        return False
+    if clean == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(clean).is_loopback
+    except ValueError:
+        return False
+
+
+def normalize_web_url(raw: str | None, *, require_tls_non_loopback: bool = True) -> str:
     text = (raw or "").strip()
     if not text:
         return DEFAULT_WEB_URL
@@ -50,6 +75,8 @@ def normalize_web_url(raw: str | None) -> str:
         scheme = "https" if scheme == "wss" else "http"
     if scheme not in {"http", "https"} or not parsed.netloc:
         return DEFAULT_WEB_URL
+    if require_tls_non_loopback and scheme == "http" and not _is_loopback_host(parsed.hostname):
+        raise ValueError("跨网络地址必须使用 https:// 或 wss:// 加密连接（仅本地回环允许 http/ws）。")
     path = parsed.path or "/"
     if path.rstrip("/").endswith("/desktop/v1"):
         path = path.rstrip("/")[: -len("/desktop/v1")] or "/"
@@ -68,15 +95,23 @@ def derive_ws_url(web_url: str) -> str:
 
 def resolve_config_path(explicit: str | None = None) -> Path:
     if explicit and explicit.strip():
-        return Path(explicit.strip()).expanduser()
-    if PRIMARY_CONFIG_PATH.exists():
-        return PRIMARY_CONFIG_PATH
-    if LEGACY_ALT_CONFIG_PATH.exists():
-        return LEGACY_ALT_CONFIG_PATH
-    return PRIMARY_CONFIG_PATH
+        resolved = Path(explicit.strip()).expanduser()
+    elif PRIMARY_CONFIG_PATH.exists():
+        resolved = PRIMARY_CONFIG_PATH
+    elif LEGACY_ALT_CONFIG_PATH.exists():
+        resolved = LEGACY_ALT_CONFIG_PATH
+    else:
+        resolved = PRIMARY_CONFIG_PATH
+    register_sensitive_path(resolved)
+    register_sensitive_path(PRIMARY_CONFIG_PATH)
+    register_sensitive_path(LEGACY_ALT_CONFIG_PATH)
+    return resolved
 
 
 def load_tray_config(path: Path) -> dict[str, Any]:
+    register_sensitive_path(path)
+    register_sensitive_path(PRIMARY_CONFIG_PATH)
+    register_sensitive_path(LEGACY_ALT_CONFIG_PATH)
     target = path
     if not target.exists() and path == PRIMARY_CONFIG_PATH and LEGACY_ALT_CONFIG_PATH.exists():
         target = LEGACY_ALT_CONFIG_PATH
@@ -88,12 +123,18 @@ def load_tray_config(path: Path) -> dict[str, Any]:
                 raw = loaded
         except (OSError, ValueError, TypeError):
             raw = {}
-    web_url = normalize_web_url(str(raw.get("web_url") or DEFAULT_WEB_URL))
+    try:
+        web_url = normalize_web_url(str(raw.get("web_url") or DEFAULT_WEB_URL))
+    except ValueError:
+        web_url = DEFAULT_WEB_URL
     token = str(raw.get("token") or "").strip()
     node_id = str(raw.get("node_id") or "").strip()[:64]
     node_name = str(raw.get("node_name") or "").strip()[:80]
-    raw_mode = str(raw.get("default_mode") or raw.get("control_mode") or "auto").strip().lower()
-    control_mode = "off" if raw_mode == "off" else "auto"
+    # Plan 3.0.3: preserve historical `confirm` mode instead of silently upgrading to `auto`.
+    raw_mode = str(raw.get("control_mode") or raw.get("default_mode") or "auto").strip().lower()
+    control_mode = raw_mode if raw_mode in VALID_MODES else "auto"
+    allow_shell = bool(raw.get("allow_shell", False))
+    allow_unverified_privacy_capture = bool(raw.get("allow_unverified_privacy_capture", False))
     try:
         idle = max(30.0, min(float(raw.get("idle_timeout_seconds") or 600.0), 3600.0))
     except (TypeError, ValueError):
@@ -106,11 +147,16 @@ def load_tray_config(path: Path) -> dict[str, Any]:
         "node_id": node_id,
         "node_name": node_name or socket.gethostname(),
         "control_mode": control_mode,
+        "allow_shell": allow_shell,
+        "allow_unverified_privacy_capture": allow_unverified_privacy_capture,
         "idle_timeout_seconds": idle,
     }
 
 
 def save_tray_config(path: Path, updates: dict[str, Any]) -> dict[str, Any]:
+    register_sensitive_path(path)
+    register_sensitive_path(PRIMARY_CONFIG_PATH)
+    register_sensitive_path(LEGACY_ALT_CONFIG_PATH)
     existing: dict[str, Any] = {}
     if path.exists():
         try:
@@ -119,7 +165,21 @@ def save_tray_config(path: Path, updates: dict[str, Any]) -> dict[str, Any]:
                 existing = loaded
         except (OSError, ValueError, TypeError):
             existing = {}
-    merged = {**existing, **updates}
+
+    clean_updates = dict(updates)
+    if "web_url" in clean_updates and clean_updates["web_url"] is not None:
+        new_web_url = normalize_web_url(str(clean_updates["web_url"]))
+        clean_updates["web_url"] = new_web_url
+        old_raw = str(existing.get("web_url") or "")
+        try:
+            old_web_url = normalize_web_url(old_raw, require_tls_non_loopback=False) if old_raw else ""
+        except ValueError:
+            old_web_url = old_raw.strip()
+        # Changing server URL automatically clears the old token unless a fresh token is explicitly supplied.
+        if old_web_url and new_web_url != old_web_url and not str(clean_updates.get("token") or "").strip():
+            clean_updates["token"] = ""
+
+    merged = {**existing, **clean_updates}
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(merged, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     try:
@@ -362,6 +422,7 @@ class TrayCompanion:
 
     def __init__(self, config_path: Path, *, node_runner=None):
         self.config_path = config_path
+        register_sensitive_path(config_path)
         self._node_runner = node_runner
         self._lock = threading.Lock()
         self._controller = None
@@ -387,8 +448,11 @@ class TrayCompanion:
         if snap.get("paused"):
             return "已暂停操控"
         if snap.get("connected"):
-            mode_labels = {"off": "已连接 · 仅查看", "confirm": "已连接 · 需确认", "auto": "已连接 · 自由操控"}
-            return mode_labels.get(str(snap.get("mode") or "confirm"), "已连接")
+            mode_labels = {"off": "已连接 · 仅查看", "confirm": "已连接 · 逐次确认", "auto": "已连接 · 自动护栏"}
+            base = mode_labels.get(str(snap.get("mode") or "auto"), "已连接")
+            if snap.get("degraded_notice"):
+                return f"{base}（双击Esc降级）"
+            return base
         if snap.get("last_error"):
             err_lower = str(snap.get("last_error") or "").lower()
             if any(k in err_lower for k in ("401", "403", "unauthorized", "forbidden", "invalid", "rejected")):
@@ -444,6 +508,7 @@ class TrayCompanion:
             ctrl = DesktopNodeController(
                 initial_mode=cfg["control_mode"],
                 on_state_change=self._on_state_change,
+                allow_shell=cfg["allow_shell"],
             )
             self._controller = ctrl
 
@@ -461,10 +526,13 @@ class TrayCompanion:
                         token=cfg["token"],
                         node_id=cfg["node_id"] or None,
                         name=cfg["node_name"] or None,
+                        allow_shell=cfg["allow_shell"],
                         show_hud=True,
                         control_mode=cfg["control_mode"],
                         idle_timeout_seconds=cfg["idle_timeout_seconds"],
                         controller=ctrl,
+                        allow_unverified_privacy_capture=cfg["allow_unverified_privacy_capture"],
+                        config_path=self.config_path,
                     )
                 )
             except Exception as err:
@@ -499,18 +567,55 @@ class TrayCompanion:
         ctrl.request_pause(not ctrl.paused)
         self._refresh_menu()
 
+    def toggle_control_mode(self, *_args) -> None:
+        """Toggle between `auto` (automatic guardrail) and `confirm` (per-action confirmation)."""
+        with self._lock:
+            current = self._controller.mode if self._controller is not None else str(self._cfg.get("control_mode") or "auto")
+            next_mode = "auto" if current == "confirm" else "confirm"
+            self._cfg = save_tray_config(
+                self.config_path,
+                {"control_mode": next_mode, "default_mode": next_mode},
+            )
+            ctrl = self._controller
+        if ctrl is not None:
+            ctrl.request_mode(next_mode)
+        self._refresh_menu()
+
+    def toggle_allow_shell(self, *_args) -> None:
+        """Persistently toggle `allow_shell`; disabling revokes permission & cancels queued commands immediately."""
+        with self._lock:
+            current = bool(self._cfg.get("allow_shell", False))
+            next_val = not current
+            self._cfg = save_tray_config(self.config_path, {"allow_shell": next_val})
+            ctrl = self._controller
+        if ctrl is not None:
+            ctrl.request_allow_shell(next_val)
+        self._refresh_menu()
+
     def prompt_pairing(self, *_args) -> None:
         def _worker() -> None:
             raw = _prompt_pairing_input()
             if raw is None:
                 return
-            parsed = parse_pairing_text(raw)
+            try:
+                parsed = parse_pairing_text(raw)
+            except ValueError as err:
+                with self._lock:
+                    self._notice = str(err)
+                self._refresh_menu()
+                return
             if not parsed:
                 with self._lock:
                     self._notice = "输入内容不是有效的配对信息"
                 self._refresh_menu()
                 return
-            save_tray_config(self.config_path, parsed)
+            try:
+                save_tray_config(self.config_path, parsed)
+            except ValueError as err:
+                with self._lock:
+                    self._notice = str(err)
+                self._refresh_menu()
+                return
             with self._lock:
                 self._notice = ""
                 self._notify_next_result = True
@@ -537,6 +642,16 @@ class TrayCompanion:
         with self._lock:
             return bool(self._cfg.get("paired"))
 
+    def _current_mode(self) -> str:
+        with self._lock:
+            if self._controller is not None:
+                return str(self._controller.mode or "auto")
+            return str(self._cfg.get("control_mode") or "auto")
+
+    def _allow_shell_enabled(self) -> bool:
+        with self._lock:
+            return bool(self._cfg.get("allow_shell", False))
+
     def run(self) -> int:
         import pystray
 
@@ -548,7 +663,17 @@ class TrayCompanion:
             pystray.MenuItem(
                 lambda _item: "继续操控" if self._is_paused() else "暂停操控",
                 self.toggle_pause,
-                enabled=lambda _item: self._is_paired(),
+                enabled=lambda _item: self._is_paired(),  # type: ignore[arg-type]
+            ),
+            pystray.MenuItem(
+                lambda _item: "切换为自动护栏" if self._current_mode() == "confirm" else "切换为逐次确认",
+                self.toggle_control_mode,
+                enabled=lambda _item: self._is_paired(),  # type: ignore[arg-type]
+            ),
+            pystray.MenuItem(
+                "允许终端命令",
+                self.toggle_allow_shell,
+                checked=lambda _item: self._allow_shell_enabled(),
             ),
             pystray.MenuItem(
                 lambda _item: "重新配对..." if self._is_paired() else "配对连接...",
@@ -590,6 +715,11 @@ class TrayCompanion:
 
 def main(argv: list[str] | None = None) -> int:
     raw_argv = list(sys.argv[1:] if argv is None else argv)
+    if "--hud-worker" in raw_argv:
+        from desktop_node.hud_native import run_hud_worker_main
+
+        return run_hud_worker_main()
+
     handlers: list[logging.Handler] = [logging.StreamHandler()]
     try:
         log_path = Path.home() / ".xiaoyuan" / "tray.log"
@@ -612,7 +742,11 @@ def main(argv: list[str] | None = None) -> int:
     cfg_path = resolve_config_path(args.config)
     updates: dict[str, Any] = {}
     if args.server.strip():
-        updates["web_url"] = normalize_web_url(args.server)
+        try:
+            updates["web_url"] = normalize_web_url(args.server)
+        except ValueError as err:
+            print(str(err), file=sys.stderr)
+            return 2
     if args.token.strip():
         updates["token"] = args.token.strip()
     if updates:

@@ -905,7 +905,7 @@ class RealtimeAcknowledgements(unittest.IsolatedAsyncioTestCase):
                 # Turn 2 after voice confirmation -> desktop_open already executed server-side -> planner proceeds to click!
                 if len(planner_calls) == 2:
                     yield Completion(None, TokenUsage(prompt_tokens=35, completion_tokens=6, total_tokens=41), "tool_calls", tool_calls=[
-                        {"id": "c3", "function": {"name": "desktop_gui_action", "arguments": json.dumps({"action": "click", "x": 100, "y": 200})}},
+                        {"id": "c3", "function": {"name": "desktop_gui_action", "arguments": json.dumps({"action": "click", "x": 100, "y": 200, "observation_id": "obs_rt_chrome_1"})}},
                     ])
                     return
                 done_msg = "已经帮你打开谷歌浏览器并点击完毕啦！"
@@ -927,19 +927,42 @@ class RealtimeAcknowledgements(unittest.IsolatedAsyncioTestCase):
         async def fake_rpc(method, params=None, **kwargs):
             if method == "open":
                 opened_targets.append(params)
-                return {"ok": True, "opened": params}
+                return {
+                    "ok": True,
+                    "opened": params,
+                    "after_screenshot": {
+                        "observation_id": "obs_rt_chrome_1",
+                        "image_base64": "",
+                        "mime_type": "image/jpeg",
+                        "image_width": 1280,
+                        "image_height": 720,
+                        "screen_width": 1920,
+                        "screen_height": 1080,
+                        "ui_elements": [],
+                    },
+                }
             if method == "gui_action":
                 lease_active_at_gui_action.append(service.tool_gateway.confirmations.has_desktop_lease(sid))
                 clicked_actions.append(params)
                 return {"ok": True, "action": params}
             return {"ok": True}
 
-        fake_conn = SimpleNamespace(
-            node_id="win-1", name="win-1", os_name="windows",
-            screen={"width": 1920, "height": 1080},
-            last_screenshot=None,
-            rpc=fake_rpc,
+        from backend.app.desktop import DesktopNodeConnection
+
+        class _VoiceDummyWS:
+            async def send_json(self, _data):
+                return None
+
+            async def close(self, code=1000):
+                return None
+
+        fake_conn = DesktopNodeConnection(
+            ws=_VoiceDummyWS(), hub=hub, node_id="win-1", name="win-1", os_name="windows",  # type: ignore[arg-type]
+            screen={"width": 1920, "height": 1080}, control_mode="confirm",
         )
+        fake_conn.rpc = fake_rpc  # type: ignore[method-assign]
+        hub.active["win-1"] = fake_conn
+        hub.default_node_id = "win-1"
         hub.list_nodes = lambda: [{"node_id": "win-1", "display_name": "win-1", "platform": "windows", "online": True, "screen": {"width": 1920, "height": 1080}}]
         hub.resolve_node = lambda node_id=None: fake_conn
 
@@ -1479,7 +1502,7 @@ class RealtimeAcknowledgements(unittest.IsolatedAsyncioTestCase):
                     return
                 if idx == 3:
                     yield Completion(None, TokenUsage(prompt_tokens=20, completion_tokens=5, total_tokens=25), "tool_calls", tool_calls=[
-                        {"id": "t2_gui", "function": {"name": "desktop_gui_action", "arguments": json.dumps({"action": "click_and_type", "x": 200, "y": 240, "text": "买菜"})}},
+                        {"id": "t2_gui", "function": {"name": "desktop_gui_action", "arguments": json.dumps({"action": "click_and_type", "x": 200, "y": 240, "text": "买菜", "observation_id": "obs_steer_1"})}},
                     ])
                     return
                 if idx == 4:
@@ -1487,7 +1510,7 @@ class RealtimeAcknowledgements(unittest.IsolatedAsyncioTestCase):
                     steer_planner_entered.set()
                     await steer_planner_gate.wait()
                     yield Completion(None, TokenUsage(prompt_tokens=25, completion_tokens=6, total_tokens=31), "tool_calls", tool_calls=[
-                        {"id": "t3_gui", "function": {"name": "desktop_gui_action", "arguments": json.dumps({"action": "click_and_type", "x": 200, "y": 240, "text": "今天要买牛奶"})}},
+                        {"id": "t3_gui", "function": {"name": "desktop_gui_action", "arguments": json.dumps({"action": "click_and_type", "x": 200, "y": 240, "text": "今天要买牛奶", "observation_id": "obs_steer_1"})}},
                         {"id": "t3_scope", "function": {"name": "desktop_task_scope", "arguments": json.dumps({"relation": "continue"})}},
                     ])
                     return
@@ -1528,6 +1551,7 @@ class RealtimeAcknowledgements(unittest.IsolatedAsyncioTestCase):
                 return {"ok": True, "opened": params}
             if method == "screenshot":
                 return {
+                    "observation_id": "obs_steer_1",
                     "image_base64": base64.b64encode(b"FAKEJPEG").decode("ascii"),
                     "mime_type": "image/jpeg",
                     "image_width": 1024,
@@ -1606,7 +1630,7 @@ class RealtimeAcknowledgements(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(service.tool_gateway.confirmations.has_desktop_lease(sid))
         self.assertTrue(service.tool_gateway.confirmations.has_suspended_steer_lease(sid))
         self.assertGreaterEqual(conn._abort_seq, 1)
-        self.assertIn({"type": "abort"}, ws_sent)
+        self.assertTrue(any(m.get("type") == "abort" for m in ws_sent))
         steer_planner_gate.set()
 
         # Wait for steer turn to hit WeChat sensitive guardrail confirmation prompt.
@@ -1643,6 +1667,135 @@ class RealtimeAcknowledgements(unittest.IsolatedAsyncioTestCase):
         notice_texts = [data for kind, data in events if kind == "notice"]
         self.assertTrue(any("WeChat" in text and "确认" in text for text in notice_texts))
         self.assertFalse(service.tool_gateway.confirmations.has_desktop_lease(sid))
+
+    async def test_v020_device_realtime_audio_age_budget_handoff_and_cancel_clear(self):
+        """Section 4.1 (6h): device_realtime enforces <=2.0s audio age across queue & rotation handoff,
+        preserves FIFO ordering before finish, and clear_uplink_buffer() empties queued audio on cancel."""
+        from time import monotonic
+        from backend.app.device_realtime import DeviceRealtime, MAX_AUDIO_AGE_SECONDS
+
+        assert MAX_AUDIO_AGE_SECONDS == 2.0
+
+        class _FakeConn:
+            device_id = "dev-budget"
+            frames_dropped = 0
+
+        bridge = DeviceRealtime.__new__(DeviceRealtime)
+        bridge.conn = _FakeConn()  # type: ignore[assignment]
+        bridge._closed = False
+        bridge._rotate_pending = False
+        bridge._rotating = False
+        bridge._pending_finish = False
+        bridge._finish_queued = False
+        bridge.uplink_stale_dropped = 0
+        bridge.uplink_queue_dropped = 0
+        bridge.frames_dropped_after_turn = 0
+        bridge.metrics_turn_id = "t-budget"
+        bridge.input_queue = asyncio.Queue(maxsize=33)
+        bridge._handoff_queue = None
+        bridge.silence_gate = None
+        bridge.input_task = asyncio.create_task(asyncio.sleep(10))
+
+        sent_packets: list[bytes] = []
+
+        async def _fake_send(packet: bytes, *, captured_at: float | None = None):
+            sent_packets.append(packet)
+
+        bridge._send_decoded_packet = _fake_send  # type: ignore[method-assign]
+        bridge.accepting_audio = lambda: True  # type: ignore[method-assign]
+
+        try:
+            now = monotonic()
+            # 1. Stale frame (>2.0s old) is dropped immediately in queue_audio.
+            bridge.queue_audio(b"stale-1", captured_at=now - 2.5)
+            self.assertEqual(bridge.uplink_stale_dropped, 1)
+            self.assertEqual(bridge.input_queue.qsize(), 0)
+
+            # 2. Fresh frames queued in FIFO order.
+            bridge.queue_audio(b"fresh-1", captured_at=now - 0.2)
+            bridge.queue_audio(b"fresh-2", captured_at=now - 0.1)
+            self.assertEqual(bridge.input_queue.qsize(), 2)
+
+            # 3. Handoff buffer drops stale (>2.0s) and flushes fresh frames in strict FIFO order.
+            bridge._buffer_for_handoff(now - 3.0, b"handoff-stale")
+            bridge._buffer_for_handoff(now - 0.3, b"handoff-1")
+            bridge._buffer_for_handoff(now - 0.1, b"handoff-2")
+            self.assertGreaterEqual(bridge.uplink_stale_dropped, 2)
+            flushed = await bridge._flush_handoff()
+            self.assertTrue(flushed)
+            self.assertEqual(sent_packets, [b"handoff-1", b"handoff-2"])
+
+            # 4. Cancel/interrupt clears both input_queue and handoff buffer completely.
+            bridge._buffer_for_handoff(now - 0.05, b"handoff-3")
+            cleared = bridge.clear_uplink_buffer()
+            self.assertEqual(cleared, 3)  # fresh-1, fresh-2, handoff-3
+            self.assertEqual(bridge.input_queue.qsize(), 0)
+            self.assertEqual(len(bridge._get_handoff_queue()), 0)
+        finally:
+            bridge.input_task.cancel()
+            try:
+                await bridge.input_task
+            except asyncio.CancelledError:
+                pass
+
+    async def test_silence_gate_preroll_preserves_original_timestamps_and_drops_stale_frames(self):
+        """P1-4 regression: DeviceRealtime._send_decoded_packet drops >2.0s stale preroll & incoming frames
+        and counts them in uplink_stale_dropped while forwarding fresh frames in order."""
+        from backend.app.device_realtime import DeviceRealtime
+        from backend.app.silence_gate import SilenceGate
+
+        gate = SilenceGate(enabled=True, rms_threshold=120.0, preroll_frames=4)
+        now = monotonic()
+        quiet_stale_1 = b"\x00\x00" * 10
+        quiet_stale_2 = b"\x01\x00" * 10
+        quiet_fresh = b"\x02\x00" * 10
+        loud_fresh = (1000).to_bytes(2, "little", signed=True) * 10
+
+        # Two silent preroll frames buffered >2.0s ago + one fresh preroll frame
+        self.assertEqual(gate.process_timed(quiet_stale_1, 10.0, now - 3.2), [])
+        self.assertEqual(gate.process_timed(quiet_stale_2, 15.0, now - 2.8), [])
+        self.assertEqual(gate.process_timed(quiet_fresh, 20.0, now - 0.2), [])
+
+        sent_pcm: list[bytes] = []
+
+        class _FakeConn:
+            device_id = "dev-preroll"
+            frames_dropped = 0
+
+        class _FakeTurn:
+            async def append(self, pcm: bytes):
+                sent_pcm.append(pcm)
+
+        bridge = DeviceRealtime.__new__(DeviceRealtime)
+        bridge.conn = _FakeConn()  # type: ignore[assignment]
+        bridge.turn = _FakeTurn()  # type: ignore[assignment]
+        bridge.codec = SimpleNamespace(decode=lambda pkt: pkt)  # type: ignore[assignment]
+        bridge.silence_gate = gate
+        bridge.metrics_turn_id = "t-preroll"
+        bridge._rotate_pending = False
+        bridge._rotating = False
+        bridge._rx_diag_frames = 0
+        bridge._rx_diag_max_rms = 0.0
+        bridge._rx_diag_last_log = 0.0
+        bridge.last_voice_at = 0.0
+        bridge.uplink_frames = 0
+        bridge.uplink_stalls = 0
+        bridge.max_uplink_send_ms = 0
+        bridge.uplink_stale_dropped = 0
+        bridge.frames_dropped_after_turn = 0
+        bridge.accepting_audio = lambda: True  # type: ignore[method-assign]
+        bridge.publish_metrics = lambda: None  # type: ignore[method-assign]
+
+        # Real _send_decoded_packet with loud speech wakes gate: drops 2 stale preroll frames, sends 2 fresh frames.
+        await bridge._send_decoded_packet(loud_fresh, captured_at=now - 0.05)
+        self.assertEqual(bridge.uplink_stale_dropped, 2)
+        self.assertEqual(sent_pcm, [quiet_fresh, loud_fresh])
+        self.assertEqual(bridge.uplink_frames, 2)
+
+        # Direct stale incoming packet (>2.0s) is also dropped before decode/send.
+        await bridge._send_decoded_packet(loud_fresh, captured_at=now - 2.5)
+        self.assertEqual(bridge.uplink_stale_dropped, 3)
+        self.assertEqual(len(sent_pcm), 2)
 
 
 if __name__ == "__main__":

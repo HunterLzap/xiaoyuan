@@ -15,8 +15,20 @@ FINISH_REASONS = {"stop", "length", "tool_calls", "content_filter", "function_ca
 
 
 class ProviderError(Exception):
-    def __init__(self, status: int, code: str, message: str):
+    def __init__(
+        self,
+        status: int,
+        code: str,
+        message: str,
+        *,
+        partial_side_effect: bool = False,
+        completed_steps: int = 0,
+        detail: dict | None = None,
+    ):
         self.status, self.code, self.message = status, code, message
+        self.partial_side_effect: bool = bool(partial_side_effect)
+        self.completed_steps: int = int(completed_steps or 0)
+        self.detail: dict = dict(detail) if isinstance(detail, dict) else {}
         super().__init__(message)
 
 

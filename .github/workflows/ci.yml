@@ -1,0 +1,57 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+      - name: Set up Python virtualenv and dependencies
+        shell: bash
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install --upgrade pip
+          .venv/bin/pip install -r requirements-dev.txt -r desktop_node/requirements-node.txt
+      - name: Incremental static checks (Ruff + Pyright)
+        shell: bash
+        run: |
+          .venv/bin/python scripts/lint_incremental.py
+      - name: Frontend JS syntax checks
+        shell: bash
+        run: |
+          node --check backend/app/app.js
+          node --check backend/app/download.js
+          node --check backend/app/voice.js
+          node --check backend/app/paths.js
+          node --check backend/app/harness.js
+          node --check backend/app/voice-capture.js
+      - name: Deploy script syntax check
+        shell: bash
+        run: |
+          bash -n deploy/release_from_git.sh
+      - name: Core regression test suite
+        shell: bash
+        run: |
+          .venv/bin/pytest \
+            tests/test_desktop_bridge.py \
+            tests/test_desktop_s2b.py \
+            tests/test_harness.py \
+            tests/test_realtime_failures.py \
+            tests/test_releases_and_auth.py \
+            tests/test_gateway_trace.py \
+            tests/test_personal_kb_isolation.py \
+            tests/test_voice_compat.py \
+            tests/test_voices.py -v

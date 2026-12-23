@@ -1,8 +1,10 @@
 import asyncio
 import base64
 import json
+import os
 import re
-from ipaddress import ip_address
+import socket
+from ipaddress import IPv4Address, IPv6Address, ip_address, ip_network
 from time import perf_counter
 from typing import Literal
 from urllib.parse import urlsplit
@@ -15,6 +17,45 @@ from .llm import ProviderError
 
 SENSITIVE_KEY = re.compile(r"authorization|cookie|password|passwd|token|secret|api[-_]?key|credential", re.I)
 MAX_RESPONSE_BYTES = 65536
+_CGNAT_NETWORK = ip_network("100.64.0.0/10")
+_METADATA_IPS = frozenset({
+    ip_address("169.254.169.254"),
+    ip_address("100.100.100.200"),
+})
+
+
+def _parse_allow_hosts(extra: set[str] | None = None) -> set[str]:
+    raw = os.environ.get("AI_OUTBOUND_ALLOW_HOSTS", "")
+    hosts = {
+        part.strip().lower().rstrip(".")
+        for part in re.split(r"[\s,]+", raw)
+        if part.strip()
+    }
+    if extra:
+        hosts.update(h.strip().lower().rstrip(".") for h in extra if h and h.strip())
+    return hosts
+
+
+def _is_blocked_ip(addr: IPv4Address | IPv6Address, *, public_mode: bool) -> bool:
+    candidates: list[IPv4Address | IPv6Address] = [addr]
+    if isinstance(addr, IPv6Address) and addr.ipv4_mapped is not None:
+        candidates.append(addr.ipv4_mapped)
+    for item in candidates:
+        if item in _METADATA_IPS:
+            return True
+        if public_mode:
+            if (
+                item.is_loopback
+                or item.is_private
+                or item.is_link_local
+                or item.is_multicast
+                or item.is_reserved
+                or item.is_unspecified
+            ):
+                return True
+            if isinstance(item, IPv4Address) and item in _CGNAT_NETWORK:
+                return True
+    return False
 
 
 def validate_url(value):
@@ -32,6 +73,106 @@ def validate_url(value):
     if p.port == 0:
         raise ValueError("端口无效")
     return value
+
+
+_DEFAULT_PUBLIC_MODE: bool | None = None
+
+
+def set_default_public_mode(enabled: bool | None) -> None:
+    """Bind the effective public-mode flag from active Settings (avoid env drift)."""
+    global _DEFAULT_PUBLIC_MODE
+    _DEFAULT_PUBLIC_MODE = None if enabled is None else bool(enabled)
+
+
+def validate_outbound_url(
+    value: str,
+    *,
+    public_mode: bool | None = None,
+    allow_hosts: set[str] | None = None,
+    resolve_dns: bool = True,
+) -> str:
+    """Validate URL syntax and block SSRF targets (loopback/private/link-local/CGNAT/metadata)."""
+    try:
+        clean = validate_url(value)
+    except ValueError as exc:
+        raise ProviderError(422, "invalid_outbound_url", str(exc)) from None
+    p = urlsplit(clean)
+    host = (p.hostname or "").strip().lower().rstrip(".")
+    if public_mode is not None:
+        is_public = bool(public_mode)
+    elif _DEFAULT_PUBLIC_MODE is not None:
+        is_public = _DEFAULT_PUBLIC_MODE
+    else:
+        is_public = bool(os.environ.get("AI_PUBLIC_ORIGIN", "").strip())
+    allowed = _parse_allow_hosts(allow_hosts)
+    if host in allowed:
+        return clean
+    if is_public and (
+        host == "localhost"
+        or host.endswith(".localhost")
+        or host.endswith(".local")
+        or host.endswith(".internal")
+    ):
+        raise ProviderError(403, "outbound_url_blocked", "公网模式下禁止请求本机、内网或保留域名地址。")
+    literal_addr: IPv4Address | IPv6Address | None = None
+    try:
+        literal_addr = ip_address(host)
+    except ValueError:
+        literal_addr = None
+    if literal_addr is not None:
+        if _is_blocked_ip(literal_addr, public_mode=is_public):
+            raise ProviderError(403, "outbound_url_blocked", "禁止请求本机、私网、链路本地或云元数据地址。")
+        return clean
+    if resolve_dns:
+        port = p.port or (443 if p.scheme == "https" else 80)
+        try:
+            infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        except OSError:
+            if is_public:
+                raise ProviderError(
+                    403,
+                    "outbound_url_blocked",
+                    "公网模式下无法解析目标域名地址，已拒绝出站请求。",
+                ) from None
+            infos = []
+        if is_public and not infos:
+            raise ProviderError(
+                403,
+                "outbound_url_blocked",
+                "公网模式下目标域名未返回有效地址，已拒绝出站请求。",
+            )
+        for info in infos:
+            sockaddr = info[4]
+            if not sockaddr:
+                continue
+            raw_ip = str(sockaddr[0]).split("%", 1)[0]
+            try:
+                resolved = ip_address(raw_ip)
+            except ValueError:
+                continue
+            if _is_blocked_ip(resolved, public_mode=is_public):
+                raise ProviderError(
+                    403,
+                    "outbound_url_blocked",
+                    "目标域名解析到受限地址（回环/私网/链路本地/CGNAT/云元数据），已拒绝访问。",
+                )
+    return clean
+
+
+async def validate_outbound_url_async(
+    value: str,
+    *,
+    public_mode: bool | None = None,
+    allow_hosts: set[str] | None = None,
+    resolve_dns: bool = True,
+) -> str:
+    return await asyncio.to_thread(
+        validate_outbound_url,
+        value,
+        public_mode=public_mode,
+        allow_hosts=allow_hosts,
+        resolve_dns=resolve_dns,
+    )
 
 
 class RequestPair(BaseModel):
@@ -294,6 +435,7 @@ def request_options(draft, arguments=None, argument_target="auto"):
 
 
 async def send_request(draft, arguments=None, argument_target="auto", trace=None):
+    await validate_outbound_url_async(draft.url)
     options = request_options(draft, arguments, argument_target)
     if trace is not None:
         from .audit_store import redact_value

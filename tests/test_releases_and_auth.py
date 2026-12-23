@@ -207,3 +207,96 @@ def test_passcode_gate_ws_devices_health_desktop_shell_and_cache(tmp_path: Path)
         ) as ws:
             msg = ws.receive_json()
             assert msg["type"] == "error"  # no rt_api_key configured -> reached handler past auth gate!
+
+
+def test_v020_public_passcode_required_x_real_ip_rate_limit_ssrf_and_internal_ready(tmp_path):
+    """Section 4.1 (6a-6c): public mode without passcode refuses startup (RuntimeError);
+    login rate-limit validates X-Real-IP (10 fails -> 11th returns 429);
+    SSRF blocks loopback/private/Aliyun 100.100.100.200/IPv6-mapped;
+    /internal/ready returns git_commit/db_writable/device_gateway_ok on loopback only."""
+    import pytest
+    from pydantic import SecretStr
+    from backend.app.api_requests import validate_outbound_url
+    from backend.app.llm import ProviderError
+    from backend.app.settings_store import SettingsStore
+
+    origin = "https://assistant.example.test"
+    proxy_token = "proxy-secret-v020-token-with-32-chars-minimum"
+
+    # (6b) Public mode without passcode MUST refuse startup with RuntimeError.
+    no_pass_cfg = Settings(
+        _env_file=None,
+        api_key="",
+        model="",
+        public_origin=origin,
+        admin_proxy_token=proxy_token,
+        web_access_passcode=SecretStr(""),
+        releases_dir=tmp_path / "releases",
+        history_db_path=tmp_path / "history.sqlite3",
+        assistant_db_path=tmp_path / "assistant_state.sqlite3",
+    )
+    with pytest.raises(RuntimeError, match="AI_WEB_ACCESS_PASSCODE"):
+        create_app(no_pass_cfg, settings_store=SettingsStore(tmp_path / ".env"))
+
+    # (6a) Login rate limit validates X-Real-IP under trusted proxy: 10 fails -> 11th returns 429.
+    pub_cfg = no_pass_cfg.model_copy(update={"web_access_passcode": SecretStr("strong-pass-020")})
+    app = create_app(pub_cfg, settings_store=SettingsStore(tmp_path / ".env"))
+    with TestClient(app, base_url=origin, client=("127.0.0.1", 50000)) as client:
+        base_headers = {
+            "X-Assistant-Admin": proxy_token,
+            "X-Local-Settings": "1",
+            "Origin": origin,
+            "X-Real-IP": "203.0.113.10",
+        }
+        for _ in range(10):
+            r = client.post("/api/auth/login", json={"passcode": "wrong"}, headers=base_headers)
+            assert r.status_code == 401
+        r11 = client.post("/api/auth/login", json={"passcode": "wrong"}, headers=base_headers)
+        assert r11.status_code == 429
+
+        # Distinct valid client IP is NOT rate-limited by 203.0.113.10.
+        other_ip_res = client.post(
+            "/api/auth/login",
+            json={"passcode": "strong-pass-020"},
+            headers={**base_headers, "X-Real-IP": "203.0.113.11"},
+        )
+        assert other_ip_res.status_code == 200
+
+        # /internal/ready MUST reject proxied requests (public Host or X-Real-IP).
+        r_ready_proxied = client.get("/internal/ready", headers={"X-Assistant-Admin": proxy_token, "X-Real-IP": "203.0.113.10"})
+        assert r_ready_proxied.status_code == 403
+
+    # Direct loopback request (http://127.0.0.1, no proxy headers) to /internal/ready succeeds.
+    with TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 50000)) as local_client:
+        r_ready_proxied_local = local_client.get("/internal/ready", headers={"X-Real-IP": "203.0.113.10"})
+        assert r_ready_proxied_local.status_code == 403
+
+        r_ready_local = local_client.get("/internal/ready")
+        assert r_ready_local.status_code == 200
+        ready_body = r_ready_local.json()
+        assert "git_commit" in ready_body
+        assert ready_body["db_writable"] is True
+        assert "device_gateway_ok" in ready_body
+
+    # (6c) SSRF blocks loopback, private, link-local, Aliyun metadata 100.100.100.200, and IPv6-mapped loopback.
+    blocked_urls = [
+        "http://127.0.0.1:8000/internal/ready",
+        "https://10.0.0.1/admin",
+        "https://192.168.1.1/status",
+        "https://169.254.169.254/latest/meta-data/",
+        "https://100.100.100.200/latest/meta-data/",
+        "https://[::ffff:127.0.0.1]:8000/",
+    ]
+    for bad_url in blocked_urls:
+        with pytest.raises(ProviderError) as ssrf_err:
+            validate_outbound_url(bad_url, public_mode=True, resolve_dns=False)
+        assert ssrf_err.value.code == "outbound_url_blocked", bad_url
+
+    # Explicit allowlist permits an otherwise blocked host.
+    allowed = validate_outbound_url(
+        "http://127.0.0.1:11434/v1",
+        public_mode=True,
+        allow_hosts={"127.0.0.1"},
+        resolve_dns=False,
+    )
+    assert allowed == "http://127.0.0.1:11434/v1"

@@ -2,9 +2,12 @@ import asyncio
 import base64
 from contextlib import asynccontextmanager, aclosing, suppress
 import json
+import logging
 import os
 import re
 import secrets
+import sqlite3
+import subprocess
 import time
 from ipaddress import ip_address
 from pathlib import Path
@@ -65,6 +68,8 @@ from .skills_store import SkillStore
 from .voice_transport import DeviceVoice, VoiceStreamingResponse, sse
 from .speech_bridge import SpeechRecognizer, SPEECH_PYTHON
 
+logger = logging.getLogger(__name__)
+
 
 class AckGenerationRequest(BaseModel):
     phrases: list[Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=40)]] | None = Field(
@@ -77,13 +82,55 @@ class DesktopModelTestRequest(BaseModel):
     desktop_planner_base_url: str | None = Field(default=None, max_length=500)
 
 
+def _resolve_git_commit() -> str:
+    env_commit = os.environ.get("XIAOYUAN_GIT_COMMIT", "").strip()
+    if env_commit:
+        return env_commit
+    release_meta = ROOT / "release.json"
+    if release_meta.is_file():
+        with suppress(OSError, ValueError):
+            data = json.loads(release_meta.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                commit = str(data.get("commit") or data.get("short_sha") or "").strip()
+                if commit:
+                    return commit
+    with suppress(OSError, subprocess.SubprocessError):
+        out = subprocess.check_output(
+            ["git", "-C", str(ROOT), "rev-parse", "HEAD"],
+            stderr=subprocess.DEVNULL,
+            timeout=2.0,
+        ).decode("utf-8", errors="ignore").strip()
+        if out:
+            return out
+    return "unknown"
+
+
+def _check_sqlite_writable(paths: list[Path | None]) -> bool:
+    for candidate in paths:
+        if candidate is None:
+            continue
+        try:
+            candidate.parent.mkdir(parents=True, exist_ok=True)
+            conn = sqlite3.connect(candidate, timeout=2.0)
+            try:
+                conn.execute("BEGIN IMMEDIATE;")
+                conn.execute("ROLLBACK;")
+            finally:
+                conn.close()
+        except (sqlite3.Error, OSError):
+            return False
+    return True
+
+
 def create_app(settings: Settings | None = None, provider: ChatProvider | None = None,
                settings_store: SettingsStore | None = None,
                provider_factory: Callable[[Settings], ChatProvider] = build_chat_provider,
                knowledge_factory: Callable[[Settings], KnowledgeProvider] | None = None,
                device_hub: DeviceHub | None = None,
                tts_factory: Callable[[Settings], TTSProvider] = build_tts_provider,
-               desktop_hub: DesktopHub | None = None) -> FastAPI:
+               desktop_hub: DesktopHub | None = None,
+               *,
+               _allow_unauthenticated_public_for_tests: bool = False) -> FastAPI:
     # Bracketed IPv6 entries in NO_PROXY make httpx fail on construction, which would
     # otherwise abort startup when the model client is built in the lifespan below.
     for name in ("no_proxy", "NO_PROXY"):
@@ -92,6 +139,17 @@ def create_app(settings: Settings | None = None, provider: ChatProvider | None =
             os.environ[name] = "localhost,127.0.0.1,::1"
     store = settings_store if settings_store is not None else SettingsStore()
     startup_config = settings if settings is not None else Settings()
+    from .api_requests import set_default_public_mode
+    set_default_public_mode(bool(startup_config.public_origin))
+    if (
+        startup_config.public_origin
+        and not startup_config.web_access_passcode.get_secret_value().strip()
+        and not _allow_unauthenticated_public_for_tests
+    ):
+        raise RuntimeError(
+            "Public mode (AI_PUBLIC_ORIGIN set) requires non-empty AI_WEB_ACCESS_PASSCODE."
+        )
+    resolved_git_commit = _resolve_git_commit()
     build_knowledge = knowledge_factory or (lambda config: M5StackKnowledge(config.m5stack_timeout_seconds))
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -176,26 +234,30 @@ def create_app(settings: Settings | None = None, provider: ChatProvider | None =
         app.state.desktop.error_logger = log_system_error
         app.state.service.desktop = app.state.desktop
 
-        async def _handle_desktop_bubble_approval(approval_id: str, decision: str) -> None:
+        async def _handle_desktop_bubble_approval(
+            approval_id: str, decision: str, *, source_node_id: str = "",
+        ) -> None:
             try:
-                res = app.state.service.resolve_approval(approval_id, decision)
+                await app.state.service.execute_approved_action(
+                    approval_id,
+                    decision,
+                    source_node_id=source_node_id or None,
+                    source="desktop_bubble",
+                )
             except ProviderError as err:
-                logger.info("desktop_bubble_approval_ignored approval_id=%s code=%s", approval_id, err.code)
-                await app.state.desktop.clear_bubble(approval_id=approval_id)
-                return
-            await app.state.desktop.clear_bubble(approval_id=approval_id)
-            if decision != "approve":
-                return
-            raw_sid = str(res.get("session_id") or "").strip()
-            if not raw_sid:
-                return
-            try:
-                sid = UUID(raw_sid)
-                req = ChatRequest(session_id=sid, message="确认执行")
-                async for _event, _payload in app.state.service.stream_chat(req, source="desktop_bubble"):
-                    pass
+                logger.info(
+                    "desktop_bubble_approval_ignored approval_id=%s node=%s code=%s",
+                    approval_id, source_node_id, err.code,
+                )
+                await app.state.desktop.clear_bubble(
+                    approval_id=approval_id,
+                    node_id=source_node_id or None,
+                )
             except Exception:
-                logger.exception("desktop_bubble_continue_failed approval_id=%s", approval_id)
+                logger.exception(
+                    "desktop_bubble_approval_failed approval_id=%s node=%s",
+                    approval_id, source_node_id,
+                )
 
         if hasattr(app.state.desktop, "on_approval_decision"):
             app.state.desktop.on_approval_decision = _handle_desktop_bubble_approval
@@ -304,10 +366,25 @@ def create_app(settings: Settings | None = None, provider: ChatProvider | None =
         return HTMLResponse(html, headers={"Cache-Control": "no-cache", "X-Robots-Tag": "noindex, nofollow"})
 
     def _client_ip(request: Request) -> str:
-        fwd = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
-        if fwd:
-            return fwd
-        return request.client.host if request.client else "unknown"
+        peer = request.client.host if request.client else ""
+        peer_is_loopback = False
+        if peer:
+            with suppress(ValueError):
+                peer_is_loopback = ip_address(peer).is_loopback
+        if startup_config.public_origin and peer_is_loopback:
+            real_ip = (request.headers.get("x-real-ip") or "").strip()
+            if real_ip:
+                try:
+                    return str(ip_address(real_ip))
+                except ValueError:
+                    return "untrusted-proxy-ip"
+            return "untrusted-proxy-ip"
+        if peer:
+            try:
+                return str(ip_address(peer))
+            except ValueError:
+                return "unknown"
+        return "unknown"
 
     def _bearer_token(request: Request) -> str:
         auth = request.headers.get("authorization") or ""
@@ -367,6 +444,21 @@ def create_app(settings: Settings | None = None, provider: ChatProvider | None =
             local = request.client is not None and ip_address(request.client.host).is_loopback
         except ValueError:
             local = False
+        if request.url.path == "/internal/ready":
+            loopback_host = request.url.hostname in {"localhost", "127.0.0.1", "::1"}
+            proxied = bool(
+                request.headers.get("x-real-ip")
+                or request.headers.get("x-forwarded-for")
+                or request.headers.get("forwarded")
+            )
+            if not local or not loopback_host or proxied:
+                return JSONResponse(status_code=403, content={"detail": {
+                    "code": "local_only", "message": "内部就绪探针仅允许本机回环直连访问。",
+                }})
+            response = await call_next(request)
+            response.headers["Cache-Control"] = "no-store"
+            response.headers["X-Content-Type-Options"] = "nosniff"
+            return response
         public = startup_config.public_origin
         is_release_write = request.url.path in {"/api/releases/upload", "/api/releases/activate"}
         if public and not is_release_write:
@@ -486,6 +578,33 @@ def create_app(settings: Settings | None = None, provider: ChatProvider | None =
             "detail": {"code": "internal_server_error", "message": "服务内部处理异常，详情已记录到「执行洞察 → 异常日志」。"},
         })
 
+    @app.get("/internal/ready", include_in_schema=False)
+    async def internal_ready(request: Request):
+        loopback_client = False
+        if request.client is not None:
+            with suppress(ValueError):
+                loopback_client = ip_address(request.client.host).is_loopback
+        loopback_host = request.url.hostname in {"localhost", "127.0.0.1", "::1"}
+        if not loopback_client or not loopback_host:
+            raise HTTPException(status_code=403, detail={"code": "local_only", "message": "内部就绪探针仅允许本机回环访问。"})
+        history_store = getattr(app.state.service, "history_store", None)
+        voice_profiles = getattr(app.state, "voice_profiles", None)
+        db_paths = [
+            getattr(history_store, "path", None),
+            getattr(voice_profiles, "path", None),
+        ]
+        db_writable = await asyncio.to_thread(_check_sqlite_writable, db_paths)
+        devices_hub = getattr(app.state, "devices", None)
+        device_gateway_ok = bool(getattr(devices_hub, "gateway_running", False))
+        ready = bool(db_writable and device_gateway_ok)
+        return {
+            "ready": ready,
+            "ok": ready,
+            "git_commit": resolved_git_commit,
+            "db_writable": db_writable,
+            "device_gateway_ok": device_gateway_ok,
+        }
+
     @app.get("/health")
     async def health(request: Request):
         gate: PasscodeGate = app.state.passcode_gate
@@ -535,11 +654,23 @@ def create_app(settings: Settings | None = None, provider: ChatProvider | None =
 
     @app.post("/api/approvals/{approval_id}")
     async def decide_approval(approval_id: str, body: ApprovalDecisionRequest):
-        res = app.state.service.resolve_approval(approval_id, body.decision, session_id=body.session_id)
+        res = await app.state.service.resolve_approval_async(approval_id, body.decision, session_id=body.session_id)
         desktop_hub_inst = getattr(app.state, "desktop", None)
         if desktop_hub_inst is not None and hasattr(desktop_hub_inst, "clear_bubble"):
-            await desktop_hub_inst.clear_bubble(approval_id=approval_id)
+            await desktop_hub_inst.clear_bubble(
+                approval_id=approval_id,
+                node_id=str(res.get("canonical_node_id") or "") or None,
+            )
         return res
+
+    @app.post("/api/approvals/{approval_id}/execute")
+    async def execute_approval(approval_id: str, body: ApprovalDecisionRequest):
+        return await app.state.service.execute_approved_action(
+            approval_id,
+            body.decision,
+            session_id=body.session_id,
+            source="web",
+        )
 
     @app.post("/api/desktop/mode")
     async def set_desktop_control_mode(body: dict):
@@ -561,6 +692,30 @@ def create_app(settings: Settings | None = None, provider: ChatProvider | None =
         paused = bool(body.get("paused", True))
         node_id = str(body.get("node_id") or "").strip() or None
         return await app.state.desktop.set_paused(paused, node_id=node_id)
+
+    @app.post("/api/desktop/stop")
+    async def stop_desktop_control(body: dict | None = None):
+        node_id = str(body.get("node_id") or "").strip() or None if isinstance(body, dict) else None
+        confirmations = getattr(getattr(app.state.service, "tool_gateway", None), "confirmations", None)
+        if confirmations is not None and hasattr(confirmations, "revoke_all_desktop_leases"):
+            confirmations.revoke_all_desktop_leases()
+        # Cancel only sessions actively running desktop control; leave pure chat turns untouched.
+        current = None
+        with suppress(RuntimeError):
+            current = asyncio.current_task()
+        for sess in list(app.state.service.sessions.values()):
+            if not getattr(sess, "desktop_active", False):
+                continue
+            task = getattr(sess, "active_task", None)
+            if task is not None and task is not current and not task.done() and not task.cancelling():
+                marker = app.state.cancel_markers.get(task)
+                if marker is not None:
+                    token = "chat_stop_" + secrets.token_hex(16)
+                    marker.update(token=token, turn_id=sess.active_turn_id)
+                    task.cancel(token)
+                else:
+                    task.cancel("desktop_stop")
+        return await app.state.desktop.stop_control(node_id=node_id)
 
     mount_desktop_admin_routes(app, lambda: app.state.desktop, public=bool(startup_config.public_origin))
 
@@ -592,8 +747,10 @@ def create_app(settings: Settings | None = None, provider: ChatProvider | None =
 
     @app.post("/chat/cancel")
     async def chat_cancel(body: ChatCancelRequest):
-        stopped = await stop_active_turn(body.session_id, body.turn_id)
-        return {"ok": True, "stopped": stopped}
+        session = app.state.service.get_session(body.session_id)
+        was_desktop = bool(getattr(session, "desktop_active", False))
+        stopped = await stop_active_turn(body.session_id, body.turn_id, stop_desktop=was_desktop)
+        return {"ok": True, "stopped": stopped, "desktop_stopped": bool(stopped and was_desktop)}
 
     @app.post("/chat", response_model=ChatResponse)
     async def chat(request: ChatRequest):
@@ -772,18 +929,23 @@ def create_app(settings: Settings | None = None, provider: ChatProvider | None =
         return {"session_id": str(session_id),
                 "history": service.session_detail(session_id).messages}
 
-    async def stop_active_turn(session_id, turn_id=None):
-        """停止会话当前活跃回合；若它正好是文字 /chat，先打专属标记，让文字端返回 409 而不是 500。
-
-        只标记文字 HTTP task（cancel_markers 中存在），语音/其他取消仍走原 service.stop 的普通取消；
-        turn_id 为空表示“停止该会话当前回合”（/api/voice/turn 的混合通道场景）。
-        """
+    async def stop_active_turn(session_id, turn_id=None, *, stop_desktop: bool | None = None):
+        """停止会话当前活跃回合；先核验 turn_id 匹配，再决定是否撤回桌面租约与中止桌面任务。"""
         service = app.state.service
-        tool_gateway = getattr(service, "tool_gateway", None)
-        confirmations = getattr(tool_gateway, "confirmations", None) if tool_gateway is not None else None
-        if confirmations is not None and hasattr(confirmations, "revoke_all_desktop_leases"):
-            confirmations.revoke_all_desktop_leases()
         session = service.get_session(session_id)
+        # Stale turn_id MUST NOT cancel a newer turn or revoke active desktop leases!
+        if turn_id is not None and session.active_turn_id != turn_id:
+            return False
+        should_stop_desktop = (
+            bool(stop_desktop)
+            if stop_desktop is not None
+            else bool(getattr(session, "desktop_active", False))
+        )
+        if should_stop_desktop:
+            tool_gateway = getattr(service, "tool_gateway", None)
+            confirmations = getattr(tool_gateway, "confirmations", None) if tool_gateway is not None else None
+            if confirmations is not None and hasattr(confirmations, "revoke_all_desktop_leases"):
+                confirmations.revoke_all_desktop_leases()
         task = session.active_task
         if (task is not None and task is not asyncio.current_task() and not task.done()
                 and not task.cancelling() and (turn_id is None or session.active_turn_id == turn_id)):
@@ -794,9 +956,10 @@ def create_app(settings: Settings | None = None, provider: ChatProvider | None =
                 task.cancel(token)
             else:
                 task.cancel()
-        desktop = getattr(app.state, "desktop", None)
-        if desktop is not None and hasattr(desktop, "abort_all"):
-            await desktop.abort_all()
+        if should_stop_desktop:
+            desktop = getattr(app.state, "desktop", None)
+            if desktop is not None and hasattr(desktop, "abort_all"):
+                await desktop.abort_all()
         return await service.stop(session_id, turn_id)
 
     async def stop_requested_turn(body: VoiceStopRequest):
@@ -1208,8 +1371,8 @@ def create_app(settings: Settings | None = None, provider: ChatProvider | None =
             else body.desktop_planner_base_url.strip()
         )
         if custom_url:
-            from .api_requests import validate_url
-            custom_url = validate_url(custom_url)
+            from .api_requests import validate_outbound_url_async
+            custom_url = await validate_outbound_url_async(custom_url, public_mode=bool(base.public_origin))
         candidate = base.model_copy(update={
             "desktop_planner_model": (
                 base.desktop_planner_model

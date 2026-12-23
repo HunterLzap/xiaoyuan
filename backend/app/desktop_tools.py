@@ -157,10 +157,16 @@ DESKTOP_GUI_ACTION_SPEC = ToolSpec(
                             "maxItems": 5,
                         },
                         "scroll_y": {"type": "integer", "minimum": -50, "maximum": 50},
+                        "observation_id": {"type": "string", "maxLength": 64},
                     },
                     "required": ["action"],
                     "additionalProperties": False,
                 },
+            },
+            "observation_id": {
+                "type": "string",
+                "maxLength": 64,
+                "description": "最近一次 desktop_inspect_screen 或操作返回画面对应的 observation_id；点击、click_and_type、带 element_index 或带坐标的 scroll 必须携带且与当前画面一致。",
             },
             "element_index": {
                 "type": "integer",
@@ -255,13 +261,33 @@ class _DesktopBaseTool:
     def __init__(self, hub: DesktopHub):
         self.hub = hub
 
-    def _consume_after_screenshot(
+    @staticmethod
+    async def _rpc_call(conn, action: str, params: dict, *, timeout: float, trace: dict | None = None) -> dict:
+        exp_epoch = trace.get("expected_exec_epoch") if isinstance(trace, dict) else None
+        exp_gen = trace.get("expected_connection_generation") if isinstance(trace, dict) else None
+        if exp_epoch is not None or exp_gen is not None:
+            try:
+                return await conn.rpc(
+                    action,
+                    params,
+                    timeout=timeout,
+                    expected_epoch=exp_epoch,
+                    expected_generation=exp_gen,
+                )
+            except TypeError:
+                pass
+        return await conn.rpc(action, params, timeout=timeout)
+
+    async def _consume_after_screenshot(
         self, conn, out: dict, trace: dict | None,
     ) -> dict:
         after_shot = out.pop("after_screenshot", None)
         if not isinstance(after_shot, dict):
             return out
-        ingested = self.hub.ingest_after_screenshot(conn, after_shot)
+        if hasattr(self.hub, "ingest_after_screenshot_async"):
+            ingested = await self.hub.ingest_after_screenshot_async(conn, after_shot)
+        else:
+            ingested = self.hub.ingest_after_screenshot(conn, after_shot)
         if ingested.get("active_window") or "active_window" not in out:
             out["active_window"] = ingested.get("active_window") or {}
         if ingested.get("focused_element") is not None or "focused_element" not in out:
@@ -270,6 +296,10 @@ class _DesktopBaseTool:
         out["som_annotated"] = ingested["som_annotated"]
         out["captured_at"] = ingested["captured_at"]
         out["screenshot_url"] = ingested["screenshot_url"]
+        if ingested.get("observation_id"):
+            out["observation_id"] = ingested["observation_id"]
+        if ingested.get("privacy_guard_status"):
+            out["privacy_guard_status"] = ingested["privacy_guard_status"]
         if "screen_changed" in ingested:
             out["screen_changed"] = ingested["screen_changed"]
         if ingested.get("password_fields_redacted"):
@@ -371,7 +401,7 @@ class DesktopClipboardSetTool(_DesktopBaseTool):
 
     async def run(self, arguments, *, trace=None):
         conn = self.hub.resolve_node(arguments.get("node_id"))
-        res = await conn.rpc("clipboard_set", {"text": arguments["text"]}, timeout=10.0)
+        res = await self._rpc_call(conn, "clipboard_set", {"text": arguments["text"]}, timeout=10.0, trace=trace)
         return {"node_id": conn.node_id, "node_name": conn.name, "os": conn.os_name, **res}
 
 
@@ -383,10 +413,12 @@ class DesktopOpenTool(_DesktopBaseTool):
         if is_sensitive_path(target):
             raise ProviderError(403, "access_denied", "禁止直接打开敏感凭证文件。")
         conn = self.hub.resolve_node(arguments.get("node_id"))
-        res = await conn.rpc(
+        res = await self._rpc_call(
+            conn,
             "open",
             {"target": target, "kind": arguments.get("kind") or "auto", "capture_after": True},
             timeout=15.0,
+            trace=trace,
         )
         has_after = isinstance(res.get("after_screenshot"), dict)
         out = {
@@ -400,7 +432,22 @@ class DesktopOpenTool(_DesktopBaseTool):
                 "应用/目标已触发启动，请调用 desktop_inspect_screen 确认其窗口已真实前置并定位输入框或按钮，不要只打开应用就停下。"
             ),
         }
-        return self._consume_after_screenshot(conn, out, trace)
+        return await self._consume_after_screenshot(conn, out, trace)
+
+
+_OBSERVATION_REQUIRED_ACTIONS = frozenset({"click", "double_click", "right_click", "click_and_type"})
+
+
+def step_requires_observation_id(step: dict) -> bool:
+    """Plan 3.0.1 mandatory observation_id whitelist/blacklist."""
+    action = str(step.get("action") or "").strip().lower()
+    if action in _OBSERVATION_REQUIRED_ACTIONS:
+        return True
+    if step.get("element_index") is not None:
+        return True
+    if action == "scroll" and (step.get("x") is not None or step.get("y") is not None):
+        return True
+    return False
 
 
 class DesktopGuiActionTool(_DesktopBaseTool):
@@ -424,7 +471,14 @@ class DesktopGuiActionTool(_DesktopBaseTool):
             raise ProviderError(422, "tool_arguments", "hotkey 必须提供 keys 按键数组。")
 
     def _build_step_payload(
-        self, conn, step: dict, *, capture_after: bool, bind_observation: bool = True,
+        self,
+        conn,
+        step: dict,
+        *,
+        capture_after: bool,
+        bind_observation: bool = True,
+        top_observation_id: str | None = None,
+        frozen_target: dict | None = None,
     ) -> tuple[dict, int | None, int | None, dict | None]:
         self._validate_step(step)
         action = step["action"]
@@ -432,26 +486,74 @@ class DesktopGuiActionTool(_DesktopBaseTool):
         x = step.get("x")
         y = step.get("y")
         matched_element = None
+        req_obs_id = str(step.get("observation_id") or top_observation_id or "").strip() or None
+        requires_obs = step_requires_observation_id(step)
+        obs = None
+        if requires_obs or req_obs_id:
+            if hasattr(self.hub, "resolve_observation"):
+                obs = self.hub.resolve_observation(conn, req_obs_id, required=requires_obs)
+            elif requires_obs and not req_obs_id:
+                raise ProviderError(409, "screen_changed", "缺少当前画面对应的 observation_id。")
+
         if action in {"focus_window", "wait"}:
             scr_x = scr_y = None
+        elif (
+            element_index is not None
+            and isinstance(frozen_target, dict)
+            and frozen_target.get("x") is not None
+            and frozen_target.get("y") is not None
+        ):
+            # Executing an approved element_index step: use its frozen coordinates/geometry,
+            # never re-resolve against a newer screen and never apply it to a pure-coordinate step.
+            scr_x = int(frozen_target["x"])
+            scr_y = int(frozen_target["y"])
+            matched_element = {
+                "name": str(frozen_target.get("element_name") or ""),
+                "role": str(frozen_target.get("element_role") or ""),
+                "x": scr_x,
+                "y": scr_y,
+                **({"width": int(frozen_target["width"]), "height": int(frozen_target["height"])}
+                   if frozen_target.get("width") is not None and frozen_target.get("height") is not None else {}),
+            }
         elif element_index is not None:
-            scr_x, scr_y, matched_element = self.hub.resolve_ui_element(conn, int(element_index))
+            scr_x, scr_y, matched_element = self.hub.resolve_ui_element(
+                conn,
+                int(element_index),
+                observation_id=obs.observation_id if obs is not None else req_obs_id,
+            )
         else:
             default_space_fn = getattr(self.hub, "default_coord_space", None)
             default_space = str(default_space_fn()) if callable(default_space_fn) else "image"
             coord_space = str(step.get("coord_space") or default_space)
-            scr_x, scr_y = self.hub.convert_coordinates(conn, x, y, coord_space=coord_space)
+            scr_x, scr_y = self.hub.convert_coordinates(conn, x, y, coord_space=coord_space, observation=obs)
         payload: dict = {"action": action, "capture_after": capture_after}
         if bind_observation and action not in {"focus_window", "wait"}:
-            obs_win = getattr(conn, "last_observation_window", None)
+            obs_win = (
+                dict(obs.active_window)
+                if obs is not None and isinstance(obs.active_window, dict)
+                else getattr(conn, "last_observation_window", None)
+            )
             if isinstance(obs_win, dict) and (obs_win.get("app") or obs_win.get("process")):
                 payload["expected_window"] = dict(obs_win)
-                obs_id = getattr(conn, "last_observation_id", "")
-                if obs_id:
-                    payload["observation_id"] = obs_id
+            bound_obs_id = obs.observation_id if obs is not None else (req_obs_id or getattr(conn, "last_observation_id", ""))
+            if bound_obs_id:
+                payload["observation_id"] = bound_obs_id
         if scr_x is not None and scr_y is not None:
             payload["x"] = scr_x
             payload["y"] = scr_y
+        if isinstance(matched_element, dict):
+            el_name = str(matched_element.get("name") or "").strip()
+            el_role = str(matched_element.get("role") or "").strip()
+            if el_name:
+                payload["element_name"] = el_name
+            if el_role:
+                payload["element_role"] = el_role
+            if matched_element.get("x") is not None and matched_element.get("y") is not None:
+                rect: dict[str, int] = {"x": int(matched_element["x"]), "y": int(matched_element["y"])}
+                if matched_element.get("width") is not None and matched_element.get("height") is not None:
+                    rect["width"] = int(matched_element["width"])
+                    rect["height"] = int(matched_element["height"])
+                payload["target_rect"] = rect
         if action == "wait":
             payload["wait_seconds"] = step.get("wait_seconds", 1.5)
         if "text" in step:
@@ -515,10 +617,39 @@ class DesktopGuiActionTool(_DesktopBaseTool):
         for step in steps:
             self._validate_step(step)
         conn = self.hub.resolve_node(arguments.get("node_id"))
+        top_obs_id = str(arguments.get("observation_id") or "").strip() or None
+        raw_frozen = trace.get("frozen_target") if isinstance(trace, dict) else None
+        frozen_by_step = (
+            raw_frozen.get("by_step")
+            if isinstance(raw_frozen, dict) and isinstance(raw_frozen.get("by_step"), dict)
+            else None
+        )
+
+        def _frozen_for_step(step_idx: int, step_dict: dict) -> dict | None:
+            if step_dict.get("element_index") is None:
+                return None
+            if frozen_by_step is not None:
+                cand = frozen_by_step.get(str(step_idx))
+                return cand if isinstance(cand, dict) else None
+            if step_idx == 0 and isinstance(raw_frozen, dict) and raw_frozen.get("x") is not None:
+                return raw_frozen
+            return None
+
         if len(steps) == 1:
             step = steps[0]
-            payload, scr_x, scr_y, matched_element = self._build_step_payload(conn, step, capture_after=True)
-            res = await conn.rpc("gui_action", payload, timeout=15.0)
+            payload, scr_x, scr_y, matched_element = self._build_step_payload(
+                conn,
+                step,
+                capture_after=True,
+                top_observation_id=top_obs_id,
+                frozen_target=_frozen_for_step(0, step),
+            )
+            try:
+                res = await self._rpc_call(conn, "gui_action", payload, timeout=15.0, trace=trace)
+            except ProviderError as err:
+                if getattr(err, "partial_side_effect", False) and hasattr(conn, "invalidate_observations"):
+                    conn.invalidate_observations()
+                raise
             has_after = isinstance(res.get("after_screenshot"), dict)
             out = {
                 "node_id": conn.node_id,
@@ -526,7 +657,7 @@ class DesktopGuiActionTool(_DesktopBaseTool):
                 "os": conn.os_name,
                 "screen_coords": {"x": scr_x, "y": scr_y} if scr_x is not None and scr_y is not None else None,
                 **res,
-                "verified_on_screen": has_after,
+                "after_screenshot_captured": has_after,
                 "next_step_note": (
                     "已附带操作后画面与最新控件树，请直接核对当前窗口与元素，无需重复截图。"
                     if has_after else (
@@ -539,13 +670,18 @@ class DesktopGuiActionTool(_DesktopBaseTool):
             }
             if matched_element is not None:
                 out["matched_element"] = matched_element
-            out = self._consume_after_screenshot(conn, out, trace)
+            out = await self._consume_after_screenshot(conn, out, trace)
             return self._apply_change_feedback(conn, out, steps)
 
         # Multi-step batch: validate all steps before firing, only capture screenshot on the final step.
         prepared = [
             self._build_step_payload(
-                conn, step, capture_after=(idx == len(steps) - 1), bind_observation=(idx == 0),
+                conn,
+                step,
+                capture_after=(idx == len(steps) - 1),
+                bind_observation=(idx == 0),
+                top_observation_id=top_obs_id,
+                frozen_target=_frozen_for_step(idx, step),
             )
             for idx, step in enumerate(steps)
         ]
@@ -553,13 +689,89 @@ class DesktopGuiActionTool(_DesktopBaseTool):
         last_res: dict = {}
         last_coords = None
         last_matched = None
+        # Carry original window + target metadata across the ENTIRE micro-combo batch so later clicks,
+        # pastes, or Return hotkeys cannot silently re-anchor onto a drifted window/control — even when
+        # step 0 is `wait`.
+        batch_expected_window = None
+        anchor_obs = None
+        if top_obs_id and hasattr(conn, "get_observation"):
+            anchor_obs = conn.get_observation(top_obs_id)
+        if anchor_obs is not None and isinstance(anchor_obs.active_window, dict) and (
+            anchor_obs.active_window.get("app") or anchor_obs.active_window.get("process")
+        ):
+            batch_expected_window = dict(anchor_obs.active_window)
+        else:
+            last_obs_win = getattr(conn, "last_observation_window", None)
+            if isinstance(last_obs_win, dict) and (last_obs_win.get("app") or last_obs_win.get("process")):
+                batch_expected_window = dict(last_obs_win)
+            elif prepared and isinstance(prepared[0][0].get("expected_window"), dict):
+                batch_expected_window = dict(prepared[0][0]["expected_window"])
+
+        prev_target_meta: dict = {}
+        had_prior_input_or_click = False
         for idx, (payload, scr_x, scr_y, matched_element) in enumerate(prepared):
+            if batch_expected_window is not None and "expected_window" not in payload and payload.get("action") not in {"focus_window", "wait"}:
+                payload["expected_window"] = dict(batch_expected_window)
+            if payload.get("action") in {"click", "double_click", "click_and_type"}:
+                prev_target_meta = {
+                    k: payload[k]
+                    for k in ("expected_window", "element_name", "element_role", "target_rect", "x", "y")
+                    if k in payload
+                }
+            elif payload.get("action") in {"type_text", "paste_text", "hotkey"}:
+                if prev_target_meta:
+                    for k, v in prev_target_meta.items():
+                        if k not in payload and k not in {"x", "y"}:
+                            payload[k] = v
+                    if "target_rect" not in payload and "x" in prev_target_meta and "y" in prev_target_meta:
+                        payload["target_rect"] = {"x": prev_target_meta["x"], "y": prev_target_meta["y"]}
+                elif payload.get("action") == "hotkey" and isinstance(last_res.get("focused_element"), dict):
+                    # Standalone type_text/paste_text -> hotkey(Return) batch: carry observed focus to Return check.
+                    foc = last_res["focused_element"]
+                    if foc.get("name"):
+                        payload.setdefault("element_name", str(foc["name"]))
+                    if foc.get("role"):
+                        payload.setdefault("element_role", str(foc["role"]))
+                    if foc.get("x") is not None and foc.get("y") is not None:
+                        rect = {"x": int(foc["x"]), "y": int(foc["y"])}
+                        if foc.get("width") is not None and foc.get("height") is not None:
+                            rect["width"] = int(foc["width"])
+                            rect["height"] = int(foc["height"])
+                        payload.setdefault("target_rect", rect)
+                if payload.get("action") == "hotkey" and had_prior_input_or_click:
+                    raw_keys = payload.get("keys")
+                    norm_keys = [str(k).strip().lower() for k in (raw_keys or ()) if str(k).strip()]
+                    if len(norm_keys) == 1 and norm_keys[0] in {"return", "enter"}:
+                        payload["require_target_verify"] = True
             try:
-                last_res = await conn.rpc("gui_action", payload, timeout=15.0)
+                last_res = await self._rpc_call(conn, "gui_action", payload, timeout=15.0, trace=trace)
             except ProviderError as err:
+                partial_in_step = bool(getattr(err, "partial_side_effect", False))
+                total_done = completed + (int(getattr(err, "completed_steps", 0) or 0) if partial_in_step else 0)
+                if completed > 0 or partial_in_step:
+                    err.partial_side_effect = True
+                    err.completed_steps = total_done
+                    if hasattr(conn, "invalidate_observations"):
+                        conn.invalidate_observations()
                 err.message = f"多步连招在第 {idx + 1}/{len(prepared)} 步中断（已完成 {completed} 步）：{err.message}"
                 raise
             completed += 1
+            if payload.get("action") in {"click", "double_click", "click_and_type", "type_text", "paste_text"}:
+                had_prior_input_or_click = True
+            if payload.get("action") in {"type_text", "paste_text"} and not prev_target_meta:
+                foc = last_res.get("focused_element")
+                if isinstance(foc, dict) and foc:
+                    prev_target_meta = {
+                        **({"expected_window": dict(batch_expected_window)} if batch_expected_window else {}),
+                        **({"element_name": str(foc["name"])} if foc.get("name") else {}),
+                        **({"element_role": str(foc["role"])} if foc.get("role") else {}),
+                    }
+                    if foc.get("x") is not None and foc.get("y") is not None:
+                        rect = {"x": int(foc["x"]), "y": int(foc["y"])}
+                        if foc.get("width") is not None and foc.get("height") is not None:
+                            rect["width"] = int(foc["width"])
+                            rect["height"] = int(foc["height"])
+                        prev_target_meta["target_rect"] = rect
             last_coords = {"x": scr_x, "y": scr_y} if scr_x is not None and scr_y is not None else last_coords
             if matched_element is not None:
                 last_matched = matched_element
@@ -572,7 +784,7 @@ class DesktopGuiActionTool(_DesktopBaseTool):
             "batch_steps_completed": completed,
             "screen_coords": last_coords,
             **last_res,
-            "verified_on_screen": has_after,
+            "after_screenshot_captured": has_after,
             "next_step_note": (
                 f"已完成 {completed}/{len(prepared)} 步连招并附带最新画面与控件树，请直接核对界面状态。"
                 if has_after else
@@ -581,7 +793,7 @@ class DesktopGuiActionTool(_DesktopBaseTool):
         }
         if last_matched is not None:
             out["matched_element"] = last_matched
-        out = self._consume_after_screenshot(conn, out, trace)
+        out = await self._consume_after_screenshot(conn, out, trace)
         return self._apply_change_feedback(conn, out, steps)
 
 
@@ -595,10 +807,12 @@ class DesktopRunCommandTool(_DesktopBaseTool):
             raise ProviderError(403, "access_denied", "禁止在敏感目录中执行命令。")
         conn = self.hub.resolve_node(arguments.get("node_id"))
         timeout = min(30, max(1, int(arguments.get("timeout_seconds") or 10)))
-        res = await conn.rpc(
+        res = await self._rpc_call(
+            conn,
             "run_command",
             {"command": command, "cwd": cwd or None, "timeout_seconds": timeout},
             timeout=float(timeout + 5),
+            trace=trace,
         )
         return {"node_id": conn.node_id, "node_name": conn.name, "os": conn.os_name, **res}
 

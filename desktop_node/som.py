@@ -5,6 +5,7 @@ import importlib.util
 import json
 import os
 import re
+import secrets
 import shutil
 import subprocess
 import sys
@@ -307,58 +308,65 @@ def redact_password_fields(
     pil_image=None,
     quality: int = 65,
 ) -> tuple[bytes, int, object | None]:
-    """Black out password input rectangles locally before frames leave the machine.
+    """Black out password input / privacy rectangles locally before frames leave the machine.
 
     Returns `(redacted_jpeg_bytes, count, updated_pil_image)`.
+    Raises `RuntimeError` (fail-closed) when rects were detected but masking cannot be performed.
     """
     if not password_rects or (not image_bytes and pil_image is None):
         return image_bytes, 0, pil_image
     if image_width <= 0 or image_height <= 0:
-        return image_bytes, 0, pil_image
+        raise RuntimeError("privacy_mask_failed: invalid image dimensions for masking")
 
     sx = (image_width / float(screen_width)) if screen_width > 0 else 1.0
     sy = (image_height / float(screen_height)) if screen_height > 0 else 1.0
     rects: list[tuple[float, float, float, float]] = []
+    expected_count = 0
     for item in password_rects:
         if not isinstance(item, dict):
-            continue
+            raise RuntimeError("privacy_mask_failed: invalid privacy/password target entry")
+        expected_count += 1
         try:
             cx = float(item["x"]) * sx
             cy = float(item["y"]) * sy
             bw = float(item.get("width") or 120.0) * sx
             bh = float(item.get("height") or 28.0) * sy
-        except (KeyError, TypeError, ValueError):
-            continue
+        except (KeyError, TypeError, ValueError) as err:
+            raise RuntimeError("privacy_mask_failed: malformed privacy/password target coordinates") from err
         if bw < 4.0 or bh < 4.0:
-            continue
+            raise RuntimeError("privacy_mask_failed: privacy/password target dimensions too small")
         pad = 3.0
         x0 = max(0.0, cx - bw / 2.0 - pad)
         y0 = max(0.0, cy - bh / 2.0 - pad)
         x1 = min(float(image_width), cx + bw / 2.0 + pad)
         y1 = min(float(image_height), cy + bh / 2.0 + pad)
-        if x1 - x0 >= 4.0 and y1 - y0 >= 4.0:
-            rects.append((x0, y0, x1, y1))
+        if x1 - x0 < 4.0 or y1 - y0 < 4.0:
+            raise RuntimeError("privacy_mask_failed: privacy/password target falls outside capturable image bounds")
+        rects.append((x0, y0, x1, y1))
 
-    if not rects:
-        return image_bytes, 0, pil_image
+    if not rects or len(rects) != expected_count:
+        raise RuntimeError("privacy_mask_failed: incomplete privacy/password mask coverage")
 
-    if importlib.util.find_spec("PIL") is not None:
-        from io import BytesIO
-        from PIL import Image, ImageDraw
+    if importlib.util.find_spec("PIL") is None:
+        raise RuntimeError("privacy_mask_failed: Pillow is required to redact privacy/password regions")
 
-        if pil_image is not None:
-            rgb = pil_image.copy() if pil_image.mode == "RGB" else pil_image.convert("RGB")
-        else:
-            with Image.open(BytesIO(image_bytes)) as img:
-                rgb = img.convert("RGB")
-        draw = ImageDraw.Draw(rgb)
-        for x0, y0, x1, y1 in rects:
-            draw.rectangle([x0, y0, x1, y1], fill=(0, 0, 0))
-        buf = BytesIO()
-        rgb.save(buf, format="JPEG", quality=max(40, min(int(quality), 95)))
-        return buf.getvalue(), len(rects), rgb
+    from io import BytesIO
+    from PIL import Image, ImageDraw
 
-    return image_bytes, 0, pil_image
+    if pil_image is not None:
+        rgb = pil_image.copy() if pil_image.mode == "RGB" else pil_image.convert("RGB")
+    else:
+        with Image.open(BytesIO(image_bytes)) as img:
+            rgb = img.convert("RGB")
+    draw = ImageDraw.Draw(rgb)
+    for x0, y0, x1, y1 in rects:
+        draw.rectangle([x0, y0, x1, y1], fill=(0, 0, 0))
+    buf = BytesIO()
+    rgb.save(buf, format="JPEG", quality=max(40, min(int(quality), 95)))
+    redacted_bytes = buf.getvalue()
+    if not redacted_bytes:
+        raise RuntimeError("privacy_mask_failed: empty JPEG output after redaction")
+    return redacted_bytes, len(rects), rgb
 
 
 # Default privacy window rules: password managers + banking/payment/auth windows only.
@@ -419,3 +427,70 @@ def filter_elements_outside_rects(elements: list[dict], masked_rects: list[dict]
             continue
         kept.append(elem)
     return kept
+
+
+def generate_observation_id() -> str:
+    """Generate a unique immutable observation identifier (`obs_<16hex>`)."""
+    return f"obs_{secrets.token_hex(8)}"
+
+
+def prepare_som_elements(
+    raw_elements: list[dict] | None,
+    *,
+    masked_rects: list[dict] | None = None,
+    max_elements: int = 70,
+) -> list[dict]:
+    """Single authoritative SoM element normalization & sequential indexing pipeline.
+
+    Steps (executed ONCE on the desktop node before drawing SoM boxes):
+    1. Clean invalid elements (must be dicts with valid numeric x/y).
+    2. Filter out password inputs and any element overlapping masked privacy/password rects.
+    3. Truncate to at most `max_elements` (capped at 70).
+    4. Assign final sequential `index = 0..N-1` once.
+    """
+    if not raw_elements:
+        return []
+    cap = max(0, min(int(max_elements), 70))
+    if cap == 0:
+        return []
+
+    cleaned: list[dict] = []
+    for elem in raw_elements:
+        if not isinstance(elem, dict):
+            continue
+        if elem.get("is_password"):
+            continue
+        try:
+            cx = int(round(float(elem["x"])))
+            cy = int(round(float(elem["y"])))
+        except (KeyError, TypeError, ValueError):
+            continue
+        item: dict = {
+            "role": str(elem.get("role") or "")[:32],
+            "name": str(elem.get("name") or "")[:64],
+            "value": str(elem.get("value") or "")[:60],
+            "x": cx,
+            "y": cy,
+            "focused": bool(elem.get("focused")),
+        }
+        if elem.get("width") is not None and elem.get("height") is not None:
+            try:
+                w = int(round(float(elem["width"])))
+                h = int(round(float(elem["height"])))
+                if w > 0 and h > 0:
+                    item["width"] = w
+                    item["height"] = h
+            except (TypeError, ValueError):
+                pass
+        cleaned.append(item)
+
+    if masked_rects:
+        cleaned = filter_elements_outside_rects(cleaned, masked_rects)
+
+    truncated = cleaned[:cap]
+    final_elements: list[dict] = []
+    for idx, item in enumerate(truncated):
+        entry = dict(item)
+        entry["index"] = idx
+        final_elements.append(entry)
+    return final_elements

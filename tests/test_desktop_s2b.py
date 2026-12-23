@@ -196,7 +196,19 @@ def test_desktop_gui_action_batch_steps_and_mid_batch_abort(tmp_path):
     tool = DesktopGuiActionTool(hub)
 
     async def _run():
+        from backend.app.desktop import _ingest_screenshot_payload
+        obs1 = _ingest_screenshot_payload(conn, {
+            "observation_id": "obs_batch_1",
+            "image_base64": "",
+            "mime_type": "image/jpeg",
+            "image_width": 1440,
+            "image_height": 900,
+            "screen_width": 1440,
+            "screen_height": 900,
+            "ui_elements": [],
+        })
         out = await tool.run({
+            "observation_id": obs1["observation_id"],
             "actions": [
                 {"action": "click", "x": 100, "y": 200, "coord_space": "screen"},
                 {"action": "type_text", "text": "hello"},
@@ -208,8 +220,19 @@ def test_desktop_gui_action_batch_steps_and_mid_batch_abort(tmp_path):
         assert [p["capture_after"] for _, p in recorded] == [False, False, True]
 
         recorded.clear()
+        obs2 = _ingest_screenshot_payload(conn, {
+            "observation_id": "obs_batch_2",
+            "image_base64": "",
+            "mime_type": "image/jpeg",
+            "image_width": 1440,
+            "image_height": 900,
+            "screen_width": 1440,
+            "screen_height": 900,
+            "ui_elements": [],
+        })
         with pytest.raises(ProviderError) as err:
             await tool.run({
+                "observation_id": obs2["observation_id"],
                 "actions": [
                     {"action": "click", "x": 10, "y": 20, "coord_space": "screen"},
                     {"action": "type_text", "text": "BOOM"},
@@ -564,3 +587,107 @@ def test_magpie_routing_group_and_prefixed_vision_models_stay_on_local_gateway(t
         assert body["model"] == "group/desktop-vision"
         assert body["native_vision"] is True
         assert body["reply"] == "OK"
+
+
+def test_v020_micro_combo_target_drift_aborts_locally_without_cloud_calls():
+    """Section 4.1 (2): click -> paste_text -> return micro-combo verifies target focus locally
+    after click AND before return; any drift aborts immediately with screen_changed (0 cloud calls)."""
+    import pytest
+    from desktop_node.client import DesktopRpcError, execute_rpc
+    from desktop_node.platform_base import DesktopAdapter
+
+    class _MicroComboAdapter(DesktopAdapter):
+        os_name = "macos"
+
+        def __init__(self, focus_sequence: list[dict | None]):
+            self._focus_seq = list(focus_sequence)
+            self.clicks: list[tuple[int, int]] = []
+            self.pastes: list[str] = []
+            self.returns = 0
+            self.cloud_calls = 0
+
+        def screen_size(self):
+            return {"width": 1440, "height": 900}
+
+        def active_window(self):
+            return {"app": "Notes", "title": "Draft"}
+
+        def focused_element_fast(self):
+            if self._focus_seq:
+                return self._focus_seq.pop(0)
+            return None
+
+        def capture_screenshot(self, max_width=1280, max_height=800, quality=80):
+            return {"image_base64": "", "image_width": 1440, "image_height": 900}
+
+        def clipboard_get(self):
+            return {"text": "old"}
+
+        def clipboard_set(self, text):
+            return {"ok": True}
+
+        def open_target(self, target, kind="auto"):
+            return {"ok": True}
+
+        def gui_action(self, action, *, x=None, y=None, text=None, keys=None, scroll_y=0, submit=False,
+                       wait_seconds=1.5, stop_flag=None, verify_target=None):
+            if action == "click_and_type":
+                self.clicks.append((int(x or 0), int(y or 0)))
+                if verify_target is not None:
+                    verify_target("after_click")
+                self.pastes.append(str(text or ""))
+                if submit:
+                    if verify_target is not None:
+                        verify_target("before_return")
+                    self.returns += 1
+                return {"ok": True, "action": action}
+            return {"ok": True, "action": action}
+
+    target_params = {
+        "action": "click_and_type",
+        "x": 300,
+        "y": 400,
+        "text": "周报已更新",
+        "submit": True,
+        "capture_after": False,
+        "expected_window": {"app": "Notes", "title": "Draft"},
+        "element_name": "正文输入框",
+        "element_role": "AXTextArea",
+        "target_rect": {"x": 200, "y": 350, "width": 400, "height": 120},
+    }
+
+    # Case A: After click, focus landed on a DIFFERENT input box -> abort BEFORE paste and return.
+    adapter_after_click_drift = _MicroComboAdapter([
+        {"name": "全局搜索框", "role": "AXTextField", "x": 80, "y": 40, "width": 160, "height": 28},
+    ])
+    with pytest.raises(DesktopRpcError) as err_a:
+        execute_rpc(adapter_after_click_drift, "gui_action", dict(target_params))
+    assert err_a.value.code == "screen_changed"
+    assert len(adapter_after_click_drift.clicks) == 1
+    assert adapter_after_click_drift.pastes == []
+    assert adapter_after_click_drift.returns == 0
+    assert adapter_after_click_drift.cloud_calls == 0
+
+    # Case B: After click focus matches, paste runs, THEN focus drifts before Return -> abort BEFORE Return.
+    adapter_before_return_drift = _MicroComboAdapter([
+        {"name": "正文输入框", "role": "AXTextArea", "x": 200, "y": 350, "width": 400, "height": 120},
+        {"name": "删除确认按钮", "role": "AXButton", "x": 700, "y": 500, "width": 90, "height": 32},
+    ])
+    with pytest.raises(DesktopRpcError) as err_b:
+        execute_rpc(adapter_before_return_drift, "gui_action", dict(target_params))
+    assert err_b.value.code == "screen_changed"
+    assert len(adapter_before_return_drift.clicks) == 1
+    assert adapter_before_return_drift.pastes == ["周报已更新"]
+    assert adapter_before_return_drift.returns == 0
+    assert adapter_before_return_drift.cloud_calls == 0
+
+    # Case C: Happy path — target stays stable across both checks -> completes in 1 local RPC.
+    adapter_stable = _MicroComboAdapter([
+        {"name": "正文输入框", "role": "AXTextArea", "x": 200, "y": 350, "width": 400, "height": 120},
+        {"name": "正文输入框", "role": "AXTextArea", "x": 200, "y": 350, "width": 400, "height": 120},
+    ])
+    ok = execute_rpc(adapter_stable, "gui_action", dict(target_params))
+    assert ok["ok"] is True
+    assert adapter_stable.pastes == ["周报已更新"]
+    assert adapter_stable.returns == 1
+    assert adapter_stable.cloud_calls == 0

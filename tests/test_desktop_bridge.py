@@ -103,7 +103,8 @@ def test_desktop_admin_blocks_public_proxy(tmp_path):
     hub = DesktopHub(path=tmp_path / "desktop_nodes.json")
     hub.saved_nodes["offline-node"] = {"node_id": "offline-node", "name": "My Mac", "os": "macos", "screen": {"width": 1470, "height": 956}}
     app = create_app(settings, provider=_ScriptedLLM([]), desktop_hub=hub,
-                     settings_store=SettingsStore(tmp_path / ".env"))
+                     settings_store=SettingsStore(tmp_path / ".env"),
+                     _allow_unauthenticated_public_for_tests=True)
     headers = {"X-Assistant-Admin": proxy_key, "X-Local-Settings": "1", "Origin": origin}
     routes = (
         ("GET", "/api/desktop", None),
@@ -136,7 +137,8 @@ def test_desktop_admin_preserves_local_pairing_without_exposing_token_elsewhere(
     settings = _base_settings(tmp_path).model_copy(update={"desktop_enabled": False})
     hub = DesktopHub(path=tmp_path / "desktop_nodes.json")
     app = create_app(settings, provider=_ScriptedLLM([]), desktop_hub=hub,
-                     settings_store=SettingsStore(tmp_path / ".env"))
+                     settings_store=SettingsStore(tmp_path / ".env"),
+                     _allow_unauthenticated_public_for_tests=True)
     base_url = "http://127.0.0.1"
     with TestClient(app, base_url=base_url, client=("127.0.0.1", 50000)) as client:
         health = client.get("/health")
@@ -220,47 +222,37 @@ def test_desktop_computer_use_screenshot_vision_and_scaling(tmp_path):
     fake_png = base64.b64encode(b"FAKEJPEGDATA").decode("ascii")
     recorded_gui: list[dict] = []
 
-    class _FakeConn:
-        node_id = "win-desktop"
-        name = "Windows Desk"
-        os_name = "windows"
-        hostname = "win-pc"
-        arch = "AMD64"
-        capabilities = ["screenshot", "gui"]
-        screen = {"width": 2560, "height": 1440}
-        connected_at = "2026-11-16T00:00:00+00:00"
-        last_seen_at = "2026-11-16T00:00:00+00:00"
-        last_screenshot = None
-
-        class _FakeWs:
-            async def close(self, code=1000):
-                pass
-
-        ws = _FakeWs()
-
-        def close(self):
+    class _FakeWs:
+        async def send_json(self, _data):
             pass
 
-        def public(self):
-            return {"node_id": self.node_id, "name": self.name, "os": self.os_name, "online": True}
+        async def close(self, code=1000):
+            pass
 
-        async def rpc(self, action, params=None, timeout=25.0):
-            if action == "screenshot":
-                return {
-                    "image_base64": fake_png,
-                    "mime_type": "image/jpeg",
-                    "image_width": 1280,
-                    "image_height": 720,
-                    "screen_width": 2560,
-                    "screen_height": 1440,
-                    "active_window": {"app": "Code", "title": "xiaoyuan - VS Code"},
-                }
-            if action == "gui_action":
-                recorded_gui.append(params)
-                return {"ok": True, **params}
-            raise AssertionError(f"unexpected action {action}")
+    fake_conn = DesktopNodeConnection(
+        ws=_FakeWs(), hub=hub, node_id="win-desktop", name="Windows Desk",  # type: ignore[arg-type]
+        os_name="windows", hostname="win-pc", arch="AMD64",
+        capabilities=["screenshot", "gui"], screen={"width": 2560, "height": 1440},
+    )
 
-    hub.active["win-desktop"] = _FakeConn()  # type: ignore[assignment]
+    async def _fake_conn_rpc(action, params=None, timeout=25.0):
+        if action == "screenshot":
+            return {
+                "image_base64": fake_png,
+                "mime_type": "image/jpeg",
+                "image_width": 1280,
+                "image_height": 720,
+                "screen_width": 2560,
+                "screen_height": 1440,
+                "active_window": {"app": "Code", "title": "xiaoyuan - VS Code"},
+            }
+        if action == "gui_action":
+            recorded_gui.append(params)
+            return {"ok": True, **params}
+        raise AssertionError(f"unexpected action {action}")
+
+    fake_conn.rpc = _fake_conn_rpc  # type: ignore[method-assign]
+    hub.active["win-desktop"] = fake_conn
 
     async def fake_analyze(**kwargs):
         assert kwargs["img_w"] == 1280
@@ -280,9 +272,20 @@ def test_desktop_computer_use_screenshot_vision_and_scaling(tmp_path):
 
         # Image pixel (640, 360) in 1280x720 must map cleanly to logical screen (1280, 720) in 2560x1440.
         gui_tool = DesktopGuiActionTool(hub)
-        click_res = await gui_tool.run({"action": "click", "x": 640, "y": 360, "coord_space": "image"})
+        click_res = await gui_tool.run({
+            "action": "click",
+            "x": 640,
+            "y": 360,
+            "coord_space": "image",
+            "observation_id": res["observation_id"],
+        })
         assert click_res["screen_coords"] == {"x": 1280, "y": 720}
-        assert recorded_gui == [{"action": "click", "x": 1280, "y": 720, "capture_after": True}]
+        assert len(recorded_gui) == 1
+        assert recorded_gui[0]["action"] == "click"
+        assert recorded_gui[0]["x"] == 1280
+        assert recorded_gui[0]["y"] == 720
+        assert recorded_gui[0]["capture_after"] is True
+        assert recorded_gui[0]["observation_id"] == res["observation_id"]
 
         # Credential reads stay rejected even before RPC.
         read_tool = DesktopReadFileTool(hub)
@@ -339,6 +342,7 @@ def test_approval_card_rest_and_chat_execution_persistence(tmp_path):
         os_name = "macos"
         hostname = "mac"
         arch = "arm64"
+        control_mode = "confirm"
         capabilities = ["screenshot", "open", "gui", "shell"]
         screen = {"width": 1440, "height": 900}
         connected_at = "2026-11-16T00:00:00+00:00"
@@ -496,12 +500,14 @@ def test_windows_and_macos_adapter_logic_with_os_mocks(monkeypatch):
 
         def SetCursorPos(self, x, y):
             win_calls.append(("SetCursorPos", x, y))
+            return 1
 
         def mouse_event(self, flags, dx, dy, data, extra):
             win_calls.append(("mouse_event", flags, data))
 
         def SendInput(self, count, arr, size):
             win_calls.append(("SendInput", count))
+            return count
 
     monkeypatch.setattr("desktop_node.platform_windows.ctypes", SimpleNamespace(
         windll=SimpleNamespace(user32=_FakeUser32()),
@@ -761,53 +767,47 @@ def test_chat_stream_sse_progress_and_multistep_desktop_limit(tmp_path, monkeypa
             }])],
             [Completion(reply="", usage=None, finish_reason="tool_calls", tool_calls=[{
                 "id": "r6", "type": "function",
-                "function": {"name": "desktop_gui_action", "arguments": '{"action": "click", "x": 180, "y": 140}'},
+                "function": {"name": "desktop_gui_action", "arguments": '{"action": "click", "x": 180, "y": 140, "observation_id": "obs_feishu_2"}'},
             }])],
             ["已打开飞书并切换到张三的对话框。", Completion(reply="已打开飞书并切换到张三的对话框。", usage=None, finish_reason="stop")],
         ]),
         desktop_hub=hub,
     )
     rpc_calls = []
+    screenshot_seq = [0]
 
-    class _FakeNode:
-        node_id = "mac-main"
-        name = "My Mac"
-        os_name = "macos"
-        hostname = "mac"
-        arch = "arm64"
-        capabilities = ["screenshot", "open", "gui", "shell"]
-        screen = {"width": 1470, "height": 956}
-        connected_at = "2026-11-17T00:00:00+00:00"
-        last_seen_at = "2026-11-17T00:00:00+00:00"
-        last_screenshot = None
-
-        class _Ws:
-            async def close(self, code=1000):
-                pass
-
-        ws = _Ws()
-
-        def close(self):
+    class _StreamWs:
+        async def send_json(self, _data):
             pass
 
-        def public(self):
-            return {"node_id": self.node_id, "name": self.name, "os": self.os_name, "online": True}
+        async def close(self, code=1000):
+            pass
 
-        async def rpc(self, action, params=None, timeout=25.0):
-            rpc_calls.append(action)
-            if action == "screenshot":
-                return {
-                    "image_base64": base64.b64encode(b"fake").decode("ascii"),
-                    "mime_type": "image/jpeg",
-                    "image_width": 1280,
-                    "image_height": 800,
-                    "screen_width": 1470,
-                    "screen_height": 956,
-                    "active_window": {"app": "Lark", "title": "飞书"},
-                }
-            return {"ok": True}
+    stream_conn = DesktopNodeConnection(
+        ws=_StreamWs(), hub=hub, node_id="mac-main", name="My Mac",  # type: ignore[arg-type]
+        os_name="macos", hostname="mac", arch="arm64",
+        capabilities=["screenshot", "open", "gui", "shell"],
+        screen={"width": 1470, "height": 956}, control_mode="confirm",
+    )
 
-    hub.active["mac-main"] = _FakeNode()  # type: ignore[assignment]
+    async def _stream_rpc(action, params=None, timeout=25.0):
+        rpc_calls.append(action)
+        if action == "screenshot":
+            screenshot_seq[0] += 1
+            return {
+                "observation_id": f"obs_feishu_{screenshot_seq[0]}",
+                "image_base64": base64.b64encode(b"fake").decode("ascii"),
+                "mime_type": "image/jpeg",
+                "image_width": 1280,
+                "image_height": 800,
+                "screen_width": 1470,
+                "screen_height": 956,
+                "active_window": {"app": "Lark", "title": "飞书"},
+            }
+        return {"ok": True}
+
+    stream_conn.rpc = _stream_rpc  # type: ignore[method-assign]
+    hub.active["mac-main"] = stream_conn
     monkeypatch.setattr(
         "backend.app.desktop.DesktopHub._analyze_screenshot",
         lambda self, **kw: asyncio.sleep(0, result={"vision_analysis": "搜索框在左侧"}),
@@ -877,6 +877,12 @@ def test_desktop_node_hud_description_and_handle_request():
         def schedule_hide(self, delay=4.5):
             events.append(("schedule_hide", delay))
 
+        def suspend_for_capture(self):
+            return None
+
+        def restore_after_capture(self, state):
+            return None
+
     class _FakeWs:
         def __init__(self):
             self.sent = []
@@ -889,6 +895,9 @@ def test_desktop_node_hud_description_and_handle_request():
 
         def screen_size(self):
             return {"width": 1000, "height": 800}
+
+        def visible_windows(self):
+            return []
 
         def capture_screenshot(self, **kw):
             return {"image_base64": "x"}
@@ -920,43 +929,45 @@ def test_ui_tree_element_index_and_click_and_type(tmp_path, monkeypatch):
     hub = DesktopHub(path=tmp_path / "desktop_nodes.json")
     rpc_calls = []
 
-    class _FakeNode:
-        node_id = "mac-ui"
-        name = "My Mac"
-        os_name = "macos"
-        hostname = "mac"
-        arch = "arm64"
-        capabilities = ["screenshot", "open", "gui", "shell"]
-        screen = {"width": 1470, "height": 956}
-        connected_at = "2026-11-17T00:00:00+00:00"
-        last_seen_at = "2026-11-17T00:00:00+00:00"
-        last_screenshot = None
-        last_ui_elements = []
+    class _UiWs:
+        async def send_json(self, _data):
+            pass
 
-        async def rpc(self, action, params=None, timeout=25.0):
-            rpc_calls.append((action, params))
-            if action == "screenshot":
-                return {
-                    "image_base64": base64.b64encode(b"img").decode("ascii"),
-                    "mime_type": "image/jpeg",
-                    "image_width": 1280,
-                    "image_height": 800,
-                    "screen_width": 1470,
-                    "screen_height": 956,
-                    "active_window": {"app": "飞书", "title": "飞书"},
-                    "focused_element": {"role": "AXTextField", "name": "搜索", "value": ""},
-                    "ui_elements": [
-                        {"index": 0, "role": "AXButton", "name": "搜索（⌘＋K）", "value": "", "x": 34, "y": 143, "focused": False},
-                    ],
-                }
+        async def close(self, code=1000):
+            pass
+
+    ui_conn = DesktopNodeConnection(
+        ws=_UiWs(), hub=hub, node_id="mac-ui", name="My Mac",  # type: ignore[arg-type]
+        os_name="macos", hostname="mac", arch="arm64",
+        capabilities=["screenshot", "open", "gui", "shell"],
+        screen={"width": 1470, "height": 956},
+    )
+
+    async def _ui_rpc(action, params=None, timeout=25.0):
+        rpc_calls.append((action, params))
+        if action == "screenshot":
             return {
-                "ok": True,
-                "action": params["action"],
+                "image_base64": base64.b64encode(b"img").decode("ascii"),
+                "mime_type": "image/jpeg",
+                "image_width": 1280,
+                "image_height": 800,
+                "screen_width": 1470,
+                "screen_height": 956,
                 "active_window": {"app": "飞书", "title": "飞书"},
-                "focused_element": {"role": "AXTextField", "name": "搜索", "value": "Friday"},
+                "focused_element": {"role": "AXTextField", "name": "搜索", "value": ""},
+                "ui_elements": [
+                    {"index": 0, "role": "AXButton", "name": "搜索（⌘＋K）", "value": "", "x": 34, "y": 143, "focused": False},
+                ],
             }
+        return {
+            "ok": True,
+            "action": params["action"],
+            "active_window": {"app": "飞书", "title": "飞书"},
+            "focused_element": {"role": "AXTextField", "name": "搜索", "value": "Friday"},
+        }
 
-    hub.active["mac-ui"] = _FakeNode()  # type: ignore[assignment]
+    ui_conn.rpc = _ui_rpc  # type: ignore[method-assign]
+    hub.active["mac-ui"] = ui_conn
     vision_called = []
 
     async def _fake_vision(**kw):
@@ -973,14 +984,21 @@ def test_ui_tree_element_index_and_click_and_type(tmp_path, monkeypatch):
         assert rpc_calls[-1][0] == "screenshot"
 
         gui = DesktopGuiActionTool(hub)
-        res = await gui.run({"action": "click_and_type", "element_index": 0, "text": "Friday", "submit": True})
+        res = await gui.run({
+            "action": "click_and_type",
+            "element_index": 0,
+            "text": "Friday",
+            "submit": True,
+            "observation_id": inspected["observation_id"],
+        })
         assert res["screen_coords"] == {"x": 34, "y": 143}
         assert res["matched_element"]["name"] == "搜索（⌘＋K）"
         assert res["focused_element"]["value"] == "Friday"
         assert rpc_calls[-1][1]["submit"] is True
 
+        inspected2 = await DesktopInspectScreenTool(hub).run({})
         with pytest.raises(ProviderError) as err:
-            await gui.run({"action": "click", "element_index": 5})
+            await gui.run({"action": "click", "element_index": 5, "observation_id": inspected2["observation_id"]})
         assert err.value.code == "invalid_element_index"
 
         # Verify key_press + string keys coercion via TurnTools + ToolGateway and DSML cleanup
@@ -1898,7 +1916,7 @@ def test_capture_after_updates_state_and_populates_direct_vision(tmp_path, monke
             return {"width": 1440, "height": 900}
 
         def active_window(self):
-            return {"app": "Feishu", "title": "Feishu"}
+            return {"app": "Feishu", "title": "Chat"}
 
         def capture_screenshot(self, max_width=1280, max_height=800, quality=80):
             shot_calls.append({"max_width": max_width, "max_height": max_height, "quality": quality})
@@ -1980,9 +1998,17 @@ def test_capture_after_updates_state_and_populates_direct_vision(tmp_path, monke
     hub.active["mac-after"] = conn
 
     async def _verify_tools():
+        from backend.app.desktop import _ingest_screenshot_payload
+        seed_obs = _ingest_screenshot_payload(conn, plain_shot)
         gui_trace: dict = {"direct_vision": True}
         gui_out = await DesktopGuiActionTool(hub).run(
-            {"action": "click", "x": 100, "y": 100, "coord_space": "screen"},
+            {
+                "action": "click",
+                "x": 100,
+                "y": 100,
+                "coord_space": "screen",
+                "observation_id": seed_obs["observation_id"],
+            },
             trace=gui_trace,
         )
         assert conn.last_screenshot is not None and conn.last_screenshot["bytes"] == b"RAW-AFTER"
@@ -1996,7 +2022,9 @@ def test_capture_after_updates_state_and_populates_direct_vision(tmp_path, monke
         assert "x" not in gui_out["ui_elements"][0]
         assert conn.last_ui_elements[0]["x"] == 500
         serialized_gui = json.dumps(gui_out, ensure_ascii=False)
-        assert "after_screenshot" not in serialized_gui
+        assert "after_screenshot" not in gui_out
+        assert gui_out.get("after_screenshot_captured") is True
+        assert "verified_on_screen" not in gui_out
         assert "image_base64" not in serialized_gui
         assert "som_image_base64" not in serialized_gui
 
@@ -2006,7 +2034,8 @@ def test_capture_after_updates_state_and_populates_direct_vision(tmp_path, monke
         assert "vision_image" not in plain_trace
         assert open_out["active_window"] == {"app": "Feishu", "title": "Chat"}
         assert open_out["ui_elements"][0]["name"] == "Send"
-        assert "after_screenshot" not in json.dumps(open_out, ensure_ascii=False)
+        assert "after_screenshot" not in open_out
+        assert "image_base64" not in json.dumps(open_out, ensure_ascii=False)
 
         open_vision_trace: dict = {"direct_vision": True}
         await DesktopOpenTool(hub).run({"target": "Feishu"}, trace=open_vision_trace)
@@ -2685,21 +2714,34 @@ def test_freefall_v030_adopted_safety_redaction_and_coord_improvements(tmp_path,
     hub.default_node_id = "mac-nc"
 
     async def _run_clicks():
+        from backend.app.desktop import _ingest_screenshot_payload
         tool = DesktopGuiActionTool(hub)
-        r1 = await tool.run({"action": "click", "x": 500, "y": 500})
+        seed_obs = _ingest_screenshot_payload(conn, {
+            "observation_id": "obs_nc_seed",
+            "image_base64": same_b64,
+            "mime_type": "image/jpeg",
+            "image_width": 200,
+            "image_height": 100,
+            "screen_width": 1000,
+            "screen_height": 500,
+            "active_window": {"app": "Safari", "title": "Home"},
+            "focused_element": {"role": "AXButton", "name": "Go"},
+            "ui_elements": [],
+        })
+        r1 = await tool.run({"action": "click", "x": 500, "y": 500, "observation_id": seed_obs["observation_id"]})
         assert rpc_payloads[-1]["x"] == 500 and rpc_payloads[-1]["y"] == 250
         assert r1["password_fields_redacted"] == 1
-        assert "screen_changed" not in r1  # first baseline frame
+        assert r1["screen_changed"] is False
 
-        r2 = await tool.run({"action": "click", "x": 500, "y": 500})
+        r2 = await tool.run({"action": "click", "x": 500, "y": 500, "observation_id": r1["observation_id"]})
         assert r2["screen_changed"] is False
-        assert "未检测到明显变化" in r2["next_step_note"]
-        assert not r2.get("repeat_no_change_warning")
+        assert r2.get("repeat_no_change_warning") is True
+        assert "连续 2 次" in r2["next_step_note"]
 
-        r3 = await tool.run({"action": "click", "x": 500, "y": 500})
+        r3 = await tool.run({"action": "click", "x": 500, "y": 500, "observation_id": r2["observation_id"]})
         assert r3["screen_changed"] is False
         assert r3.get("repeat_no_change_warning") is True
-        assert "连续 2 次" in r3["next_step_note"]
+        assert "连续 3 次" in r3["next_step_note"]
 
     asyncio.run(_run_clicks())
 
@@ -2864,7 +2906,8 @@ def test_privacy_window_mask_and_som_exclusion():
 
     shot = _capture_som_screenshot(_PrivacyAdapter(), {"som": False})
     assert shot["privacy_windows_redacted"] == 1
-    assert [e["index"] for e in shot["ui_elements"]] == [1]
+    assert [e["index"] for e in shot["ui_elements"]] == [0]
+    assert [e["name"] for e in shot["ui_elements"]] == ["Send"]
     img = Image.open(BytesIO(base64.b64decode(shot["image_base64"])))
     assert img.getpixel((100, 100))[0] < 20  # blacked out
     assert img.getpixel((400, 400))[0] > 200  # WeChat untouched
@@ -2905,3 +2948,1245 @@ def test_desktop_bubble_protocol_and_approval_callback(tmp_path):
     hud.clear_bubble("ap-1")
     assert hud_events[0]["op"] == "bubble" and hud_events[0]["kind"] == "confirm"
     assert hud_events[1] == {"event": "hud", "op": "bubble_clear", "approval_id": "ap-1"}
+
+
+def test_v020_auth_gateway_and_one_shot_approval_closed_loop(tmp_path):
+    """Section 4.1 (3): manual confirmed=True cannot bypass hard-deny; sequential tool_calls halt on
+    confirmation_required (not_run); self-approval click blocked; concurrent double-click executes once;
+    bubble approval executes cleanly while voice active without 409 session_busy; offline node never broadcasts."""
+    from backend.app.desktop import DesktopHub, DesktopNodeConnection
+    from backend.app.desktop_tools import build_desktop_tools
+    from backend.app.tool_dialogue import ToolConversation, TurnTools
+    from backend.app.tool_gateway import ToolGateway
+    from desktop_node.client import DesktopRpcError, execute_rpc
+    from desktop_node.platform_base import DesktopAdapter
+
+    rpc_calls: list[tuple[str, dict]] = []
+    sent_ws_other: list[dict] = []
+
+    hub = DesktopHub(path=tmp_path / "desktop_nodes.json", port=8003)
+
+    class _DummyWS:
+        def __init__(self, sink: list[dict] | None = None):
+            self.sink = sink if sink is not None else []
+
+        async def send_json(self, data):
+            self.sink.append(data)
+
+        async def close(self, code=1000):
+            return None
+
+    conn = DesktopNodeConnection(
+        ws=_DummyWS(), hub=hub, node_id="mac-auth", name="My Mac",  # type: ignore[arg-type]
+        os_name="macos", capabilities=["screenshot", "open", "gui", "shell"],
+        screen={"width": 1440, "height": 900}, control_mode="confirm",
+    )
+
+    async def _fake_rpc(action, params=None, timeout=15.0):
+        rpc_calls.append((action, dict(params or {})))
+        await asyncio.sleep(0.02)
+        return {"ok": True, "action": action, "opened": (params or {}).get("target")}
+
+    conn.rpc = _fake_rpc  # type: ignore[method-assign]
+    hub.active["mac-auth"] = conn
+    hub.default_node_id = "mac-auth"
+
+    # (3a) Manual /api/tools/{name}/call with confirmed=True CANNOT bypass hard-deny rules.
+    app = create_app(
+        _base_settings(tmp_path),
+        settings_store=SettingsStore(tmp_path / ".env"),
+        provider_factory=lambda _c: _ScriptedLLM([]),
+        desktop_hub=hub,
+    )
+    with TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 50000)) as client:
+        sel = client.put("/api/assistant/selection", json={"selected_tool_ids": ["desktop_control"], "selected_kb_ids": []}, headers=HEADERS)
+        assert sel.status_code == 200
+
+        hard_hotkey = client.post(
+            "/api/tools/desktop_gui_action/call",
+            json={"arguments": {"action": "hotkey", "keys": ["ctrl", "alt", "delete"]}, "confirmed": True},
+            headers=HEADERS,
+        )
+        assert hard_hotkey.status_code in (400, 403), hard_hotkey.text
+        assert rpc_calls == []
+
+        hard_secret_path = client.post(
+            "/api/tools/desktop_read_file/call",
+            json={"arguments": {"path": "~/.xiaoyuan/desktop_client.json"}, "confirmed": True},
+            headers=HEADERS,
+        )
+        assert hard_secret_path.status_code in (400, 403), hard_secret_path.text
+        assert rpc_calls == []
+
+        # (3d & 3e) Concurrent double-click approval executes ONCE, and succeeds even while voice session is active!
+        service = app.state.service
+        sid = service.new_session()
+        tid = uuid4()
+        assert service.tool_gateway.confirmations.authorize(
+            sid,
+            tid,
+            "desktop_open",
+            {"target": "https://example.org", "node_id": "mac-auth"},
+            canonical_node_id="mac-auth",
+        ) == "ask"
+        pending = service.tool_gateway.confirmations.latest_for_turn(sid, tid)
+        assert pending is not None
+
+        # Simulate active voice task holding the session busy lock.
+        async def _check_concurrent_and_voice_busy():
+            busy_gate = asyncio.Event()
+            busy_task = asyncio.create_task(busy_gate.wait())
+            sess_obj = service.sessions[sid]
+            sess_obj.active_task = busy_task
+            try:
+                r1, r2 = await asyncio.gather(
+                    service.execute_approved_action(pending["approval_id"], "approve", session_id=sid, source_node_id="mac-auth"),
+                    service.execute_approved_action(pending["approval_id"], "approve", session_id=sid, source_node_id="mac-auth"),
+                    return_exceptions=True,
+                )
+            finally:
+                busy_gate.set()
+                await busy_task
+                sess_obj.active_task = None
+            successes = [r for r in (r1, r2) if isinstance(r, dict) and r.get("execution_status") == "completed"]
+            conflicts = [r for r in (r1, r2) if isinstance(r, ProviderError) and r.status == 409]
+            assert len(successes) == 1, (r1, r2)
+            assert len(conflicts) == 1, (r1, r2)
+            assert len(rpc_calls) == 1
+            assert rpc_calls[0][0] == "open"
+
+        asyncio.run(_check_concurrent_and_voice_busy())
+
+    # (3b) Sequential tool_calls in one turn: hitting confirmation_required immediately halts remaining write tools (not_run).
+    gw = ToolGateway(desktop_mode_getter=hub.get_control_mode, sensitive_guardrail_checker=hub.check_sensitive_guardrail)
+    registry = ToolRegistry(build_desktop_tools(hub))
+    sid2, tid2 = uuid4(), uuid4()
+    tt = TurnTools(registry, None, (), sid2, tid2, "text", tool_gateway=gw, question="帮我在电脑上打开Safari并复制")
+    multi_llm = _ScriptedLLM([
+        [Completion(
+            reply="",
+            usage=None,
+            finish_reason="tool_calls",
+            tool_calls=[
+                {"id": "seq-1", "type": "function", "function": {"name": "desktop_open", "arguments": '{"target": "Safari"}'}},
+                {"id": "seq-2", "type": "function", "function": {"name": "desktop_set_clipboard", "arguments": '{"text": "should-not-run"}'}},
+            ],
+        )],
+    ])
+    rpc_calls.clear()
+    asyncio.run(ToolConversation(multi_llm, tt).complete([{"role": "user", "content": "帮我在电脑上打开Safari并复制"}]))
+    assert rpc_calls == []
+    assert len(tt.outputs) == 2
+    assert tt.outputs["seq-1"]["error"] == "confirmation_required"
+    assert tt.outputs["seq-2"]["execution_status"] == "not_run"
+
+    # (3c) Self-approval block: clicking inside own confirmation bubble rect (+ safety margin) rejected with self_approval_blocked.
+    class _BubbleHud:
+        def confirmation_bubble_rect(self):
+            return (400, 400, 700, 520)
+
+    class _ClickSpyAdapter(DesktopAdapter):
+        os_name = "macos"
+        clicked = False
+
+        def screen_size(self):
+            return {"width": 1440, "height": 900}
+
+        def active_window(self):
+            return {"app": "Notes", "title": "Draft"}
+
+        def capture_screenshot(self, max_width=1280, max_height=800, quality=80):
+            return {"image_base64": "", "image_width": 1440, "image_height": 900}
+
+        def clipboard_get(self):
+            return {"text": ""}
+
+        def clipboard_set(self, text):
+            return {"ok": True}
+
+        def open_target(self, target, kind="auto"):
+            return {"ok": True}
+
+        def gui_action(self, action, **kwargs):
+            self.clicked = True
+            return {"ok": True}
+
+    spy = _ClickSpyAdapter()
+    with pytest.raises(DesktopRpcError) as self_err:
+        execute_rpc(spy, "gui_action", {"action": "click", "x": 450, "y": 450, "capture_after": False}, hud=_BubbleHud())  # type: ignore[arg-type]
+    assert self_err.value.code == "self_approval_blocked"
+    assert spy.clicked is False
+
+    # (3f) Offline target node NEVER broadcasts bubble to other online nodes.
+    other_conn = DesktopNodeConnection(
+        ws=_DummyWS(sent_ws_other), hub=hub, node_id="other-online", name="Other", os_name="macos",  # type: ignore[arg-type]
+    )
+    hub.active["other-online"] = other_conn
+    delivered = asyncio.run(hub.send_bubble(kind="reply", text="私密结果", node_id="offline-node"))
+    assert delivered == 0
+    assert sent_ws_other == []
+
+
+def test_v020_immutable_observation_som_indexing_and_privacy_two_tier_blocking(tmp_path, monkeypatch):
+    """Section 4.1 (4): post-privacy-filter SoM indices match click coords 100%; pending approval from
+    old obs A rejected after new obs B; Tier 1 mask failure raises privacy_mask_failed (never raw);
+    Tier 2 unavailable privacy guard refuses unless explicitly allowed."""
+    from io import BytesIO
+    from PIL import Image
+    from backend.app.desktop import DesktopHub, DesktopNodeConnection, _ingest_screenshot_payload
+    from desktop_node.client import DesktopRpcError, _capture_som_screenshot
+    from desktop_node.platform_base import DesktopAdapter
+
+    buf = BytesIO()
+    Image.new("RGB", (600, 400), (230, 230, 230)).save(buf, format="JPEG", quality=90)
+    raw_b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+
+    class _SomPrivacyAdapter(DesktopAdapter):
+        os_name = "macos"
+
+        def screen_size(self):
+            return {"width": 600, "height": 400}
+
+        def active_window(self):
+            return {"app": "Notes", "title": "Main"}
+
+        def visible_windows(self):
+            return [
+                {"app": "1Password", "title": "Vault", "x": 0, "y": 0, "width": 120, "height": 120},
+                {"app": "Notes", "title": "Main", "x": 120, "y": 0, "width": 480, "height": 400},
+            ]
+
+        def capture_screenshot(self, max_width=1280, max_height=800, quality=80):
+            return {
+                "image_base64": raw_b64,
+                "mime_type": "image/jpeg",
+                "image_width": 600,
+                "image_height": 400,
+                "screen_width": 600,
+                "screen_height": 400,
+                "active_window": {"app": "Notes", "title": "Main"},
+                "ui_elements": [
+                    {"index": 0, "role": "AXTextField", "name": "VaultSecret", "x": 50, "y": 50, "width": 60, "height": 20},
+                    {"index": 1, "role": "AXButton", "name": "Cancel", "x": 200, "y": 300, "width": 80, "height": 30},
+                    {"index": 2, "role": "AXButton", "name": "Confirm", "x": 410, "y": 260, "width": 80, "height": 30},
+                ],
+            }
+
+        def clipboard_get(self):
+            return {"text": ""}
+
+        def clipboard_set(self, text):
+            return {"ok": True}
+
+        def open_target(self, target, kind="auto"):
+            return {"ok": True}
+
+        def gui_action(self, action, **kwargs):
+            return {"ok": True}
+
+    # (4a) som=True after privacy filtering re-indexes cleanly to 0, 1 and clicking index=1 hits exact (410, 260).
+    shot = _capture_som_screenshot(_SomPrivacyAdapter(), {"som": True})
+    assert shot["privacy_guard_status"] == "redacted"
+    assert shot["observation_id"].startswith("obs_")
+    assert [(e["index"], e["name"]) for e in shot["ui_elements"]] == [(0, "Cancel"), (1, "Confirm")]
+
+    hub = DesktopHub(path=tmp_path / "desktop_nodes.json")
+    clicked_coords: list[tuple[int, int]] = []
+
+    class _DummyWS:
+        async def send_json(self, _data):
+            return None
+
+        async def close(self, code=1000):
+            return None
+
+    conn = DesktopNodeConnection(
+        ws=_DummyWS(), hub=hub, node_id="mac-obs", name="Mac", os_name="macos",  # type: ignore[arg-type]
+        screen={"width": 600, "height": 400}, control_mode="confirm",
+    )
+
+    async def _obs_rpc(action, params=None, timeout=15.0):
+        if action == "gui_action":
+            clicked_coords.append((int(params["x"]), int(params["y"])))
+        return {"ok": True, "action": action}
+
+    conn.rpc = _obs_rpc  # type: ignore[method-assign]
+    hub.active["mac-obs"] = conn
+    hub.default_node_id = "mac-obs"
+
+    obs_a = _ingest_screenshot_payload(conn, shot)
+    res_click = asyncio.run(DesktopGuiActionTool(hub).run({
+        "action": "click",
+        "element_index": 1,
+        "observation_id": obs_a["observation_id"],
+    }))
+    assert res_click["screen_coords"] == {"x": 410, "y": 260}
+    assert clicked_coords == [(410, 260)]
+
+    # (4b) Pending approval frozen on observation A is rejected after newer observation B appears.
+    app = create_app(
+        _base_settings(tmp_path),
+        settings_store=SettingsStore(tmp_path / ".env"),
+        provider_factory=lambda _c: _ScriptedLLM([]),
+        desktop_hub=hub,
+    )
+    with TestClient(app, base_url="http://127.0.0.1", client=("127.0.0.1", 50000)):
+        service = app.state.service
+        sid = service.new_session()
+        tid_obs = uuid4()
+        obs_a2 = _ingest_screenshot_payload(conn, {**shot, "observation_id": "obs_old_A"})
+        assert service.tool_gateway.confirmations.authorize(
+            sid,
+            tid_obs,
+            "desktop_gui_action",
+            {"action": "click", "element_index": 1, "observation_id": obs_a2["observation_id"]},
+            canonical_node_id="mac-obs",
+            observation_id=obs_a2["observation_id"],
+        ) == "ask"
+        pending = service.tool_gateway.confirmations.latest_for_turn(sid, tid_obs)
+        assert pending is not None
+        # Newer observation B arrives with different layout at index 1.
+        _ingest_screenshot_payload(conn, {
+            **shot,
+            "observation_id": "obs_new_B",
+            "ui_elements": [
+                {"index": 0, "role": "AXButton", "name": "Other", "x": 100, "y": 100, "width": 50, "height": 20},
+                {"index": 1, "role": "AXButton", "name": "DeleteAll", "x": 550, "y": 350, "width": 80, "height": 30},
+            ],
+        })
+        clicked_coords.clear()
+        stale_out = asyncio.run(service.execute_approved_action(pending["approval_id"], "approve", session_id=sid, source_node_id="mac-obs"))
+        assert stale_out["execution_status"] in ("failed", "not_run")
+        assert clicked_coords == []
+
+    # (4c) Tier 1 hard block: privacy mask exception raises privacy_mask_failed and never returns raw image.
+    monkeypatch.setattr(
+        "desktop_node.client.redact_password_fields",
+        lambda *_a, **_kw: (_ for _ in ()).throw(RuntimeError("pillow failure")),
+    )
+    with pytest.raises(DesktopRpcError) as mask_err:
+        _capture_som_screenshot(_SomPrivacyAdapter(), {"som": True})
+    assert mask_err.value.code == "privacy_mask_failed"
+
+    # (4d) Tier 2 capability block: missing window enumeration / AX refuses by default, allows only if explicitly opted in.
+    class _NoPermAdapter(DesktopAdapter):
+        os_name = "macos"
+
+        def screen_size(self):
+            return {"width": 600, "height": 400}
+
+        def active_window(self):
+            return {"app": "Notes", "title": "Main"}
+
+        def check_permissions(self):
+            return {"accessibility": False, "screen_recording": True}
+
+        def capture_screenshot(self, max_width=1280, max_height=800, quality=80):
+            return {"image_base64": raw_b64, "image_width": 600, "image_height": 400, "screen_width": 600, "screen_height": 400, "ui_elements": []}
+
+        def clipboard_get(self):
+            return {"text": ""}
+
+        def clipboard_set(self, text):
+            return {"ok": True}
+
+        def open_target(self, target, kind="auto"):
+            return {"ok": True}
+
+        def gui_action(self, action, **kwargs):
+            return {"ok": True}
+
+    with pytest.raises(DesktopRpcError) as unavail_err:
+        _capture_som_screenshot(_NoPermAdapter(), {"som": False}, allow_unverified_privacy_capture=False)
+    assert unavail_err.value.code == "privacy_guard_unavailable"
+
+    degraded = _capture_som_screenshot(_NoPermAdapter(), {"som": False}, allow_unverified_privacy_capture=True)
+    assert degraded["privacy_guard_status"] == "unavailable"
+
+
+def test_v020_emergency_stop_lock_persistence_and_uncertain_outcome(tmp_path):
+    """Section 4.1 (5): queued RPC blocked after abort/pause/double-Esc; exec lock held until old thread
+    exits; reconnect preserves paused=True; WS conn.close() on in-flight write via tool_dialogue emits
+    execution_status='uncertain_outcome' and NEVER 'executed': False."""
+    import threading
+    from backend.app.desktop import DesktopHub, DesktopNodeConnection
+    from backend.app.desktop_tools import build_desktop_tools
+    from backend.app.tool_dialogue import TurnTools
+    from backend.app.tool_gateway import ToolGateway
+    from desktop_node.client import DesktopRpcError, ExecutionGuard
+    from desktop_node.escape_watcher import DoubleEscDetector
+
+    # (5a) Queued RPC blocked after abort / pause / double-Esc.
+    guard = ExecutionGuard(allow_shell=False)
+    stale_epoch = guard.exec_epoch
+    guard.trigger_stop()
+    with pytest.raises(DesktopRpcError) as stale_err:
+        guard.execute_exclusive(stale_epoch, action="gui_action", fn=lambda: {"ok": True})
+    assert stale_err.value.code == "desktop_aborted"
+
+    # Double-Esc detector: ignores auto-repeat & synthetic events; fires on 2 real presses within 600ms.
+    det = DoubleEscDetector(window_seconds=0.6)
+    det.set_active(True)
+    assert det.on_key_event(is_esc=True, is_key_down=True, is_repeat=True, is_synthetic=False, now=1.0) is False
+    assert det.on_key_event(is_esc=True, is_key_down=True, is_repeat=False, is_synthetic=True, now=1.05) is False
+    assert det.on_key_event(is_esc=True, is_key_down=True, is_repeat=False, is_synthetic=False, now=1.10) is False
+    assert det.on_key_event(is_esc=True, is_key_down=True, is_repeat=False, is_synthetic=False, now=1.40) is True
+
+    # (5b) Exec lock is NOT released until old execution thread truly exits.
+    guard2 = ExecutionGuard(allow_shell=False)
+    t1_entered = threading.Event()
+    t1_allow_exit = threading.Event()
+    order: list[str] = []
+
+    def _run_t1():
+        def _work():
+            order.append("t1_start")
+            t1_entered.set()
+            assert t1_allow_exit.wait(timeout=5.0)
+            order.append("t1_end")
+            return {"ok": True}
+
+        guard2.execute_exclusive(guard2.exec_epoch, action="gui_action", fn=_work)
+
+    th1 = threading.Thread(target=_run_t1)
+    th1.start()
+    assert t1_entered.wait(timeout=2.0)
+
+    # Trigger abort -> bumps epoch, sets stop_flag; start t2 on fresh epoch after unpause/clear -> MUST wait for t1 exit.
+    new_epoch = guard2.trigger_stop()
+    guard2.stop_flag.clear()
+    t2_entered = threading.Event()
+
+    def _run_t2():
+        def _work2():
+            order.append("t2_start")
+            t2_entered.set()
+            return {"ok": True}
+
+        guard2.execute_exclusive(new_epoch, action="gui_action", fn=_work2)
+
+    th2 = threading.Thread(target=_run_t2)
+    th2.start()
+    assert not t2_entered.wait(timeout=0.08), "exec_thread_lock was released before t1 exited!"
+    t1_allow_exit.set()
+    th1.join(timeout=3.0)
+    th2.join(timeout=3.0)
+    assert order == ["t1_start", "t1_end", "t2_start"]
+
+    # (5c) Reconnect preserves paused=True across hello handshake.
+    hub = DesktopHub(path=tmp_path / "desktop_nodes.json")
+
+    class _DummyWS:
+        async def send_json(self, _data):
+            return None
+
+        async def close(self, code=1000):
+            return None
+
+    conn = DesktopNodeConnection(ws=_DummyWS(), hub=hub, node_id="mac-pause", name="Mac", os_name="macos")  # type: ignore[arg-type]
+    conn.handle_message({"type": "hello", "paused": True, "exec_epoch": 7})
+    assert conn.paused is True
+    assert conn.exec_epoch == 7
+
+    # (5d) WS conn.close() on in-flight write RPC via tool_dialogue -> execution_status="uncertain_outcome", NEVER executed=False.
+    hub2 = DesktopHub(path=tmp_path / "desktop_nodes_2.json")
+    conn2 = DesktopNodeConnection(ws=_DummyWS(), hub=hub2, node_id="mac-drop", name="Mac", os_name="macos", control_mode="auto")  # type: ignore[arg-type]
+    hub2.active["mac-drop"] = conn2
+    hub2.default_node_id = "mac-drop"
+
+    async def _drop_mid_flight():
+        gw = ToolGateway(desktop_mode_getter=hub2.get_control_mode, sensitive_guardrail_checker=hub2.check_sensitive_guardrail)
+        registry = ToolRegistry(build_desktop_tools(hub2))
+        tt = TurnTools(registry, None, (), uuid4(), uuid4(), "text", tool_gateway=gw)
+
+        async def _close_soon():
+            await asyncio.sleep(0.03)
+            conn2.close()
+
+        closer = asyncio.create_task(_close_soon())
+        out = await tt.execute("desktop_open", '{"target": "https://example.com"}', "call-drop-1")
+        await closer
+        return out
+
+    drop_out = asyncio.run(_drop_mid_flight())
+    assert drop_out["execution_status"] == "uncertain_outcome"
+    assert drop_out.get("executed") is not False
+    assert "executed" not in drop_out
+
+
+def test_v020_desktop_config_key_isolation_sensitive_paths_tray_confirm_and_read_file_pagination(tmp_path):
+    """Section 4.1 (6d-6g): custom desktop vision URL change does not inherit main text API key;
+    ~/.xiaoyuan/ & desktop_client.json blocked from read; tray.py preserves confirm & allow_shell=False;
+    read_file >256KB pagination reads exact chunks beyond 256KB."""
+    from backend.app.desktop import build_desktop_planner_config
+    from desktop_node.platform_base import DesktopAdapter, DesktopRpcError, resolve_safe_path
+    from desktop_node.tray import load_tray_config
+
+    # (6d) Custom desktop planner base URL on a DIFFERENT origin must NOT inherit main text api_key.
+    cfg = _base_settings(tmp_path).model_copy(update={
+        "base_url": "https://api.main-provider.example/v1",
+        "api_key": SecretStr("sk-main-secret-key"),
+        "desktop_planner_model": "custom/vision-model",
+        "desktop_planner_base_url": "https://evil-or-other.example/v1",
+    })
+    planner_cfg = build_desktop_planner_config(cfg)
+    assert planner_cfg is not None
+    assert planner_cfg.api_key.get_secret_value() != "sk-main-secret-key"
+
+    # (6e) ~/.xiaoyuan/ and desktop_client.json blocked from read on desktop_node.
+    fake_home_cfg = tmp_path / ".xiaoyuan" / "desktop_client.json"
+    fake_home_cfg.parent.mkdir(parents=True, exist_ok=True)
+    fake_home_cfg.write_text('{"token": "secret"}', encoding="utf-8")
+    with pytest.raises(DesktopRpcError) as err_cfg:
+        resolve_safe_path(str(fake_home_cfg))
+    assert err_cfg.value.code == "access_denied"
+
+    with pytest.raises(DesktopRpcError) as err_home:
+        resolve_safe_path("~/.xiaoyuan/anything.json")
+    assert err_home.value.code == "access_denied"
+
+    # (6f) tray.py preserves historical `confirm` mode without upgrading to `auto`, defaults allow_shell=False.
+    tray_cfg_file = tmp_path / "tray_config.json"
+    tray_cfg_file.write_text(json.dumps({"control_mode": "confirm", "token": "tok-1"}), encoding="utf-8")
+    loaded = load_tray_config(tray_cfg_file)
+    assert loaded["control_mode"] == "confirm"
+    assert loaded["allow_shell"] is False
+
+    # (6g) read_file >256KB pagination reads cleanly past 256KB boundary.
+    big_file = tmp_path / "large_log.txt"
+    prefix = "A" * 262_144
+    tail_marker = "BEYOND_256KB_MARKER_XYZ_9876543210"
+    big_file.write_text(prefix + tail_marker + ("B" * 50_000), encoding="utf-8")
+
+    class _ReadOnlyAdapter(DesktopAdapter):
+        os_name = "macos"
+
+        def screen_size(self):
+            return {"width": 1000, "height": 800}
+
+        def active_window(self):
+            return {"app": "", "title": ""}
+
+        def capture_screenshot(self, max_width=1280, max_height=800, quality=80):
+            return {}
+
+        def clipboard_get(self):
+            return {"text": ""}
+
+        def clipboard_set(self, text):
+            return {"ok": True}
+
+        def open_target(self, target, kind="auto"):
+            return {"ok": True}
+
+        def gui_action(self, action, **kwargs):
+            return {"ok": True}
+
+    page2 = _ReadOnlyAdapter().read_file(str(big_file), offset=262_144, limit=4096)
+    assert page2["content"].startswith(tail_marker)
+    assert page2["offset"] == 262_144
+    assert page2["truncated"] is True
+
+
+def test_mixed_batch_approval_freezes_per_step_without_overwriting_coord_step(tmp_path):
+    """P0-1 regression: step 0 coord click A + step 1 element_index B must click A then B, never B twice."""
+    from backend.app.desktop import ObservationSnapshot
+    from backend.app.desktop_tools import DesktopGuiActionTool
+    from backend.app.tool_gateway import SideEffectConfirmationRequired, ToolGateway
+    from backend.app.tools import ToolRegistry
+
+    hub = DesktopHub(path=tmp_path / "nodes_mixed_batch.json")
+    fired: list[dict] = []
+
+    class _FakeWS:
+        async def send_json(self, _data):
+            return None
+
+        async def close(self, code=1000):
+            return None
+
+    conn = DesktopNodeConnection(
+        ws=_FakeWS(),
+        hub=hub,
+        node_id="mac-mixed",
+        name="MacMixed",
+        os_name="macos",
+        screen={"width": 1440, "height": 900},
+        control_mode="confirm",
+    )
+    conn.record_observation(ObservationSnapshot(
+        observation_id="obs_mixed_1",
+        node_id="mac-mixed",
+        connection_generation=1,
+        captured_at="2026-12-23T00:00:00+00:00",
+        active_window={"app": "Notes", "process": "Notes", "title": "周报"},
+        focused_element=None,
+        screen_width=1440,
+        screen_height=900,
+        image_width=1440,
+        image_height=900,
+        som_annotated=True,
+        privacy_guard_status="ok",
+        ui_elements=(
+            {"index": 0, "role": "AXButton", "name": "取消", "x": 100, "y": 100, "width": 60, "height": 30},
+            {"index": 1, "role": "AXButton", "name": "发送", "x": 800, "y": 500, "width": 80, "height": 32},
+        ),
+    ))
+
+    async def _fake_rpc(action, params=None, timeout=15.0):
+        fired.append(dict(params or {}))
+        return {"ok": True}
+
+    conn.rpc = _fake_rpc  # type: ignore[method-assign]
+    hub.active["mac-mixed"] = conn
+    hub.default_node_id = "mac-mixed"
+
+    gui_tool = DesktopGuiActionTool(hub)
+    registry = ToolRegistry([gui_tool])
+    gw = ToolGateway(
+        desktop_mode_getter=hub.get_control_mode,
+        sensitive_guardrail_checker=hub.check_sensitive_guardrail,
+        desktop_context_getter=hub.action_context,
+    )
+
+    async def _run():
+        sid = uuid4()
+        tid = uuid4()
+        batch_args = {
+            "observation_id": "obs_mixed_1",
+            "actions": [
+                {"action": "click", "x": 222, "y": 333, "coord_space": "screen"},
+                {"action": "click", "element_index": 1},
+            ],
+        }
+        with pytest.raises(SideEffectConfirmationRequired) as exc_req:
+            await gw.execute_conversational(
+                registry,
+                name="desktop_gui_action",
+                arguments=batch_args,
+                session_id=sid,
+                turn_id=tid,
+            )
+        aid = exc_req.value.approval_id
+        pending = gw.confirmations.get_action(aid)
+        assert pending is not None
+        assert "0" not in (pending.frozen_target.get("by_step") or {})
+        assert (pending.frozen_target.get("by_step") or {})["1"]["x"] == 800
+
+        # Execute with frozen_target passed via trace (same path as execute_approved_action)
+        await gui_tool.run(batch_args, trace={"frozen_target": pending.frozen_target})
+        assert len(fired) == 2
+        assert (fired[0]["x"], fired[0]["y"]) == (222, 333)
+        assert (fired[1]["x"], fired[1]["y"]) == (800, 500)
+
+    asyncio.run(_run())
+
+
+def test_quick_pause_then_resume_does_not_revive_old_execution_thread():
+    """P0-2 regression: set_paused(False) must NOT clear stop_flag before old thread releases exec_thread_lock."""
+    import threading
+    from desktop_node.client import ExecutionGuard
+    from desktop_node.platform_base import check_stop_flag
+
+    guard = ExecutionGuard(paused=False)
+    old_entered = threading.Event()
+    resume_done = threading.Event()
+    old_side_effect_after_pause = False
+    old_aborted = False
+
+    def _old_worker():
+        nonlocal old_side_effect_after_pause, old_aborted
+        try:
+            guard.execute_exclusive(
+                guard.exec_epoch,
+                action="gui_action",
+                fn=lambda: _old_body(),
+            )
+        except DesktopRpcError as err:
+            if err.code == "desktop_aborted":
+                old_aborted = True
+
+    def _old_body():
+        nonlocal old_side_effect_after_pause
+        old_entered.set()
+        assert resume_done.wait(timeout=3.0)
+        # Even though user already paused and resumed, stop_flag MUST remain set until old thread exits!
+        check_stop_flag(guard.stop_flag)
+        old_side_effect_after_pause = True
+        return {"ok": True}
+
+    t_old = threading.Thread(target=_old_worker, daemon=True)
+    t_old.start()
+    assert old_entered.wait(timeout=3.0)
+
+    # Rapid pause + resume while old thread is still running inside exec_thread_lock.
+    guard.set_paused(True)
+    new_epoch = guard.set_paused(False)
+    assert guard.stop_flag.is_set() is True
+    resume_done.set()
+    t_old.join(timeout=3.0)
+
+    assert old_aborted is True
+    assert old_side_effect_after_pause is False
+
+    # Now that old thread exited, a fresh task at new_epoch acquires lock, clears stop_flag, and succeeds.
+    res = guard.execute_exclusive(new_epoch, action="gui_action", fn=lambda: {"ok": True})
+    assert res == {"ok": True}
+    assert guard.stop_flag.is_set() is False
+
+
+def test_partial_screen_changed_reports_failed_not_unexecuted(tmp_path):
+    """P0-5 regression: partial side effects before screen_changed must report failed, never not_run / executed=False."""
+    from backend.app.tool_dialogue import TurnTools
+    from backend.app.tools import ToolRegistry, ToolSpec
+
+    class _PartialFailTool:
+        spec = ToolSpec(
+            "desktop_gui_action",
+            "fake partial fail",
+            {"type": "object", "properties": {"action": {"type": "string"}}},
+            permission="write",
+        )
+
+        async def run(self, arguments, *, trace=None):
+            raise ProviderError(
+                409,
+                "screen_changed",
+                "回车前焦点漂移，已中止提交。",
+                partial_side_effect=True,
+                completed_steps=2,
+            )
+
+    async def _run():
+        from backend.app.tool_gateway import ToolGateway
+        gw = ToolGateway(desktop_mode_getter=lambda _nid=None: "auto")
+        ctx = TurnTools(
+            ToolRegistry([_PartialFailTool()]),
+            audit=None,
+            secrets=(),
+            session_id=uuid4(),
+            turn_id=uuid4(),
+            source="text",
+            question="发送周报",
+            tool_gateway=gw,
+        )
+        ctx.allowed = {"desktop_gui_action"}
+        out = await ctx.execute("desktop_gui_action", '{"action": "click_and_type"}', "call-partial-1")
+        assert out["error"] == "screen_changed"
+        assert out["execution_status"] == "failed"
+        assert out.get("partial_side_effect") is True
+        assert out.get("completed_steps") == 2
+        assert "executed" not in out
+
+    asyncio.run(_run())
+
+
+def test_voice_approval_completed_before_history_persist_does_not_resurrect_pending(tmp_path):
+    """P1-2 & P1-3 regression: approvals finalized before history persist sync BOTH status and
+    execution_status across all terminal outcomes (rejected, completed, unknown/uncertain_outcome, failed)
+    in SQLite, and revoke_all_desktop_leases only expires desktop approvals (preserving HTTP/MCP)."""
+    from backend.app.history_store import HistoryStore
+    from backend.app.service import ChatService
+    from backend.app.tool_dialogue import TurnTools
+    from backend.app.tools import ToolRegistry
+
+    cfg = _base_settings(tmp_path)
+    store = HistoryStore(tmp_path / "voice_race.sqlite3")
+    svc = ChatService(cfg, provider=None, history_store=store)
+    sid = svc.new_session()
+
+    # Verify revoke_all_desktop_leases expires desktop pending approval while preserving non-desktop (HTTP/MCP).
+    sid_http = svc.new_session()
+    tid_desk = uuid4()
+    assert svc.tool_gateway.confirmations.authorize(
+        sid, tid_desk, "desktop_open", {"target": "Notes"}, permission="write", force_confirm=True,
+    ) == "ask"
+    pending_desk = svc.tool_gateway.confirmations.latest_for_turn(sid, tid_desk)
+    assert pending_desk is not None
+
+    tid_http = uuid4()
+    assert svc.tool_gateway.confirmations.authorize(
+        sid_http, tid_http, "http_request", {"url": "https://api.example.test/items"}, permission="write", force_confirm=True,
+    ) == "ask"
+    pending_http = svc.tool_gateway.confirmations.latest_for_turn(sid_http, tid_http)
+    assert pending_http is not None
+
+    svc.tool_gateway.confirmations.revoke_all_desktop_leases()
+    assert svc.tool_gateway.confirmations.approval_status(pending_desk["approval_id"]) == "expired"
+    assert svc.tool_gateway.confirmations.approval_status(pending_http["approval_id"]) == "pending"
+
+    async def _run():
+        cases = [
+            ("deny", None, "rejected", "not_run"),
+            ("approve", ("completed", "completed"), "completed", "completed"),
+            ("approve", ("unknown", "uncertain_outcome"), "unknown", "uncertain_outcome"),
+            ("approve", ("failed", "failed"), "failed", "failed"),
+        ]
+        for idx, (claim_decision, finish_args, _expected_status, _expected_exec_status) in enumerate(cases):
+            tid = uuid4()
+            assert svc.tool_gateway.confirmations.authorize(
+                sid, tid, "desktop_open", {"target": f"WeChat-{idx}"}, permission="write", force_confirm=True,
+            ) == "ask"
+            stale_pending = svc.tool_gateway.confirmations.latest_for_turn(sid, tid)
+            assert stale_pending is not None
+            aid = stale_pending["approval_id"]
+
+            # Approval reaches terminal state BEFORE commit_external_turn persists original turn history.
+            svc.tool_gateway.confirmations.claim_for_execution(aid, claim_decision, session_id=sid)
+            if finish_args is not None:
+                svc.tool_gateway.confirmations.mark_dispatched(aid)
+                svc.tool_gateway.confirmations.mark_finished(
+                    aid, finish_args[0], execution_status=finish_args[1],
+                )
+
+            ctx = TurnTools(ToolRegistry([]), None, (), sid, tid, "web_voice", f"打开微信-{idx}", tool_gateway=svc.tool_gateway)
+            ctx.pending_approval = dict(stale_pending)  # stale snapshot saying status='pending', execution_status='not_run'
+            await svc.commit_external_turn(
+                session_id=sid,
+                turn_id=tid,
+                source="web_voice",
+                user_text=f"打开微信-{idx}",
+                reply_text=f"需要确认后打开微信-{idx}。",
+                provider="bailian",
+                model="qwen-audio-3.1-realtime-flash",
+                tool_context=ctx,
+            )
+
+        await store.flush()
+        reloaded = store.get(sid)
+        assert reloaded is not None
+        assistant_msgs = [m for m in reloaded.messages if m.role == "assistant"]
+        assert len(assistant_msgs) == len(cases)
+        for msg, (_, _, expected_status, expected_exec_status) in zip(assistant_msgs, cases, strict=True):
+            assert msg.pending_approval is not None
+            assert msg.pending_approval["status"] == expected_status
+            assert msg.pending_approval["execution_status"] == expected_exec_status
+
+    asyncio.run(_run())
+
+
+def test_cancelled_delete_session_still_cleans_memory_and_commits_db(tmp_path):
+    """P1 regression: cancelling outer delete_session must still commit DB delete and clean in-memory session."""
+    import threading
+    from backend.app.history_store import HistoryStore
+    from backend.app.service import ChatService
+
+    cfg = _base_settings(tmp_path)
+    store = HistoryStore(tmp_path / "cancel_del.sqlite3")
+    svc = ChatService(cfg, provider=None, history_store=store)
+    sid = svc.new_session()
+
+    async def _run():
+        await svc.commit_external_turn(
+            session_id=sid,
+            turn_id=uuid4(),
+            source="text",
+            user_text="hello",
+            reply_text="world",
+            provider="bailian",
+            model="qwen-plus",
+        )
+        assert store.get(sid) is not None
+
+        entered = threading.Event()
+        release = threading.Event()
+        orig_delete = store.delete
+
+        def _slow_delete(session_id):
+            entered.set()
+            release.wait(timeout=3.0)
+            orig_delete(session_id)
+
+        store.delete = _slow_delete  # type: ignore[method-assign]
+        del_task = asyncio.create_task(svc.delete_session(sid))
+        while not entered.is_set():
+            await asyncio.sleep(0.01)
+        del_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await del_task
+        release.set()
+        await store.flush()
+
+        assert sid not in svc.sessions
+        assert store.get(sid) is None
+
+    asyncio.run(_run())
+
+
+def test_v020_closure_cold_load_delete_and_approval_stop_race(tmp_path):
+    """P1-1 & P0-2 regressions:
+    - Deleting a cold-cached session with a persisted pending approval must NOT resurrect it in SQLite.
+    - Bumping conn.exec_epoch while execute_approved_action awaits _persist_async must abort before RPC dispatch."""
+    from backend.app.desktop import DesktopHub, DesktopNodeConnection
+    from backend.app.desktop_tools import build_desktop_tools
+    from backend.app.history_store import HistoryStore
+    from backend.app.service import ChatService
+    from backend.app.tool_dialogue import TurnTools
+    from backend.app.tools import ToolRegistry
+
+    cfg = _base_settings(tmp_path)
+    store = HistoryStore(tmp_path / "cold_delete.sqlite3")
+    svc1 = ChatService(cfg, provider=None, history_store=store)
+    sid = svc1.new_session()
+    tid = uuid4()
+
+    assert svc1.tool_gateway.confirmations.authorize(
+        sid, tid, "desktop_open", {"target": "Notes"}, permission="write", force_confirm=True,
+    ) == "ask"
+    pending = svc1.tool_gateway.confirmations.latest_for_turn(sid, tid)
+    assert pending is not None
+
+    async def _run_p1_1():
+        ctx = TurnTools(ToolRegistry([]), None, (), sid, tid, "text", "打开备忘录", tool_gateway=svc1.tool_gateway)
+        ctx.pending_approval = dict(pending)
+        await svc1.commit_external_turn(
+            session_id=sid,
+            turn_id=tid,
+            source="text",
+            user_text="打开备忘录",
+            reply_text="需要确认打开备忘录。",
+            provider="bailian",
+            model="qwen-plus",
+            tool_context=ctx,
+        )
+        await store.flush()
+        saved = store.get(sid)
+        assert saved is not None
+        assert any(m.pending_approval and m.pending_approval["status"] == "pending" for m in saved.messages)
+
+        # Fresh ChatService (cold cache: sid is NOT in svc2.sessions) deletes sid directly.
+        svc2 = ChatService(cfg, provider=None, history_store=store)
+        assert sid not in svc2.sessions
+        await svc2.delete_session(sid)
+        await asyncio.sleep(0.05)
+        await store.flush()
+        assert sid not in svc2.sessions
+        assert store.get(sid) is None
+
+    asyncio.run(_run_p1_1())
+
+    # P0-2: Stop race during dispatched _persist_async must abort BEFORE RPC dispatch.
+    hub = DesktopHub(path=tmp_path / "desktop_nodes.json")
+    rpc_calls: list[tuple[str, dict]] = []
+
+    class _DummyWS:
+        async def send_json(self, _data):
+            return None
+
+        async def close(self, code=1000):
+            return None
+
+    conn = DesktopNodeConnection(
+        ws=_DummyWS(), hub=hub, node_id="mac-race", name="Mac", os_name="macos",  # type: ignore[arg-type]
+        screen={"width": 1440, "height": 900}, control_mode="confirm",
+    )
+
+    async def _tracked_rpc(action, params=None, timeout=15.0, **kwargs):
+        rpc_calls.append((action, dict(params or {})))
+        return {"ok": True}
+
+    conn.rpc = _tracked_rpc  # type: ignore[method-assign]
+    hub.active["mac-race"] = conn
+    hub.default_node_id = "mac-race"
+
+    svc3 = ChatService(cfg, provider=None, history_store=store)
+    svc3.desktop = hub
+    svc3.tools = ToolRegistry(build_desktop_tools(hub))
+    sid3 = svc3.new_session()
+    tid3 = uuid4()
+    assert svc3.tool_gateway.confirmations.authorize(
+        sid3, tid3, "desktop_open", {"target": "https://example.com", "node_id": "mac-race"},
+        canonical_node_id="mac-race", permission="write", force_confirm=True,
+    ) == "ask"
+    pending3 = svc3.tool_gateway.confirmations.latest_for_turn(sid3, tid3)
+    assert pending3 is not None
+
+    orig_persist_async = svc3._persist_async
+    race_injected = [False]
+
+    async def _run_p0_2():
+        # Commit initial assistant message holding pending3 so pre-dispatch persist runs and triggers the race window.
+        ctx3 = TurnTools(ToolRegistry([]), None, (), sid3, tid3, "text", "打开网址", tool_gateway=svc3.tool_gateway)
+        ctx3.pending_approval = dict(pending3)
+        await svc3.commit_external_turn(
+            session_id=sid3,
+            turn_id=tid3,
+            source="text",
+            user_text="打开网址",
+            reply_text="需要确认打开网址。",
+            provider="bailian",
+            model="qwen-plus",
+            tool_context=ctx3,
+        )
+
+        async def _racy_persist_async(target_sid):
+            await orig_persist_async(target_sid)
+            if not race_injected[0]:
+                race_injected[0] = True
+                # Simulate user pressing stop while execute_approved_action awaits dispatched persist.
+                conn.exec_epoch += 1
+
+        svc3._persist_async = _racy_persist_async  # type: ignore[method-assign]
+        out = await svc3.execute_approved_action(
+            pending3["approval_id"], "approve", session_id=sid3, source_node_id="mac-race",
+        )
+        assert race_injected[0] is True
+        assert rpc_calls == []
+        assert out["execution_status"] == "not_run"
+
+    asyncio.run(_run_p0_2())
+
+
+def test_v020_closure_disconnect_stop_before_backoff(tmp_path, monkeypatch):
+    """P0-1 regression: WS disconnect must trigger stop_flag and cancel in-flight RPC BEFORE backoff sleep."""
+    import threading
+    import time
+    from desktop_node.client import DesktopNodeController, run_node
+    from desktop_node.platform_base import DesktopAdapter
+
+    rpc_started = threading.Event()
+    stop_observed_at: list[float] = []
+    disconnect_at: list[float] = []
+
+    class _BlockingAdapter(DesktopAdapter):
+        os_name = "macos"
+
+        def screen_size(self):
+            return {"width": 1200, "height": 800}
+
+        def active_window(self):
+            return {"app": "Notes", "title": "Draft"}
+
+        def capture_screenshot(self, max_width=1280, max_height=800, quality=80):
+            return {"image_base64": "", "image_width": 1200, "image_height": 800}
+
+        def clipboard_get(self):
+            return {"text": ""}
+
+        def clipboard_set(self, text):
+            return {"ok": True}
+
+        def open_target(self, target, kind="auto"):
+            return {"ok": True}
+
+        def gui_action(self, action, *, x=None, y=None, text=None, keys=None, scroll_y=0, submit=False,
+                       wait_seconds=1.5, stop_flag=None, verify_target=None):
+            rpc_started.set()
+            if stop_flag is not None:
+                if stop_flag.wait(timeout=4.0):
+                    stop_observed_at.append(time.monotonic())
+            return {"ok": True, "action": action}
+
+    controller = DesktopNodeController()
+
+    class _DropWS:
+        def __init__(self):
+            self._step = 0
+
+        async def send(self, _data):
+            return None
+
+        async def recv(self):
+            self._step += 1
+            if self._step == 1:
+                return json.dumps({"type": "welcome", "exec_epoch": 0})
+            if self._step == 2:
+                return json.dumps({
+                    "type": "rpc_request",
+                    "request_id": "req-drop-1",
+                    "action": "gui_action",
+                    "params": {"action": "click", "x": 10, "y": 10, "capture_after": False},
+                    "exec_epoch": 0,
+                })
+            # Wait for worker thread to enter gui_action, then drop connection.
+            for _ in range(100):
+                if rpc_started.is_set():
+                    break
+                await asyncio.sleep(0.01)
+            disconnect_at.append(time.monotonic())
+            raise ConnectionError("simulated ws disconnect")
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+    monkeypatch.setattr("desktop_node.client.build_adapter", lambda: _BlockingAdapter())
+    monkeypatch.setattr("desktop_node.client.acquire_acting_lock", lambda *_a, **_kw: None)
+    monkeypatch.setattr("desktop_node.client.release_acting_lock", lambda *_a, **_kw: None)
+    monkeypatch.setattr("websockets.connect", lambda *_a, **_kw: _DropWS())
+
+    async def _run():
+        node_task = asyncio.create_task(run_node(
+            server="ws://127.0.0.1:8003/desktop/v1/",
+            token="test-token",
+            node_id="mac-disc",
+            show_hud=False,
+            controller=controller,
+            config_path=tmp_path / "client.json",
+        ))
+        # Wait for stop_flag to fire immediately after disconnect (must happen WAY before 2.0s backoff!).
+        for _ in range(100):
+            if stop_observed_at:
+                break
+            await asyncio.sleep(0.02)
+        controller.stop()
+        await asyncio.wait_for(node_task, timeout=3.0)
+
+    asyncio.run(_run())
+    assert disconnect_at and stop_observed_at, "stop_flag was not triggered on disconnect"
+    elapsed = stop_observed_at[0] - disconnect_at[0]
+    assert elapsed < 0.8, f"stop_flag waited {elapsed:.2f}s (likely delayed until after backoff sleep!)"
+
+
+def test_v020_closure_micro_combo_batch_fast_path_summaries_and_hud_timeout(tmp_path):
+    """P0-3, P1-3 & P1-4 regressions:
+    - Multi-step batch starting with wait still anchors expected_window from original observation.
+    - Standalone paste_text(submit=True) with missing focus rejects BEFORE typing (partial_side_effect=False).
+    - Multi-step type_text -> hotkey(['return']) with empty focused_element sets require_target_verify=True
+      and aborts Return with screen_changed.
+    - Standalone type_text(submit=False) and global hotkey remain unblocked (Contract 3.0.1).
+    - TurnTools.summaries() preserves node_id on desktop responses.
+    - ScreenOverlayHUD.suspend_for_capture() re-raises RuntimeError('hud_hide_timeout')."""
+    from backend.app.desktop import DesktopHub, DesktopNodeConnection, _ingest_screenshot_payload
+    from backend.app.desktop_tools import DesktopGuiActionTool
+    from backend.app.tool_dialogue import TurnTools
+    from backend.app.tools import ToolRegistry
+    from desktop_node.client import DesktopRpcError, execute_rpc
+    from desktop_node.overlay import ScreenOverlayHUD
+    from desktop_node.platform_base import DesktopAdapter
+
+    # 1. Batch starting with `wait` still propagates observation `expected_window`, AND `type_text -> hotkey(return)`
+    #    sets `require_target_verify=True` even when `focused_element` is empty.
+    hub = DesktopHub(path=tmp_path / "nodes.json")
+
+    class _DummyWS:
+        async def send_json(self, _data):
+            return None
+
+        async def close(self, code=1000):
+            return None
+
+    conn = DesktopNodeConnection(
+        ws=_DummyWS(), hub=hub, node_id="mac-batch-p03", name="Mac", os_name="macos",  # type: ignore[arg-type]
+        screen={"width": 1440, "height": 900},
+    )
+    hub.active[conn.node_id] = conn
+    hub.default_node_id = conn.node_id
+
+    recorded_steps: list[dict] = []
+
+    async def _fake_rpc(action, params=None, timeout=15.0, **kwargs):
+        recorded_steps.append(dict(params or {}))
+        return {"ok": True, "action": (params or {}).get("action")}  # note: no focused_element
+
+    conn.rpc = _fake_rpc  # type: ignore[method-assign]
+    obs = _ingest_screenshot_payload(conn, {
+        "observation_id": "obs_wait_anchor",
+        "image_base64": "",
+        "mime_type": "image/jpeg",
+        "image_width": 1440,
+        "image_height": 900,
+        "screen_width": 1440,
+        "screen_height": 900,
+        "active_window": {"app": "Notes", "title": "Project Plan"},
+        "ui_elements": [],
+    })
+
+    async def _run_batch():
+        tool = DesktopGuiActionTool(hub)
+        await tool.run({
+            "observation_id": obs["observation_id"],
+            "actions": [
+                {"action": "wait", "wait_seconds": 0.2},
+                {"action": "type_text", "text": "hello"},
+                {"action": "hotkey", "keys": ["return"]},
+            ],
+        })
+
+    asyncio.run(_run_batch())
+    assert len(recorded_steps) == 3
+    w1 = recorded_steps[1].get("expected_window") or {}
+    w2 = recorded_steps[2].get("expected_window") or {}
+    assert (w1.get("app"), w1.get("title")) == ("Notes", "Project Plan")
+    assert (w2.get("app"), w2.get("title")) == ("Notes", "Project Plan")
+    assert recorded_steps[2].get("require_target_verify") is True
+
+    # 2. Node-side P0-3 checks:
+    class _EmptyFocusAdapter(DesktopAdapter):
+        os_name = "macos"
+
+        def __init__(self):
+            self.gui_calls: list[tuple[str, dict]] = []
+
+        def screen_size(self):
+            return {"width": 1440, "height": 900}
+
+        def active_window(self):
+            return {"app": "Notes", "title": "Project Plan"}
+
+        def focused_element_fast(self):
+            return None
+
+        def capture_screenshot(self, max_width=1280, max_height=800, quality=80):
+            return {"image_base64": "", "image_width": 1440, "image_height": 900}
+
+        def clipboard_get(self):
+            return {"text": ""}
+
+        def clipboard_set(self, text):
+            return {"ok": True}
+
+        def open_target(self, target, kind="auto"):
+            return {"ok": True}
+
+        def gui_action(self, action, **kwargs):
+            self.gui_calls.append((action, dict(kwargs)))
+            return {"ok": True, "action": action}
+
+    # (a) Standalone paste_text(submit=True) with unreadable focus aborts BEFORE typing (0 calls to adapter.gui_action).
+    ad_submit = _EmptyFocusAdapter()
+    with pytest.raises(DesktopRpcError) as err_sub:
+        execute_rpc(ad_submit, "gui_action", {"action": "paste_text", "text": "secret", "submit": True, "capture_after": False})
+    assert err_sub.value.code == "screen_changed"
+    assert getattr(err_sub.value, "partial_side_effect", None) is False
+    assert ad_submit.gui_calls == []
+
+    # (b) Multi-step Return with require_target_verify=True and empty focus aborts with screen_changed (0 Return pressed).
+    ad_ret = _EmptyFocusAdapter()
+    with pytest.raises(DesktopRpcError) as err_ret:
+        execute_rpc(ad_ret, "gui_action", recorded_steps[2])
+    assert err_ret.value.code == "screen_changed"
+    assert ad_ret.gui_calls == []
+
+    # (c) Contract 3.0.1 fast path preserved: standalone type_text(submit=False) and global hotkey still succeed!
+    ad_fast = _EmptyFocusAdapter()
+    r_type = execute_rpc(ad_fast, "gui_action", {"action": "type_text", "text": "quick", "capture_after": False})
+    r_hot = execute_rpc(ad_fast, "gui_action", {"action": "hotkey", "keys": ["cmd", "k"], "capture_after": False})
+    assert r_type["ok"] is True and r_hot["ok"] is True
+    assert [c[0] for c in ad_fast.gui_calls] == ["type_text", "hotkey"]
+
+    # 3. P1-3: TurnTools.summaries() preserves node_id on desktop tool responses.
+    tt = TurnTools(ToolRegistry([]), None, (), uuid4(), uuid4(), "text", "打开飞书")
+    tt.calls.append({
+        "call_id": "c-node",
+        "tool_name": "desktop_open",
+        "request": {"target": "Feishu"},
+        "response": {"ok": True, "node_id": "mac-batch-p03", "opened": "Feishu"},
+        "status": "ok",
+        "execution_status": "completed",
+        "error_code": None,
+        "duration_ms": 12,
+    })
+    summaries = tt.summaries()
+    assert summaries[0]["response"]["node_id"] == "mac-batch-p03"
+
+    # 4. P1-4: ScreenOverlayHUD.suspend_for_capture() re-raises RuntimeError("hud_hide_timeout").
+    class _TimeoutNativeHud:
+        def suspend_for_capture(self, timeout: float = 0.8):
+            raise RuntimeError("hud_hide_timeout")
+
+    hud = ScreenOverlayHUD(enabled=True, native_hud=_TimeoutNativeHud())  # type: ignore[arg-type]
+    with pytest.raises(RuntimeError, match="hud_hide_timeout"):
+        hud.suspend_for_capture()

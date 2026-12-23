@@ -875,6 +875,377 @@
     "source_line": "params[\"start_date\"] = scope_value[0].isoformat()"
   },
   {
+    "tool": "pyright",
+    "path": "desktop_node/client.py",
+    "code": "reportArgumentType",
+    "message": "Argument of type \"Literal[False]\" cannot be assigned to parameter \"value\" of type \"str\" in function \"__setitem__\"\n  \"Literal[False]\" is not assignable to \"str\"",
+    "source_line": "payload[\"paused\"] = False"
+  },
+  {
+    "tool": "pyright",
+    "path": "desktop_node/client.py",
+    "code": "reportArgumentType",
+    "message": "Argument of type \"Unknown | dict[Unknown, Unknown] | None\" cannot be assigned to parameter \"params\" of type \"dict[Unknown, Unknown]\"\n  Type \"Unknown | dict[Unknown, Unknown] | None\" is not assignable to type \"dict[Unknown, Unknown]\"\n    \"None\" is not assignable to \"dict[Unknown, Unknown]\"",
+    "source_line": "execute_rpc, adapter, action, params,"
+  },
+  {
+    "tool": "pyright",
+    "path": "desktop_node/client.py",
+    "code": "reportArgumentType",
+    "message": "Argument of type \"Unknown | dict[Unknown, Unknown] | None\" cannot be assigned to parameter \"params\" of type \"dict[Unknown, Unknown]\" in function \"_describe_rpc_for_hud\"\n  Type \"Unknown | dict[Unknown, Unknown] | None\" is not assignable to type \"dict[Unknown, Unknown]\"\n    \"None\" is not assignable to \"dict[Unknown, Unknown]\"",
+    "source_line": "label, detail = _describe_rpc_for_hud(action, params)"
+  },
+  {
+    "tool": "pyright",
+    "path": "desktop_node/client.py",
+    "code": "reportGeneralTypeIssues",
+    "message": "\"object\" is not iterable\n  \"__iter__\" method not defined",
+    "source_line": "for win in list_wins() or ():"
+  },
+  {
+    "tool": "pyright",
+    "path": "desktop_node/escape_watcher.py",
+    "code": "reportAttributeAccessIssue",
+    "message": "\"WINFUNCTYPE\" is not a known attribute of module \"ctypes\"",
+    "source_line": "hook_proc_t = ctypes.WINFUNCTYPE(lresult_t, ctypes.c_int, wintypes.WPARAM, wintypes.LPARAM)"
+  },
+  {
+    "tool": "pyright",
+    "path": "desktop_node/escape_watcher.py",
+    "code": "reportAttributeAccessIssue",
+    "message": "\"windll\" is not a known attribute of module \"ctypes\"",
+    "source_line": "ctypes.windll.user32.PostThreadMessageW(win_tid, _WM_QUIT, 0, 0)"
+  },
+  {
+    "tool": "pyright",
+    "path": "desktop_node/escape_watcher.py",
+    "code": "reportAttributeAccessIssue",
+    "message": "\"windll\" is not a known attribute of module \"ctypes\"",
+    "source_line": "kernel32 = ctypes.windll.kernel32"
+  },
+  {
+    "tool": "pyright",
+    "path": "desktop_node/escape_watcher.py",
+    "code": "reportAttributeAccessIssue",
+    "message": "\"windll\" is not a known attribute of module \"ctypes\"",
+    "source_line": "user32 = ctypes.windll.user32"
+  },
+  {
+    "tool": "pyright",
+    "path": "desktop_node/hud_native.py",
+    "code": "reportAttributeAccessIssue",
+    "message": "Cannot access attribute \"_w\" for class \"Tk\"\n  Attribute \"_w\" is unknown",
+    "source_line": "root.tk.call(\"::tk::unsupported::MacWindowStyle\", \"style\", root._w, \"help\", \"noActivates\")"
+  },
+  {
+    "tool": "pyright",
+    "path": "desktop_node/hud_native.py",
+    "code": "reportAttributeAccessIssue",
+    "message": "Cannot access attribute \"_w\" for class \"Toplevel\"\n  Attribute \"_w\" is unknown",
+    "source_line": "bubble_win.tk.call(\"::tk::unsupported::MacWindowStyle\", \"style\", bubble_win._w, \"help\", \"noActivates\")"
+  },
+  {
+    "tool": "pyright",
+    "path": "desktop_node/platform_macos.py",
+    "code": "reportAttributeAccessIssue",
+    "message": "\"CGWindowListCopyWindowInfo\" is not a known attribute of module \"Quartz\"",
+    "source_line": "raw_list = Quartz.CGWindowListCopyWindowInfo(opts, Quartz.kCGNullWindowID) or []"
+  },
+  {
+    "tool": "pyright",
+    "path": "desktop_node/platform_macos.py",
+    "code": "reportAttributeAccessIssue",
+    "message": "\"kCGNullWindowID\" is not a known attribute of module \"Quartz\"",
+    "source_line": "raw_list = Quartz.CGWindowListCopyWindowInfo(opts, Quartz.kCGNullWindowID) or []"
+  },
+  {
+    "tool": "pyright",
+    "path": "desktop_node/platform_macos.py",
+    "code": "reportAttributeAccessIssue",
+    "message": "\"kCGWindowListExcludeDesktopElements\" is not a known attribute of module \"Quartz\"",
+    "source_line": "opts = Quartz.kCGWindowListOptionOnScreenOnly | Quartz.kCGWindowListExcludeDesktopElements"
+  },
+  {
+    "tool": "pyright",
+    "path": "desktop_node/platform_macos.py",
+    "code": "reportAttributeAccessIssue",
+    "message": "\"kCGWindowListOptionOnScreenOnly\" is not a known attribute of module \"Quartz\"",
+    "source_line": "opts = Quartz.kCGWindowListOptionOnScreenOnly | Quartz.kCGWindowListExcludeDesktopElements"
+  },
+  {
+    "tool": "pyright",
+    "path": "desktop_node/platform_macos.py",
+    "code": "reportAttributeAccessIssue",
+    "message": "Cannot assign to attribute \"CGPoint\" for class \"CDLL\"\n  Attribute \"CGPoint\" is unknown",
+    "source_line": "cg.CGPoint = CGPoint"
+  },
+  {
+    "tool": "pyright",
+    "path": "desktop_node/platform_windows.py",
+    "code": "reportAttributeAccessIssue",
+    "message": "\"EnumKey\" is not a known attribute of module \"winreg\"",
+    "source_line": "name = winreg.EnumKey(key_handle, idx)"
+  },
+  {
+    "tool": "pyright",
+    "path": "desktop_node/platform_windows.py",
+    "code": "reportAttributeAccessIssue",
+    "message": "\"HKEY_CURRENT_USER\" is not a known attribute of module \"winreg\"",
+    "source_line": "for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):"
+  },
+  {
+    "tool": "pyright",
+    "path": "desktop_node/platform_windows.py",
+    "code": "reportAttributeAccessIssue",
+    "message": "\"HKEY_LOCAL_MACHINE\" is not a known attribute of module \"winreg\"",
+    "source_line": "for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):"
+  },
+  {
+    "tool": "pyright",
+    "path": "desktop_node/platform_windows.py",
+    "code": "reportAttributeAccessIssue",
+    "message": "\"OpenKey\" is not a known attribute of module \"winreg\"",
+    "source_line": "with winreg.OpenKey(hive, sub) as key_handle:"
+  },
+  {
+    "tool": "pyright",
+    "path": "desktop_node/platform_windows.py",
+    "code": "reportAttributeAccessIssue",
+    "message": "\"OpenKey\" is not a known attribute of module \"winreg\"",
+    "source_line": "with winreg.OpenKey(key_handle, name) as exe_key:"
+  },
+  {
+    "tool": "pyright",
+    "path": "desktop_node/platform_windows.py",
+    "code": "reportAttributeAccessIssue",
+    "message": "\"QueryValueEx\" is not a known attribute of module \"winreg\"",
+    "source_line": "exe_path, _ = winreg.QueryValueEx(exe_key, \"\")"
+  },
+  {
+    "tool": "pyright",
+    "path": "desktop_node/platform_windows.py",
+    "code": "reportAttributeAccessIssue",
+    "message": "\"WINFUNCTYPE\" is not a known attribute of module \"ctypes\"",
+    "source_line": "callback = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)"
+  },
+  {
+    "tool": "pyright",
+    "path": "desktop_node/platform_windows.py",
+    "code": "reportAttributeAccessIssue",
+    "message": "\"WINFUNCTYPE\" is not a known attribute of module \"ctypes\"",
+    "source_line": "enum_proc_t = ctypes.WINFUNCTYPE(ctypes.c_bool, wintypes.HWND, wintypes.LPARAM)"
+  },
+  {
+    "tool": "pyright",
+    "path": "desktop_node/platform_windows.py",
+    "code": "reportAttributeAccessIssue",
+    "message": "\"startfile\" is not a known attribute of module \"os\"",
+    "source_line": "os.startfile(clean)"
+  },
+  {
+    "tool": "pyright",
+    "path": "desktop_node/platform_windows.py",
+    "code": "reportAttributeAccessIssue",
+    "message": "\"startfile\" is not a known attribute of module \"os\"",
+    "source_line": "os.startfile(launch_name)"
+  },
+  {
+    "tool": "pyright",
+    "path": "desktop_node/platform_windows.py",
+    "code": "reportAttributeAccessIssue",
+    "message": "\"startfile\" is not a known attribute of module \"os\"",
+    "source_line": "os.startfile(launch_name)"
+  },
+  {
+    "tool": "pyright",
+    "path": "desktop_node/platform_windows.py",
+    "code": "reportAttributeAccessIssue",
+    "message": "\"startfile\" is not a known attribute of module \"os\"",
+    "source_line": "os.startfile(str(candidate))"
+  },
+  {
+    "tool": "pyright",
+    "path": "desktop_node/platform_windows.py",
+    "code": "reportAttributeAccessIssue",
+    "message": "\"startfile\" is not a known attribute of module \"os\"",
+    "source_line": "os.startfile(str(resolved))"
+  },
+  {
+    "tool": "pyright",
+    "path": "desktop_node/platform_windows.py",
+    "code": "reportAttributeAccessIssue",
+    "message": "\"startfile\" is not a known attribute of module \"os\"",
+    "source_line": "os.startfile(target_ref)"
+  },
+  {
+    "tool": "pyright",
+    "path": "desktop_node/platform_windows.py",
+    "code": "reportAttributeAccessIssue",
+    "message": "\"windll\" is not a known attribute of module \"ctypes\"",
+    "source_line": "kernel32 = ctypes.windll.kernel32"
+  },
+  {
+    "tool": "pyright",
+    "path": "desktop_node/platform_windows.py",
+    "code": "reportAttributeAccessIssue",
+    "message": "\"windll\" is not a known attribute of module \"ctypes\"",
+    "source_line": "kernel32 = ctypes.windll.kernel32"
+  },
+  {
+    "tool": "pyright",
+    "path": "desktop_node/platform_windows.py",
+    "code": "reportAttributeAccessIssue",
+    "message": "\"windll\" is not a known attribute of module \"ctypes\"",
+    "source_line": "kernel32 = ctypes.windll.kernel32"
+  },
+  {
+    "tool": "pyright",
+    "path": "desktop_node/platform_windows.py",
+    "code": "reportAttributeAccessIssue",
+    "message": "\"windll\" is not a known attribute of module \"ctypes\"",
+    "source_line": "kernel32 = ctypes.windll.kernel32"
+  },
+  {
+    "tool": "pyright",
+    "path": "desktop_node/platform_windows.py",
+    "code": "reportAttributeAccessIssue",
+    "message": "\"windll\" is not a known attribute of module \"ctypes\"",
+    "source_line": "user32 = ctypes.windll.user32"
+  },
+  {
+    "tool": "pyright",
+    "path": "desktop_node/platform_windows.py",
+    "code": "reportAttributeAccessIssue",
+    "message": "\"windll\" is not a known attribute of module \"ctypes\"",
+    "source_line": "user32 = ctypes.windll.user32"
+  },
+  {
+    "tool": "pyright",
+    "path": "desktop_node/platform_windows.py",
+    "code": "reportAttributeAccessIssue",
+    "message": "\"windll\" is not a known attribute of module \"ctypes\"",
+    "source_line": "user32 = ctypes.windll.user32"
+  },
+  {
+    "tool": "pyright",
+    "path": "desktop_node/platform_windows.py",
+    "code": "reportAttributeAccessIssue",
+    "message": "\"windll\" is not a known attribute of module \"ctypes\"",
+    "source_line": "user32 = ctypes.windll.user32"
+  },
+  {
+    "tool": "pyright",
+    "path": "desktop_node/platform_windows.py",
+    "code": "reportAttributeAccessIssue",
+    "message": "\"windll\" is not a known attribute of module \"ctypes\"",
+    "source_line": "user32 = ctypes.windll.user32"
+  },
+  {
+    "tool": "pyright",
+    "path": "desktop_node/platform_windows.py",
+    "code": "reportAttributeAccessIssue",
+    "message": "\"windll\" is not a known attribute of module \"ctypes\"",
+    "source_line": "user32 = ctypes.windll.user32"
+  },
+  {
+    "tool": "pyright",
+    "path": "desktop_node/platform_windows.py",
+    "code": "reportAttributeAccessIssue",
+    "message": "\"windll\" is not a known attribute of module \"ctypes\"",
+    "source_line": "user32 = ctypes.windll.user32"
+  },
+  {
+    "tool": "pyright",
+    "path": "desktop_node/platform_windows.py",
+    "code": "reportAttributeAccessIssue",
+    "message": "\"windll\" is not a known attribute of module \"ctypes\"",
+    "source_line": "user32, kernel32 = ctypes.windll.user32, ctypes.windll.kernel32"
+  },
+  {
+    "tool": "pyright",
+    "path": "desktop_node/platform_windows.py",
+    "code": "reportAttributeAccessIssue",
+    "message": "\"windll\" is not a known attribute of module \"ctypes\"",
+    "source_line": "user32, kernel32 = ctypes.windll.user32, ctypes.windll.kernel32"
+  },
+  {
+    "tool": "pyright",
+    "path": "desktop_node/tray.py",
+    "code": "reportArgumentType",
+    "message": "Argument of type \"(_item: Unknown) -> bool\" cannot be assigned to parameter \"enabled\" of type \"bool\" in function \"__init__\"\n  \"FunctionType\" is not assignable to \"bool\"",
+    "source_line": "enabled=lambda _item: self._is_paired(),"
+  },
+  {
+    "tool": "pyright",
+    "path": "desktop_node/tray.py",
+    "code": "reportAttributeAccessIssue",
+    "message": "\"DeleteValue\" is not a known attribute of module \"winreg\"",
+    "source_line": "winreg.DeleteValue(key, WINDOWS_RUN_VALUE_NAME)"
+  },
+  {
+    "tool": "pyright",
+    "path": "desktop_node/tray.py",
+    "code": "reportAttributeAccessIssue",
+    "message": "\"HKEY_CURRENT_USER\" is not a known attribute of module \"winreg\"",
+    "source_line": "winreg.HKEY_CURRENT_USER,"
+  },
+  {
+    "tool": "pyright",
+    "path": "desktop_node/tray.py",
+    "code": "reportAttributeAccessIssue",
+    "message": "\"HKEY_CURRENT_USER\" is not a known attribute of module \"winreg\"",
+    "source_line": "winreg.HKEY_CURRENT_USER,"
+  },
+  {
+    "tool": "pyright",
+    "path": "desktop_node/tray.py",
+    "code": "reportAttributeAccessIssue",
+    "message": "\"KEY_READ\" is not a known attribute of module \"winreg\"",
+    "source_line": "winreg.KEY_READ,"
+  },
+  {
+    "tool": "pyright",
+    "path": "desktop_node/tray.py",
+    "code": "reportAttributeAccessIssue",
+    "message": "\"KEY_SET_VALUE\" is not a known attribute of module \"winreg\"",
+    "source_line": "winreg.KEY_SET_VALUE,"
+  },
+  {
+    "tool": "pyright",
+    "path": "desktop_node/tray.py",
+    "code": "reportAttributeAccessIssue",
+    "message": "\"OpenKey\" is not a known attribute of module \"winreg\"",
+    "source_line": "with winreg.OpenKey("
+  },
+  {
+    "tool": "pyright",
+    "path": "desktop_node/tray.py",
+    "code": "reportAttributeAccessIssue",
+    "message": "\"OpenKey\" is not a known attribute of module \"winreg\"",
+    "source_line": "with winreg.OpenKey("
+  },
+  {
+    "tool": "pyright",
+    "path": "desktop_node/tray.py",
+    "code": "reportAttributeAccessIssue",
+    "message": "\"QueryValueEx\" is not a known attribute of module \"winreg\"",
+    "source_line": "val, _ = winreg.QueryValueEx(key, WINDOWS_RUN_VALUE_NAME)"
+  },
+  {
+    "tool": "pyright",
+    "path": "desktop_node/tray.py",
+    "code": "reportAttributeAccessIssue",
+    "message": "\"REG_SZ\" is not a known attribute of module \"winreg\"",
+    "source_line": "winreg.SetValueEx(key, WINDOWS_RUN_VALUE_NAME, 0, winreg.REG_SZ, cmd)"
+  },
+  {
+    "tool": "pyright",
+    "path": "desktop_node/tray.py",
+    "code": "reportAttributeAccessIssue",
+    "message": "\"SetValueEx\" is not a known attribute of module \"winreg\"",
+    "source_line": "winreg.SetValueEx(key, WINDOWS_RUN_VALUE_NAME, 0, winreg.REG_SZ, cmd)"
+  },
+  {
     "tool": "ruff",
     "path": "backend/app/devices.py",
     "code": "F401",

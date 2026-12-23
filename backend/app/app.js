@@ -152,6 +152,11 @@ function refreshControls() {
     pauseBtn.hidden = !(state.busy && desktopRuntimeOnline);
     pauseBtn.textContent = desktopRuntimePaused ? "继续操控" : "暂停接管";
   }
+  const stopDesktopBtn = el("stop-desktop");
+  if (stopDesktopBtn) {
+    stopDesktopBtn.hidden = !(state.busy && desktopRuntimeOnline && activeTurn?.hasDesktopTool);
+    stopDesktopBtn.disabled = Boolean(desktopStopBusy);
+  }
   el("message").disabled = false;
   el("message").placeholder = state.busy ? "运行中，可点右侧停止或输入“停止”…" : "说点什么，或输入指令…";
   el("voice-toggle").disabled = state.busy;
@@ -490,22 +495,54 @@ const TOOL_DISPLAY_NAMES = {
 function toolDisplayName(name) { return TOOL_DISPLAY_NAMES[name] || name || "工具调用"; }
 const APPROVAL_STATUS_TEXT = {
   pending: "等待确认",
+  reserved: "执行中",
+  dispatched: "已下发执行",
   approved: "已确认执行",
   consumed: "已确认执行",
+  completed: "已完成",
+  failed: "执行失败",
+  unknown: "结果未确认",
+  rejected: "已拒绝",
   denied: "已取消",
   expired: "已超时",
   superseded: "已被后续操作取代",
 };
+const EXECUTION_STATUS_TEXT = {
+  not_run: "未执行",
+  completed: "已完成",
+  failed: "执行失败",
+  uncertain_outcome: "结果未确认",
+};
+function approvalCardTone(status, execStatus) {
+  if (execStatus === "uncertain_outcome" || status === "unknown") return "approval-pending";
+  if (execStatus === "failed" || status === "failed" || status === "rejected" || status === "denied") return "approval-denied";
+  if (execStatus === "completed" || status === "completed" || status === "approved" || status === "consumed") return "approval-approved";
+  if (status === "expired" || status === "superseded" || execStatus === "not_run") return "approval-expired";
+  return `approval-${status || "pending"}`;
+}
+function toolPillClass(status, execStatus) {
+  if (execStatus === "uncertain_outcome") return "tool-pill tool-pill-blocked tool-pill-uncertain_outcome";
+  if (execStatus === "failed") return "tool-pill tool-pill-error tool-pill-failed";
+  if (execStatus === "not_run") return "tool-pill tool-pill-blocked tool-pill-not_run";
+  if (execStatus === "completed") return "tool-pill tool-pill-ok tool-pill-completed";
+  return `tool-pill tool-pill-${status || "ok"}`;
+}
 const DESKTOP_LEASE_TOOLS = new Set(["desktop_open", "desktop_gui_action", "desktop_set_clipboard"]);
 function renderApprovalCard(article, message) {
   article.querySelector(".approval-card")?.remove();
   const pa = message.pending_approval;
   if (!pa || !pa.tool_name) return;
   const status = pa.status || "pending";
-  const card = node("div", `approval-card approval-${status}`);
+  const execStatus = pa.execution_status || "";
+  const tone = approvalCardTone(status, execStatus);
+  const card = node("div", `approval-card approval-${status}${tone !== `approval-${status}` ? ` ${tone}` : ""}`);
+  if (execStatus) card.dataset.executionStatus = execStatus;
   const head = node("div", "approval-card-head");
   head.append(node("strong", "", `${status === "pending" ? "待确认操作" : "操作记录"} · ${toolDisplayName(pa.tool_name)}`));
-  head.append(node("span", "approval-status-badge", APPROVAL_STATUS_TEXT[status] || status));
+  const badgeLabel = (execStatus && EXECUTION_STATUS_TEXT[execStatus] && status !== "pending" && status !== "rejected" && status !== "denied" && status !== "expired")
+    ? EXECUTION_STATUS_TEXT[execStatus]
+    : (APPROVAL_STATUS_TEXT[status] || EXECUTION_STATUS_TEXT[execStatus] || status);
+  head.append(node("span", "approval-status-badge", badgeLabel));
   card.append(head);
   if (pa.summary) card.append(node("div", "approval-summary", pa.summary));
   if (status === "pending" && pa.approval_id) {
@@ -520,20 +557,65 @@ function renderApprovalCard(article, message) {
     };
     const submitDecision = async decision => {
       setBusy(true);
+      const targetSessionId = state.active || pa.session_id || null;
       try {
-        const res = await request(`/api/approvals/${encodeURIComponent(pa.approval_id)}`, "POST", {
+        const res = await request(`/api/approvals/${encodeURIComponent(pa.approval_id)}/execute`, "POST", {
           decision,
-          session_id: state.active || pa.session_id || null,
+          session_id: targetSessionId,
         });
-        pa.status = res.status;
+        const nextStatus = res?.status || (decision === "deny" ? "rejected" : "completed");
+        const nextExec = res?.execution_status || (decision === "deny" ? "not_run" : "");
+        pa.status = nextStatus;
+        if (nextExec) pa.execution_status = nextExec;
         renderApprovalCard(article, message);
-        if (decision === "approve" || decision === "approve_desktop_lease") await sendMessage("确认执行");
-        else notice("已取消该操作。");
+        if (decision === "deny" || nextStatus === "rejected" || nextStatus === "denied" || nextExec === "not_run") {
+          notice(res?.message || "已取消该操作。");
+        } else if (nextExec === "uncertain_outcome" || nextStatus === "unknown") {
+          notice(res?.message || "操作已下发但结果未确认，请先检查电脑状态，切勿重复提交。", "error");
+        } else if (nextExec === "failed" || nextStatus === "failed") {
+          notice(res?.message || "操作执行失败。", "error");
+        } else if (nextStatus === "expired") {
+          notice(res?.message || "该确认已超时失效。", "error");
+        } else {
+          notice(res?.message || "已完成操作。", "success");
+        }
+        const sid = res?.session_id || targetSessionId;
+        let reloaded = false;
+        if (sid && state.active === sid && !state.busy) {
+          try {
+            const detail = await request(`/sessions/${encodeURIComponent(sid)}`);
+            if (state.active === sid) {
+              state.detail = detail;
+              renderMessages();
+              reloaded = true;
+            }
+            loadSessions().catch(() => {});
+          } catch { /* fallback to appending reply below */ }
+        }
+        if (!reloaded && res?.reply && state.detail && (!sid || state.active === sid)) {
+          state.detail.messages.push({
+            role: "assistant",
+            content: res.reply,
+            created_at: new Date().toISOString(),
+            status: nextExec === "failed" ? "failed" : "complete",
+            execution_status: nextExec || undefined,
+          });
+          renderMessages();
+        }
       } catch (error) {
         notice(error.message, "error");
-        if (error.code === "approval_expired" || error.code === "approval_closed") {
-          pa.status = error.code === "approval_expired" ? "expired" : "denied";
+        if (error.code === "approval_expired" || error.code === "approval_not_found") {
+          pa.status = "expired";
+          pa.execution_status = "not_run";
           renderApprovalCard(article, message);
+        } else if (error.code === "approval_closed") {
+          pa.status = "rejected";
+          renderApprovalCard(article, message);
+          if (targetSessionId && state.active === targetSessionId && !state.busy) {
+            request(`/sessions/${encodeURIComponent(targetSessionId)}`).then(detail => {
+              if (state.active === targetSessionId) { state.detail = detail; renderMessages(); }
+            }).catch(() => {});
+          }
         } else {
           setBusy(false);
         }
@@ -577,10 +659,14 @@ function renderMessageReferences(article,message) {
       const strip = node("div", "tool-pills");
       for (const call of visibleCalls) {
         const st = call.status || "ok";
-        const pill = node("span", `tool-pill tool-pill-${st}`);
+        const execStatus = call.execution_status || call.response?.execution_status || "";
+        const pill = node("span", toolPillClass(st, execStatus));
+        if (execStatus) pill.dataset.executionStatus = execStatus;
         pill.append(node("i", "tool-pill-dot"));
         const label = toolDisplayName(call.tool_name || call.name);
-        const titled = call.detail ? `${label} · ${call.detail}` : label;
+        const execSuffix = (execStatus && execStatus !== "completed" && EXECUTION_STATUS_TEXT[execStatus])
+          ? ` · ${EXECUTION_STATUS_TEXT[execStatus]}` : "";
+        const titled = call.detail ? `${label} · ${call.detail}${execSuffix}` : `${label}${execSuffix}`;
         pill.append(document.createTextNode(call.elapsed_ms != null ? `${titled} · ${call.elapsed_ms}ms` : titled));
         strip.append(pill);
       }
@@ -646,7 +732,9 @@ function renderMessageReferences(article,message) {
     for (const call of message.tool_calls) {
       const entry = node("li");
       entry.append(node("span","",`${toolDisplayName(call.tool_name || call.name)} (${call.tool_name || call.name || "tool"})`));
-      const bits = [call.detail || "", call.status || (call.http_status != null ? `HTTP ${call.http_status}` : ""), call.elapsed_ms != null ? `${call.elapsed_ms} ms` : "", call.error_code || ""].filter(Boolean);
+      const execStatus = call.execution_status || call.response?.execution_status || "";
+      const execLabel = execStatus && EXECUTION_STATUS_TEXT[execStatus] ? EXECUTION_STATUS_TEXT[execStatus] : "";
+      const bits = [call.detail || "", execLabel, call.status || (call.http_status != null ? `HTTP ${call.http_status}` : ""), call.elapsed_ms != null ? `${call.elapsed_ms} ms` : "", call.error_code || ""].filter(Boolean);
       if (bits.length) entry.append(node("span","metadata",bits.join(" · ")));
       const resp = call.response || {};
       const extra = [];
@@ -819,10 +907,14 @@ function renderMessages() {
       if (state.pendingSteps.length) {
         const strip = node("div", "tool-pills");
         for (const step of state.pendingSteps) {
-          const pill = node("span", `tool-pill tool-pill-${step.status || "running"}`);
+          const execStatus = step.execution_status || "";
+          const pill = node("span", toolPillClass(step.status || "running", execStatus));
+          if (execStatus) pill.dataset.executionStatus = execStatus;
           pill.append(node("i", "tool-pill-dot"));
           const label = toolDisplayName(step.tool_name);
-          const titled = step.detail ? `${label} · ${step.detail}` : label;
+          const execSuffix = (execStatus && execStatus !== "completed" && EXECUTION_STATUS_TEXT[execStatus])
+            ? ` · ${EXECUTION_STATUS_TEXT[execStatus]}` : "";
+          const titled = step.detail ? `${label} · ${step.detail}${execSuffix}` : `${label}${execSuffix}`;
           const suffix = step.status === "running" ? " · 进行中…" : (step.elapsed_ms != null ? ` · ${step.elapsed_ms}ms` : "");
           pill.append(document.createTextNode(`${titled}${suffix}`));
           strip.append(pill);
@@ -905,22 +997,74 @@ async function streamChatTurn(body, onEvent, signal) {
   if (!doneData) throw new Error("回答流提前结束，请重试或刷新会话查看是否已保存。");
   return doneData;
 }
-async function stopActiveTurn() {
-  if (!state.busy || !activeTurn || activeTurn.stopping) return;
-  activeTurn.stopping = true;
+let desktopStopBusy = false;
+async function stopDesktopControl(nodeId = null) {
+  if (desktopStopBusy) return { ok: false, stopped: false };
+  desktopStopBusy = true;
   refreshControls();
-  renderMessages();
-  const sid = activeTurn.sessionId || state.active;
-  const tid = activeTurn.turnId || null;
-  if (sid) {
-    appFetch("/chat/cancel", {
+  const payload = nodeId ? { node_id: nodeId } : {};
+  try {
+    const res = await appFetch("/api/desktop/stop", {
       method: "POST",
       keepalive: true,
       headers: { "Content-Type": "application/json", "X-Local-Settings": "1" },
-      body: JSON.stringify(tid ? { session_id: sid, turn_id: tid } : { session_id: sid }),
-    }).catch(() => {});
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data.stopped === true) {
+      notice("已停止电脑操控。", "success");
+      return { ok: true, stopped: true, data };
+    }
+    const detail = (typeof data?.detail === "object" ? data.detail?.message : data?.detail) || data?.message || "";
+    const msg = detail
+      ? `${detail} 请立刻双击 Esc 或点击托盘「暂停操控」。`
+      : "未能确认电脑端已停止操控，请立刻双击 Esc 或点击托盘「暂停操控」。";
+    notice(msg, "error");
+    return { ok: false, stopped: false, data };
+  } catch {
+    notice("未能确认电脑端已停止操控，请立刻双击 Esc 或点击托盘「暂停操控」。", "error");
+    return { ok: false, stopped: false };
+  } finally {
+    desktopStopBusy = false;
+    refreshControls();
   }
-  activeTurn.controller.abort();
+}
+window.xiaoyuanStopDesktopControl = stopDesktopControl;
+async function stopActiveTurn({ stopDesktop = false } = {}) {
+  if (!state.busy || !activeTurn || activeTurn.stopping) return;
+  const turn = activeTurn;
+  turn.stopping = true;
+  refreshControls();
+  renderMessages();
+  const sid = turn.sessionId || state.active;
+  const tid = turn.turnId || null;
+  const shouldStopDesktop = Boolean(stopDesktop || turn.hasDesktopTool);
+  const stopWork = (async () => {
+    let chatCancelled = false;
+    if (sid) {
+      try {
+        const res = await appFetch("/chat/cancel", {
+          method: "POST",
+          keepalive: true,
+          headers: { "Content-Type": "application/json", "X-Local-Settings": "1" },
+          body: JSON.stringify(tid ? { session_id: sid, turn_id: tid } : { session_id: sid }),
+        });
+        const data = await res.json().catch(() => ({}));
+        chatCancelled = Boolean(res.ok && data.stopped !== false);
+      } catch {
+        chatCancelled = false;
+      }
+    }
+    if (shouldStopDesktop) {
+      const desktopResult = await stopDesktopControl();
+      turn.desktopStopConfirmed = desktopResult.stopped === true;
+      return { chatCancelled, desktopStopped: desktopResult.stopped === true };
+    }
+    return { chatCancelled, desktopStopped: null };
+  })();
+  turn.stopPromise = stopWork;
+  turn.controller.abort();
+  await stopWork;
 }
 async function sendMessage(value, useKnowledge = state.useKnowledge) {
   const message = value.trim();
@@ -934,7 +1078,7 @@ async function sendMessage(value, useKnowledge = state.useKnowledge) {
   }
   if (!state.configured) return;
   const controller = new AbortController();
-  activeTurn = { controller, sessionId: state.active, turnId: null, stopping: false };
+  activeTurn = { controller, sessionId: state.active, turnId: null, stopping: false, hasDesktopTool: false, desktopStopConfirmed: null, stopPromise: null };
   state.pending = message; state.pendingSteps = []; state.pendingText = ""; state.pendingKnowledge = useKnowledge; state.failure = null; el("message").value = ""; fitComposer(); busy(true); notice(); renderMessages();
   const body = {message}; if (state.active) body.session_id = state.active;
   if (useKnowledge) body.use_m5stack = true;
@@ -947,8 +1091,12 @@ async function sendMessage(value, useKnowledge = state.useKnowledge) {
         }
         if (payload.turn_id && activeTurn) activeTurn.turnId = payload.turn_id;
       } else if (kind === "tool") {
+        if (activeTurn && typeof payload.tool_name === "string" && payload.tool_name.startsWith("desktop_")) {
+          activeTurn.hasDesktopTool = true;
+          refreshControls();
+        }
         if (payload.phase === "start") {
-          state.pendingSteps.push({ call_id: payload.call_id, tool_name: payload.tool_name, detail: payload.detail || "", status: "running", elapsed_ms: null });
+          state.pendingSteps.push({ call_id: payload.call_id, tool_name: payload.tool_name, detail: payload.detail || "", status: "running", execution_status: "", elapsed_ms: null });
         } else if (payload.phase === "end") {
           const preview = payload.preview_image_url;
           if (payload.tool_name === "desktop_inspect_screen" && typeof preview === "string" &&
@@ -958,10 +1106,11 @@ async function sendMessage(value, useKnowledge = state.useKnowledge) {
           const hit = state.pendingSteps.find(s => s.call_id === payload.call_id);
           if (hit) {
             hit.status = payload.status || "ok";
+            hit.execution_status = payload.execution_status || "";
             hit.elapsed_ms = payload.elapsed_ms;
             if (payload.detail) hit.detail = payload.detail;
           } else {
-            state.pendingSteps.push({ call_id: payload.call_id, tool_name: payload.tool_name, detail: payload.detail || "", status: payload.status || "ok", elapsed_ms: payload.elapsed_ms });
+            state.pendingSteps.push({ call_id: payload.call_id, tool_name: payload.tool_name, detail: payload.detail || "", status: payload.status || "ok", execution_status: payload.execution_status || "", elapsed_ms: payload.elapsed_ms });
           }
         }
         renderMessages();
@@ -986,12 +1135,21 @@ async function sendMessage(value, useKnowledge = state.useKnowledge) {
     // A sidebar refresh failure must never turn a successful paid call into a retry.
     try { await loadSessions(); } catch { notice("回答已收到；会话列表暂时无法刷新，请刷新页面重试。", "error"); }
   } catch (error) {
-    const userStopped = Boolean(activeTurn?.stopping) || error?.name === "AbortError" || error?.code === "turn_cancelled";
+    const turnRef = activeTurn;
+    const userStopped = Boolean(turnRef?.stopping) || error?.name === "AbortError" || error?.code === "turn_cancelled";
     state.pending = null; state.pendingSteps = []; state.pendingText = "";
     if (userStopped) {
       state.failure = null;
+      if (turnRef?.stopPromise) { try { await turnRef.stopPromise; } catch {} }
       if (state.active) { try { state.detail = await request(`/sessions/${state.active}`); } catch {} }
-      renderMessages(); fitComposer(); notice("已停止当前操作。");
+      renderMessages(); fitComposer();
+      if (turnRef?.desktopStopConfirmed === false) {
+        notice("未能确认电脑端已停止操控，请立刻双击 Esc 或点击托盘「暂停操控」。", "error");
+      } else if (turnRef?.desktopStopConfirmed === true) {
+        notice("已停止当前对话与电脑操控。", "success");
+      } else {
+        notice("已停止当前回答。");
+      }
     } else {
       state.failure = {message,error:error.message,useKnowledge}; el("message").value = message;
       if (error.code === "session_not_found") notice("这段会话已不存在，请点击“新对话”再发送。", "error");
@@ -1547,6 +1705,9 @@ function applyConfig(data, preserve = false) {
   capabilityState.selectedTools = Array.isArray(data.selected_tool_ids) ? data.selected_tool_ids.slice() : [];
   capabilityState.selectedKbs = Array.isArray(data.selected_kb_ids) ? data.selected_kb_ids.slice() : [];
   updateConnectionMode();
+  if (el("memory-auto-extract") && data.auto_extract_enabled !== undefined) {
+    el("memory-auto-extract").checked = Boolean(data.auto_extract_enabled);
+  }
   state.m5stackEnabled = data.m5stack_enabled !== false; el("m5stack_enabled").checked = state.m5stackEnabled;
   if (!state.m5stackEnabled) state.useKnowledge = false;
   for (const id of configIds) el(id).value = data[id] ?? "";
@@ -2248,6 +2409,7 @@ el("message").addEventListener("input", fitComposer);
 el("message").addEventListener("keydown", event => { if (event.key === "Enter" && !event.shiftKey && !event.isComposing) { event.preventDefault(); sendMessage(el("message").value); } });
 el("chat-form").addEventListener("submit", event => { event.preventDefault(); sendMessage(el("message").value); });
 el("stop-turn").addEventListener("click", () => { stopActiveTurn(); });
+el("stop-desktop")?.addEventListener("click", () => { stopDesktopControl(); });
 document.querySelectorAll("#empty-state [data-prompt]").forEach(button => button.addEventListener("click", () => {
   if (state.busy) return;
   el("message").value = button.dataset.prompt;
@@ -4826,17 +4988,26 @@ function renderDesktopRuntimeState(health) {
     pauseBtn.hidden = !(state.busy && desktopRuntimeOnline);
     pauseBtn.textContent = desktopRuntimePaused ? "继续操控" : "暂停接管";
   }
+  const stopDesktopBtn = el("stop-desktop");
+  if (stopDesktopBtn) {
+    stopDesktopBtn.hidden = !(state.busy && desktopRuntimeOnline && activeTurn?.hasDesktopTool);
+    stopDesktopBtn.disabled = Boolean(desktopStopBusy);
+  }
 }
 
 el("pause-desktop")?.addEventListener("click", async () => {
+  const next = !desktopRuntimePaused;
   try {
-    const next = !desktopRuntimePaused;
     const res = await request("/api/desktop/pause", "POST", { paused: next });
+    if (res?.ok === false || Boolean(res?.paused) !== next) {
+      notice(next ? "未能确认暂停电脑操控，请立刻双击 Esc 或点击托盘「暂停操控」。" : "未能确认恢复电脑操控。", "error");
+      return;
+    }
     desktopRuntimePaused = Boolean(res.paused);
     refreshControls();
     notice(desktopRuntimePaused ? "已暂停电脑操控，可人工接管；完成后点击「继续操控」。" : "已恢复电脑操控。", "success");
   } catch (error) {
-    notice(error.message, "error");
+    notice(next ? `${error.message} 如需立即停手，请双击 Esc 或点击托盘「暂停操控」。` : error.message, "error");
   }
 });
 

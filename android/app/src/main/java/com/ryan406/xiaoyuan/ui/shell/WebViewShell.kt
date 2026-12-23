@@ -36,17 +36,39 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import com.ryan406.xiaoyuan.BuildConfig
-import com.ryan406.xiaoyuan.core.network.ApiClientFactory
 import com.ryan406.xiaoyuan.core.network.PersistentCookieJar
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.json.JSONObject
+import java.io.ByteArrayInputStream
+import java.util.concurrent.atomic.AtomicBoolean
+
+private const val BRIDGE_NAME = "XiaoyuanAndroid"
+
+/**
+ * 严格比对两个 URL/Origin 的 scheme + host + port（默认端口 80/443 自动归一）。
+ * 拒绝非 http/https 协议、空主机或任意协议/主机/端口不一致的来源。
+ */
+internal fun isTrustedOrigin(candidateUrl: String?, trustedServerUrl: String): Boolean {
+    val candidate = candidateUrl?.trim()?.toHttpUrlOrNull() ?: return false
+    val trusted = trustedServerUrl.trim().toHttpUrlOrNull() ?: return false
+    if (candidate.scheme != "http" && candidate.scheme != "https") return false
+    return candidate.scheme == trusted.scheme &&
+        candidate.host.equals(trusted.host, ignoreCase = true) &&
+        candidate.port == trusted.port
+}
+
+internal fun isTrustedOrigin(candidateOrigin: Uri?, trustedServerUrl: String): Boolean {
+    return isTrustedOrigin(candidateOrigin?.toString(), trustedServerUrl)
+}
 
 /**
  * 暴露给云端网页工作台的 JS 原生桥（`window.XiaoyuanAndroid`）。
  *
- * 所有回调均切回主线程派发，确保 Compose 状态更新线程安全。
+ * 所有回调均切回主线程并在调用前复验当前主框架页面仍位于受信任源，防止未授权源或子框架越权调用。
  */
 class XiaoyuanWebBridge(
+    private val isMainFrameTrusted: () -> Boolean,
+    private val verifyCurrentPageOnMainThread: () -> Boolean,
     private val onOpenNativeVoice: (String?) -> Unit,
     private val onCheckAppUpdate: () -> Unit,
     private val onOpenServerSettings: () -> Unit,
@@ -55,21 +77,35 @@ class XiaoyuanWebBridge(
 
     @JavascriptInterface
     fun openNativeVoice(sessionId: String?) {
+        if (!isMainFrameTrusted()) return
         val clean = sessionId?.trim()?.takeIf { it.isNotEmpty() }
-        mainHandler.post { onOpenNativeVoice(clean) }
+        mainHandler.post {
+            if (!verifyCurrentPageOnMainThread()) return@post
+            onOpenNativeVoice(clean)
+        }
     }
 
     @JavascriptInterface
     fun checkAppUpdate() {
-        mainHandler.post { onCheckAppUpdate() }
+        if (!isMainFrameTrusted()) return
+        mainHandler.post {
+            if (!verifyCurrentPageOnMainThread()) return@post
+            onCheckAppUpdate()
+        }
     }
 
     @JavascriptInterface
-    fun getAppVersion(): String = BuildConfig.VERSION_NAME
+    fun getAppVersion(): String {
+        return if (isMainFrameTrusted()) BuildConfig.VERSION_NAME else ""
+    }
 
     @JavascriptInterface
     fun openServerSettings() {
-        mainHandler.post { onOpenServerSettings() }
+        if (!isMainFrameTrusted()) return
+        mainHandler.post {
+            if (!verifyCurrentPageOnMainThread()) return@post
+            onOpenServerSettings()
+        }
     }
 }
 
@@ -151,6 +187,8 @@ fun XiaoyuanWebView(
 
     var webViewRef by remember { mutableStateOf<WebView?>(null) }
     var canGoBack by remember { mutableStateOf(false) }
+    val mainFrameTrusted = remember { AtomicBoolean(false) }
+    val bridgeAttached = remember { AtomicBoolean(false) }
 
     var pendingFileCallback by remember { mutableStateOf<ValueCallback<Array<Uri>>?>(null) }
     var pendingFileMultiple by remember { mutableStateOf(false) }
@@ -177,8 +215,40 @@ fun XiaoyuanWebView(
         pendingAudioPermission = null
         if (req != null) {
             runCatching {
-                if (granted) req.grant(req.resources) else req.deny()
+                val currentUrl = webViewRef?.url
+                val stillTrusted = granted &&
+                    mainFrameTrusted.get() &&
+                    isTrustedOrigin(req.origin, latestServerUrl) &&
+                    isTrustedOrigin(currentUrl, latestServerUrl)
+                if (stillTrusted) {
+                    req.grant(arrayOf(PermissionRequest.RESOURCE_AUDIO_CAPTURE))
+                } else {
+                    req.deny()
+                }
             }
+        }
+    }
+
+    val bridge = remember {
+        XiaoyuanWebBridge(
+            isMainFrameTrusted = { mainFrameTrusted.get() },
+            verifyCurrentPageOnMainThread = {
+                mainFrameTrusted.get() && isTrustedOrigin(webViewRef?.url, latestServerUrl)
+            },
+            onOpenNativeVoice = { sid -> latestOnOpenNativeVoice(sid) },
+            onCheckAppUpdate = { latestOnCheckAppUpdate() },
+            onOpenServerSettings = { latestOnOpenServerSettings() },
+        )
+    }
+
+    fun syncBridgeExposure(wv: WebView, trusted: Boolean) {
+        mainFrameTrusted.set(trusted)
+        if (trusted) {
+            if (bridgeAttached.compareAndSet(false, true)) {
+                wv.addJavascriptInterface(bridge, BRIDGE_NAME)
+            }
+        } else if (bridgeAttached.compareAndSet(true, false)) {
+            wv.removeJavascriptInterface(BRIDGE_NAME)
         }
     }
 
@@ -192,9 +262,11 @@ fun XiaoyuanWebView(
             pendingFileCallback = null
             pendingAudioPermission?.let { runCatching { it.deny() } }
             pendingAudioPermission = null
+            mainFrameTrusted.set(false)
+            bridgeAttached.set(false)
             onWebViewReady(null)
             webViewRef?.let { wv ->
-                wv.removeJavascriptInterface("XiaoyuanAndroid")
+                wv.removeJavascriptInterface(BRIDGE_NAME)
                 wv.stopLoading()
                 wv.destroy()
             }
@@ -204,8 +276,14 @@ fun XiaoyuanWebView(
 
     LaunchedEffect(webViewRef, serverUrl, reloadToken) {
         val wv = webViewRef ?: return@LaunchedEffect
-        syncCookiesToWebView(cookieJar, serverUrl)
-        wv.loadUrl(serverUrl)
+        val validTarget = isTrustedOrigin(serverUrl, serverUrl)
+        syncBridgeExposure(wv, validTarget)
+        if (validTarget) {
+            syncCookiesToWebView(cookieJar, serverUrl)
+            wv.loadUrl(serverUrl)
+        } else {
+            latestOnLoadError("服务器地址无效")
+        }
     }
 
     AndroidView(
@@ -219,6 +297,8 @@ fun XiaoyuanWebView(
                     mediaPlaybackRequiresUserGesture = false
                     allowFileAccess = false
                     allowContentAccess = true
+                    javaScriptCanOpenWindowsAutomatically = false
+                    setSupportMultipleWindows(false)
                     mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
                     userAgentString = "$userAgentString XiaoyuanAndroid/${BuildConfig.VERSION_NAME}"
                 }
@@ -229,12 +309,7 @@ fun XiaoyuanWebView(
                     setAcceptThirdPartyCookies(webViewInstance, true)
                 }
 
-                val bridge = XiaoyuanWebBridge(
-                    onOpenNativeVoice = { sid -> latestOnOpenNativeVoice(sid) },
-                    onCheckAppUpdate = { latestOnCheckAppUpdate() },
-                    onOpenServerSettings = { latestOnOpenServerSettings() },
-                )
-                addJavascriptInterface(bridge, "XiaoyuanAndroid")
+                syncBridgeExposure(webViewInstance, isTrustedOrigin(latestServerUrl, latestServerUrl))
 
                 setDownloadListener { url, _, _, _, _ ->
                     openExternalUrl(ctx, url)
@@ -247,24 +322,51 @@ fun XiaoyuanWebView(
                         view: WebView?,
                         request: WebResourceRequest?,
                     ): Boolean {
-                        val target = request?.url?.toString() ?: return false
+                        val targetUri = request?.url ?: return false
+                        val target = targetUri.toString()
+                        val forMainFrame = request.isForMainFrame
+                        if (!forMainFrame) {
+                            // 拦截未受信任源的 iframe/子框架导航，阻止子框架接触主页面环境与原生桥
+                            return !isTrustedOrigin(targetUri, latestServerUrl)
+                        }
                         syncCookiesFromWebView(cookieJar, latestServerUrl)
-                        val scheme = request.url?.scheme?.lowercase()
+                        val scheme = targetUri.scheme?.lowercase()
                         if (scheme != "http" && scheme != "https") {
                             openExternalUrl(ctx, target)
                             return true
                         }
-                        val targetOrigin = ApiClientFactory.deriveOrigin(target)
-                        val serverOrigin = ApiClientFactory.deriveOrigin(latestServerUrl)
                         val isDownload = target.contains("/downloads/")
-                        val isExternalOrigin = targetOrigin.isNotEmpty() &&
-                            serverOrigin.isNotEmpty() &&
-                            targetOrigin != serverOrigin
-                        if (isDownload || isExternalOrigin) {
+                        val isTrusted = isTrustedOrigin(targetUri, latestServerUrl)
+                        if (isDownload || !isTrusted) {
                             openExternalUrl(ctx, target)
                             return true
                         }
                         return false
+                    }
+
+                    override fun shouldInterceptRequest(
+                        view: WebView?,
+                        request: WebResourceRequest?,
+                    ): WebResourceResponse? {
+                        val req = request ?: return null
+                        if (!req.isForMainFrame) {
+                            val fetchDest = req.requestHeaders?.entries
+                                ?.firstOrNull { it.key.equals("Sec-Fetch-Dest", ignoreCase = true) }
+                                ?.value
+                                ?.lowercase()
+                            val isSubframeDoc = fetchDest in setOf("iframe", "frame", "object", "embed")
+                            if (isSubframeDoc && !isTrustedOrigin(req.url, latestServerUrl)) {
+                                return WebResourceResponse(
+                                    "text/plain",
+                                    "utf-8",
+                                    403,
+                                    "Forbidden",
+                                    emptyMap(),
+                                    ByteArrayInputStream(ByteArray(0)),
+                                )
+                            }
+                        }
+                        return super.shouldInterceptRequest(view, req)
                     }
 
                     override fun onPageStarted(
@@ -273,10 +375,32 @@ fun XiaoyuanWebView(
                         favicon: android.graphics.Bitmap?,
                     ) {
                         mainFrameFailed = false
+                        pendingAudioPermission?.let { runCatching { it.deny() } }
+                        pendingAudioPermission = null
+                        val trusted = isTrustedOrigin(url, latestServerUrl)
+                        if (view != null) {
+                            syncBridgeExposure(view, trusted)
+                        } else {
+                            mainFrameTrusted.set(trusted)
+                        }
+                    }
+
+                    override fun onPageCommitVisible(view: WebView?, url: String?) {
+                        val trusted = isTrustedOrigin(url, latestServerUrl)
+                        mainFrameTrusted.set(trusted)
+                        if (!trusted && view != null) {
+                            syncBridgeExposure(view, false)
+                        }
                     }
 
                     override fun onPageFinished(view: WebView?, url: String?) {
                         canGoBack = view?.canGoBack() == true
+                        val trusted = isTrustedOrigin(url, latestServerUrl)
+                        mainFrameTrusted.set(trusted)
+                        if (!trusted && view != null) {
+                            syncBridgeExposure(view, false)
+                            return
+                        }
                         // 统一按 serverUrl 基路径（如 /xiaoyuan）做 Cookie 反向同步，避免深层子路径污染 Cookie path
                         syncCookiesFromWebView(cookieJar, latestServerUrl)
                         if (!mainFrameFailed) {
@@ -336,8 +460,17 @@ fun XiaoyuanWebView(
 
                     override fun onPermissionRequest(request: PermissionRequest?) {
                         val req = request ?: return
-                        val wantsAudio = req.resources.contains(PermissionRequest.RESOURCE_AUDIO_CAPTURE)
-                        if (!wantsAudio) {
+                        if (!isTrustedOrigin(req.origin, latestServerUrl) ||
+                            !isTrustedOrigin(webViewRef?.url, latestServerUrl) ||
+                            !mainFrameTrusted.get()
+                        ) {
+                            req.deny()
+                            return
+                        }
+                        val resources = req.resources ?: emptyArray()
+                        val wantsAudioOnly = resources.isNotEmpty() &&
+                            resources.all { it == PermissionRequest.RESOURCE_AUDIO_CAPTURE }
+                        if (!wantsAudioOnly) {
                             req.deny()
                             return
                         }
@@ -347,6 +480,12 @@ fun XiaoyuanWebView(
                             pendingAudioPermission?.let { runCatching { it.deny() } }
                             pendingAudioPermission = req
                             audioPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
+                        }
+                    }
+
+                    override fun onPermissionRequestCanceled(request: PermissionRequest?) {
+                        if (pendingAudioPermission === request) {
+                            pendingAudioPermission = null
                         }
                     }
                 }

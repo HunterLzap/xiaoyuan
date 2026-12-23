@@ -147,6 +147,8 @@ def test_memory_dedup_cap_tool_and_async_extract(tmp_path: Path):
                 reply='[{"category":"habit","content":"每天晚上十一点后不发提醒","importance":4}]'
             )
 
+    assert store.auto_extract_enabled() is False
+    store.set_auto_extract_enabled(True)
     extracted = asyncio.run(
         extract_memories_from_turn(FakeProvider(), store, "以后每天晚上十一点后别给我发提醒了", "好的，记下了。")
     )
@@ -332,3 +334,81 @@ def test_eval_live_dual_gate_tools_confirmation_and_trace(tmp_path: Path):
     # 3. Chitchat case FAILED hard gate (called forbidden web_search) even though judge gave 92%/96%/90%!
     assert by_id["builtin_chitchat_no_tool"]["passed"] is False
     assert "误调了工具：web_search" in by_id["builtin_chitchat_no_tool"]["detail"]
+
+
+def test_v020_sqlite_cancel_during_save_and_concurrent_delete_ordering(tmp_path: Path):
+    """Section 4.1 (1): outer cancellation during async SQLite save must NOT release db_lock early;
+    concurrent delete waits for the in-flight save to finish and deleted session never resurrects."""
+    import threading
+    from datetime import datetime, timezone
+    from uuid import uuid4
+
+    from backend.app.history_store import HistoryStore
+    from backend.app.schemas import SessionDetail, TranscriptMessage
+
+    store = HistoryStore(tmp_path / "history.sqlite3")
+    sid = uuid4()
+    now = datetime.now(timezone.utc)
+    session = SessionDetail(
+        session_id=sid,
+        title="待删除会话",
+        created_at=now,
+        updated_at=now,
+        message_count=1,
+        messages=[TranscriptMessage(role="user", content="hello", created_at=now)],
+    )
+
+    events: list[str] = []
+    save_entered = threading.Event()
+    allow_save_finish = threading.Event()
+    delete_entered = threading.Event()
+
+    real_save_row = store._save_row
+    real_delete = store.delete
+
+    def _slow_save_row(row):
+        events.append("save_start")
+        save_entered.set()
+        assert allow_save_finish.wait(timeout=5.0), "save thread timed out waiting for release"
+        real_save_row(row)
+        events.append("save_end")
+
+    def _tracked_delete(target_id):
+        events.append("delete_start")
+        delete_entered.set()
+        real_delete(target_id)
+        events.append("delete_end")
+
+    store._save_row = _slow_save_row  # type: ignore[method-assign]
+    store.delete = _tracked_delete  # type: ignore[method-assign]
+
+    async def _run():
+        save_task = asyncio.create_task(store.save_async(session))
+        # Wait until the inner shielded task holds db_lock and is inside to_thread(_save_row).
+        for _ in range(100):
+            if save_entered.is_set():
+                break
+            await asyncio.sleep(0.01)
+        assert save_entered.is_set()
+
+        # Cancel the outer save coroutine while the inner shielded task is still writing.
+        save_task.cancel()
+        try:
+            await save_task
+        except asyncio.CancelledError:
+            pass
+
+        # Immediately launch concurrent delete; it MUST queue behind db_lock held by the shielded save task.
+        delete_task = asyncio.create_task(store.delete_async(sid))
+        await asyncio.sleep(0.08)
+        assert not delete_entered.is_set(), "db_lock was released prematurely after outer cancel!"
+
+        # Let the in-flight save finish, then await delete + flush.
+        allow_save_finish.set()
+        await delete_task
+        await store.flush()
+
+    asyncio.run(_run())
+    assert events == ["save_start", "save_end", "delete_start", "delete_end"]
+    assert store.get(sid) is None
+    assert all(item.session_id != sid for item in store.load())

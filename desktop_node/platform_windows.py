@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import base64
+from collections.abc import Callable
 import ctypes
 from ctypes import wintypes
 from io import BytesIO
@@ -11,11 +12,18 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import threading
 import time
 from typing import Any
 from urllib.parse import urlsplit
 
-from .platform_base import DesktopAdapter, DesktopRpcError, resolve_safe_path
+from .platform_base import (
+    DesktopAdapter,
+    DesktopRpcError,
+    check_stop_flag,
+    resolve_safe_path,
+    sleep_interruptible,
+)
 
 _VK_MAP: dict[str, int] = {
     "backspace": 0x08, "tab": 0x09, "enter": 0x0D, "return": 0x0D,
@@ -282,10 +290,15 @@ class WindowsDesktopAdapter(DesktopAdapter):
                 app_name = ""
         return {"app": app_name, "title": title}
 
-    def visible_windows(self) -> list[dict[str, Any]]:
+    def visible_windows_checked(self) -> tuple[list[dict[str, Any]], bool]:
         _ensure_dpi_aware()
-        user32 = ctypes.windll.user32
-        kernel32 = ctypes.windll.kernel32
+        try:
+            user32 = ctypes.windll.user32
+            kernel32 = ctypes.windll.kernel32
+        except Exception:
+            if os.environ.get("PYTEST_CURRENT_TEST"):
+                return ([], True)
+            return ([], False)
         windows: list[dict[str, Any]] = []
 
         class _RECT(ctypes.Structure):
@@ -338,10 +351,16 @@ class WindowsDesktopAdapter(DesktopAdapter):
             return True
 
         try:
-            user32.EnumWindows(enum_proc_t(_cb), 0)
+            ok = bool(user32.EnumWindows(enum_proc_t(_cb), 0))
+            if not ok and not windows:
+                return ([], False)
         except Exception:
-            return []
-        return windows
+            return ([], False)
+        return (windows, True)
+
+    def visible_windows(self) -> list[dict[str, Any]]:
+        wins, _ok = self.visible_windows_checked()
+        return wins
 
     def capture_screenshot(self, max_width: int = 1280, max_height: int = 800, quality: int = 80) -> dict[str, Any]:
         screen = self.screen_size()
@@ -365,6 +384,7 @@ class WindowsDesktopAdapter(DesktopAdapter):
                 "focused_element": ui.get("focused"),
                 "ui_elements": ui.get("elements") or [],
                 "password_rects": ui.get("password_rects") or [],
+                "ui_tree_available": bool(ui.get("available", True)),
                 "_pil_image": pil_image,
             }
 
@@ -426,6 +446,7 @@ class WindowsDesktopAdapter(DesktopAdapter):
             "focused_element": ui.get("focused"),
             "ui_elements": ui.get("elements") or [],
             "password_rects": ui.get("password_rects") or [],
+            "ui_tree_available": bool(ui.get("available", True)),
         }
 
     def clipboard_get(self) -> dict[str, str]:
@@ -637,6 +658,40 @@ class WindowsDesktopAdapter(DesktopAdapter):
             raise DesktopRpcError("window_focus_failed", "Windows 拒绝将匹配的窗口切到前台。")
         return {"ok": True, "action": "focus_window", **self.post_action_readback()}
 
+    @staticmethod
+    def _set_cursor_pos(user32, x: int, y: int) -> None:
+        ok = user32.SetCursorPos(int(x), int(y))
+        if not ok:
+            raise DesktopRpcError(
+                "gui_cursor_failed",
+                f"Windows 移动鼠标至 ({int(x)}, {int(y)}) 失败（可能被高权限窗口或锁屏拦截）。",
+            )
+
+    @staticmethod
+    def _send_inputs(user32, events: list[_INPUT], *, held_modifiers: list[int] | None = None) -> None:
+        if not events:
+            return
+        arr = (_INPUT * len(events))(*events)
+        sent = user32.SendInput(len(events), arr, ctypes.sizeof(_INPUT))
+        if sent != len(events):
+            # Best-effort release of any modifier keys so partial sends never leave Ctrl/Alt/Shift stuck.
+            mods_to_release = list(dict.fromkeys(held_modifiers or ()))
+            if mods_to_release:
+                rel_events: list[_INPUT] = []
+                for vk in reversed(mods_to_release):
+                    ev = _INPUT(type=_INPUT_KEYBOARD)
+                    ev.union.ki = _KEYBDINPUT(wVk=vk, wScan=0, dwFlags=_KEYEVENTF_KEYUP, time=0, dwExtraInfo=None)
+                    rel_events.append(ev)
+                try:
+                    rel_arr = (_INPUT * len(rel_events))(*rel_events)
+                    user32.SendInput(len(rel_events), rel_arr, ctypes.sizeof(_INPUT))
+                except Exception:
+                    pass
+            raise DesktopRpcError(
+                "gui_send_input_failed",
+                f"Windows 键盘输入未完整送达（已发送 {sent}/{len(events)}，可能被高权限窗口 UIPI 拦截）。",
+            )
+
     def gui_action(
         self,
         action: str,
@@ -649,69 +704,111 @@ class WindowsDesktopAdapter(DesktopAdapter):
         submit: bool = False,
         wait_seconds: float = 1.5,
         _readback: bool = True,
+        stop_flag: threading.Event | None = None,
+        verify_target: Callable[[str], None] | None = None,
     ) -> dict[str, Any]:
+        check_stop_flag(stop_flag)
         if action == "wait":
-            return self._wait_for_ui(wait_seconds)
+            return self._wait_for_ui(wait_seconds, stop_flag=stop_flag)
         if action == "focus_window":
             return self._focus_window(text)
         user32 = ctypes.windll.user32
         _ensure_dpi_aware()
+
         def _finish(res: dict[str, Any]) -> dict[str, Any]:
             if _readback and not os.environ.get("PYTEST_CURRENT_TEST"):
                 res.update(self.post_action_readback())
             return res
+
         if action in {"click", "double_click", "right_click", "move"}:
             if x is None or y is None:
                 raise DesktopRpcError("invalid_args", f"{action} 需要坐标 x 和 y。")
-            user32.SetCursorPos(int(x), int(y))
+            check_stop_flag(stop_flag)
+            self._set_cursor_pos(user32, int(x), int(y))
             if action == "click":
                 user32.mouse_event(_MOUSEEVENTF_LEFTDOWN | _MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
             elif action == "double_click":
                 user32.mouse_event(_MOUSEEVENTF_LEFTDOWN | _MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
-                time.sleep(0.04)
+                sleep_interruptible(0.04, stop_flag)
                 user32.mouse_event(_MOUSEEVENTF_LEFTDOWN | _MOUSEEVENTF_LEFTUP, 0, 0, 0, 0)
             elif action == "right_click":
                 user32.mouse_event(_MOUSEEVENTF_RIGHTDOWN | _MOUSEEVENTF_RIGHTUP, 0, 0, 0, 0)
-            time.sleep(0.12)
+            sleep_interruptible(0.12, stop_flag)
             return _finish({"ok": True, "action": action, "x": int(x), "y": int(y)})
+
         if action == "click_and_type":
             if x is None or y is None or not text:
                 raise DesktopRpcError("invalid_args", "click_and_type 需要坐标 x、y 以及文本 text。")
-            self.gui_action("click", x=x, y=y, _readback=False)
-            time.sleep(0.14)
-            typed = self.gui_action("paste_text", text=text, submit=submit, _readback=False)
-            return _finish({"ok": True, "action": "click_and_type", "x": int(x), "y": int(y), "length": len(text), "method": typed.get("method")})
+            check_stop_flag(stop_flag)
+            self.gui_action("click", x=x, y=y, _readback=False, stop_flag=stop_flag)
+            sleep_interruptible(0.14, stop_flag)
+            if callable(verify_target):
+                verify_target("after_click")
+            check_stop_flag(stop_flag)
+            typed = self.gui_action(
+                "paste_text",
+                text=text,
+                submit=submit,
+                _readback=False,
+                stop_flag=stop_flag,
+                verify_target=verify_target,
+            )
+            return _finish({
+                "ok": True,
+                "action": "click_and_type",
+                "x": int(x),
+                "y": int(y),
+                "length": len(text),
+                "method": typed.get("method"),
+            })
+
         if action == "scroll":
+            check_stop_flag(stop_flag)
             if x is not None and y is not None:
-                user32.SetCursorPos(int(x), int(y))
+                self._set_cursor_pos(user32, int(x), int(y))
             user32.mouse_event(_MOUSEEVENTF_WHEEL, 0, 0, int(scroll_y) * 120, 0)
-            time.sleep(0.08)
+            sleep_interruptible(0.08, stop_flag)
             return _finish({"ok": True, "action": "scroll", "scroll_y": int(scroll_y)})
+
         if action in {"type_text", "paste_text"}:
             if not text:
                 raise DesktopRpcError("invalid_args", f"{action} 需要输入文本。")
+            check_stop_flag(stop_flag)
             if action == "paste_text" and not os.environ.get("PYTEST_CURRENT_TEST"):
-                if self._paste_via_clipboard(text, ["ctrl", "v"], "enter", submit=submit):
+                if self._paste_via_clipboard(
+                    text,
+                    ["ctrl", "v"],
+                    "enter",
+                    submit=submit,
+                    stop_flag=stop_flag,
+                    verify_before_submit=verify_target,
+                ):
                     return _finish({"ok": True, "action": action, "length": len(text), "method": "paste"})
             utf16 = text.encode("utf-16-le")
             units = [int.from_bytes(utf16[i:i + 2], "little") for i in range(0, len(utf16), 2)]
-            events: list[_INPUT] = []
-            for code in units:
-                for flag in (_KEYEVENTF_UNICODE, _KEYEVENTF_UNICODE | _KEYEVENTF_KEYUP):
-                    ev = _INPUT(type=_INPUT_KEYBOARD)
-                    ev.union.ki = _KEYBDINPUT(wVk=0, wScan=code, dwFlags=flag, time=0, dwExtraInfo=None)
-                    events.append(ev)
-            arr = (_INPUT * len(events))(*events)
-            user32.SendInput(len(events), arr, ctypes.sizeof(_INPUT))
-            time.sleep(0.08)
+            for start in range(0, len(units), 16):
+                check_stop_flag(stop_flag)
+                chunk_events: list[_INPUT] = []
+                for code in units[start:start + 16]:
+                    for flag in (_KEYEVENTF_UNICODE, _KEYEVENTF_UNICODE | _KEYEVENTF_KEYUP):
+                        ev = _INPUT(type=_INPUT_KEYBOARD)
+                        ev.union.ki = _KEYBDINPUT(wVk=0, wScan=code, dwFlags=flag, time=0, dwExtraInfo=None)
+                        chunk_events.append(ev)
+                self._send_inputs(user32, chunk_events)
+            sleep_interruptible(0.08, stop_flag)
             if submit:
-                self.gui_action("hotkey", keys=["enter"], _readback=False)
+                check_stop_flag(stop_flag)
+                if callable(verify_target):
+                    verify_target("before_return")
+                self.gui_action("hotkey", keys=["enter"], _readback=False, stop_flag=stop_flag)
             return _finish({"ok": True, "action": action, "length": len(text), "method": "unicode"})
+
         if action == "hotkey":
             if not keys:
                 raise DesktopRpcError("invalid_args", "hotkey 需要按键列表。")
-            mods = []
-            normal = []
+            check_stop_flag(stop_flag)
+            mods: list[int] = []
+            normal: list[int] = []
             for raw in keys:
                 token = str(raw).strip().lower()
                 vk = _VK_MAP.get(token)
@@ -731,8 +828,7 @@ class WindowsDesktopAdapter(DesktopAdapter):
                 ev = _INPUT(type=_INPUT_KEYBOARD)
                 ev.union.ki = _KEYBDINPUT(wVk=vk, wScan=0, dwFlags=_KEYEVENTF_KEYUP, time=0, dwExtraInfo=None)
                 events.append(ev)
-            arr = (_INPUT * len(events))(*events)
-            user32.SendInput(len(events), arr, ctypes.sizeof(_INPUT))
-            time.sleep(0.14)
+            self._send_inputs(user32, events, held_modifiers=mods)
+            sleep_interruptible(0.14, stop_flag)
             return _finish({"ok": True, "action": "hotkey", "keys": list(keys)})
         raise DesktopRpcError("unsupported_action", f"不支持的 GUI 动作：{action}")

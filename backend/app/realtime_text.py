@@ -411,10 +411,24 @@ class RealtimeTextProvider:
                                         for call_id, call in call_items
                                     )))
                                 else:
-                                    outputs = [
-                                        await tool_context.execute(call.get("name", ""), call.get("arguments", "{}"), call_id)
-                                        for call_id, call in call_items
-                                    ]
+                                    outputs = []
+                                    halted_reason = ""
+                                    for call_id, call in call_items:
+                                        cname = str(call.get("name") or "")
+                                        if halted_reason and not is_readonly_tool(tool_context, cname):
+                                            outputs.append({
+                                                "error": "batch_halted",
+                                                "execution_status": "not_run",
+                                                "executed": False,
+                                                "message": f"前序工具触发 {halted_reason}，已中止后续写工具 {cname}。",
+                                            })
+                                            continue
+                                        out = await tool_context.execute(cname, call.get("arguments", "{}"), call_id)
+                                        outputs.append(out)
+                                        if isinstance(out, dict):
+                                            err_code = str(out.get("error") or "")
+                                            if err_code in {"confirmation_required", "screen_changed", "uncertain_outcome", "desktop_aborted"}:
+                                                halted_reason = err_code
                                 for (call_id, call), output in zip(call_items, outputs, strict=True):
                                     if call.get("name") != TOOL_LOADING_NAME or (isinstance(output, dict) and output.get("error")):
                                         loading_only = False

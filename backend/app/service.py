@@ -49,6 +49,7 @@ class Session:
     history_persisted: bool | None = None
     active_task: asyncio.Task | None = None
     active_turn_id: UUID | None = None
+    desktop_active: bool = False
     context_complete_turn_ids: set[str] = field(default_factory=set)
 
 
@@ -64,7 +65,7 @@ class ChatService:
         self.knowledge = knowledge
         self.provider_users: dict[int, int] = {}
         self.retired_providers: dict[int, ChatProvider] = {}
-        self.tools = None
+        self.tools: Any = None
         self.desktop: Any = None
         self.skill_store: Any = None
         self.memory_store: Any = None
@@ -281,6 +282,20 @@ class ChatService:
                         else (None if audio_status is not None else ("streamed" if status == "complete" else "interrupted"))
                     )
                     pending_approval = tool_context.pending_approval if tool_context is not None else None
+                    if isinstance(pending_approval, dict) and pending_approval.get("approval_id"):
+                        latest_pa = self.tool_gateway.confirmations.get(str(pending_approval["approval_id"]))
+                        if isinstance(latest_pa, dict):
+                            new_status = latest_pa.get("status")
+                            new_exec = latest_pa.get("execution_status")
+                            if (new_status and new_status != pending_approval.get("status")) or (
+                                new_exec and new_exec != pending_approval.get("execution_status")
+                            ):
+                                updated_pa = dict(pending_approval)
+                                if new_status:
+                                    updated_pa["status"] = new_status
+                                if new_exec:
+                                    updated_pa["execution_status"] = new_exec
+                                pending_approval = updated_pa
                     self._sync_approval_statuses(session)
                     session.history.append(TranscriptMessage(
                         role="assistant",
@@ -386,11 +401,39 @@ class ChatService:
             history_persisted=session.history_persisted,
         )
 
-    def get_session(self, session_id: UUID) -> Session:
+    def _normalize_loaded_approvals(self, history: list[TranscriptMessage]) -> bool:
+        """After restart, normalize un-dispatched pending cards to expired and dispatched ones to unknown."""
+        confirmations = self.tool_gateway.confirmations
+        changed = False
+        for msg in history:
+            pa = getattr(msg, "pending_approval", None)
+            if not isinstance(pa, dict):
+                continue
+            aid = str(pa.get("approval_id") or "").strip()
+            if not aid or confirmations.get(aid) is not None:
+                continue
+            status = str(pa.get("status") or "").strip().lower()
+            if status in {"pending", "approved", "reserved"}:
+                msg.pending_approval = {**pa, "status": "expired", "execution_status": "not_run"}
+                changed = True
+            elif status in {"dispatched", "unknown"}:
+                if status != "unknown" or pa.get("execution_status") != "uncertain_outcome":
+                    msg.pending_approval = {**pa, "status": "unknown", "execution_status": "uncertain_outcome"}
+                    changed = True
+        return changed
+
+    async def _persist_normalized_if_alive(self, session_id: UUID, expected_session: Session) -> None:
+        async with expected_session.lock:
+            if self.sessions.get(session_id) is not expected_session:
+                return
+            await self._persist_async(session_id)
+
+    def get_session(self, session_id: UUID, *, persist_normalized: bool = True) -> Session:
         session = self.sessions.get(session_id)
         if session is None and self.history_store is not None:
             record = self.history_store.get(session_id)
             if record is not None:
+                normalized = self._normalize_loaded_approvals(record.messages)
                 session = Session(
                     history=record.messages, title=record.title,
                     created_at=record.created_at, updated_at=record.updated_at,
@@ -398,6 +441,15 @@ class ChatService:
                 )
                 self.rebuild_context(session, self.settings.history_turns)
                 self.sessions[session_id] = session
+                if normalized and persist_normalized:
+                    try:
+                        loop = asyncio.get_running_loop()
+                    except RuntimeError:
+                        self.persist(session_id)
+                    else:
+                        task = loop.create_task(self._persist_normalized_if_alive(session_id, session))
+                        self.audit_tasks.add(task)
+                        task.add_done_callback(self._audit_done)
                 self.trim_sessions(session_id)
         if session is None:
             raise ProviderError(404, "session_not_found", "会话不存在；请新建对话。")
@@ -446,11 +498,21 @@ class ChatService:
         changed = False
         for msg in session.history:
             pa = getattr(msg, "pending_approval", None)
-            if isinstance(pa, dict) and pa.get("approval_id") and pa.get("status") in ("pending", "approved"):
-                latest = confirmations.approval_status(str(pa["approval_id"]))
-                if latest and latest != pa.get("status"):
-                    msg.pending_approval = {**pa, "status": latest}
-                    changed = True
+            if isinstance(pa, dict) and pa.get("approval_id"):
+                latest = confirmations.get(str(pa["approval_id"]))
+                if isinstance(latest, dict):
+                    new_status = latest.get("status")
+                    new_exec = latest.get("execution_status")
+                    if (new_status and new_status != pa.get("status")) or (
+                        new_exec and new_exec != pa.get("execution_status")
+                    ):
+                        updated_pa = dict(pa)
+                        if new_status:
+                            updated_pa["status"] = new_status
+                        if new_exec:
+                            updated_pa["execution_status"] = new_exec
+                        msg.pending_approval = updated_pa
+                        changed = True
         return changed
 
     def resolve_approval(self, approval_id: str, decision: str, session_id: UUID | None = None) -> dict:
@@ -470,6 +532,369 @@ class ChatService:
             self.persist(target_sid)
         return result
 
+    async def resolve_approval_async(self, approval_id: str, decision: str, session_id: UUID | None = None) -> dict:
+        result = self.tool_gateway.confirmations.decide(approval_id, decision, session_id=session_id)
+        try:
+            target_sid = UUID(result["session_id"])
+            session = self.get_session(target_sid)
+        except (ValueError, ProviderError):
+            return result
+        async with session.lock:
+            if self.sessions.get(target_sid) is not session:
+                return result
+            updated = False
+            for msg in session.history:
+                pa = getattr(msg, "pending_approval", None)
+                if isinstance(pa, dict) and pa.get("approval_id") == approval_id:
+                    msg.pending_approval = {**pa, "status": result["status"]}
+                    updated = True
+            if updated:
+                await self._persist_async(target_sid)
+        return result
+
+    async def execute_approved_action(
+        self,
+        approval_id: str,
+        decision: str,
+        *,
+        session_id: UUID | None = None,
+        source_node_id: str | None = None,
+        source: str = "web",
+    ) -> dict[str, Any]:
+        """Atomically claim and directly execute one approved action without fabricating chat messages or hitting voice 409."""
+        confirmations = self.tool_gateway.confirmations
+        action, _claimed = confirmations.claim_for_execution(
+            approval_id,
+            decision,
+            session_id=session_id,
+            source_node_id=source_node_id,
+        )
+        target_sid = action.session_id
+        canonical_node_id = action.canonical_node_id
+        desktop_hub = getattr(self, "desktop", None)
+        if desktop_hub is not None and hasattr(desktop_hub, "clear_bubble"):
+            with suppress(Exception):
+                await desktop_hub.clear_bubble(
+                    approval_id=approval_id,
+                    node_id=canonical_node_id or None,
+                )
+
+        async def _record_session_result(
+            *,
+            final_status: str,
+            execution_status: str,
+            reply_text: str,
+            error_code: str | None = None,
+            elapsed_ms: int = 0,
+            tool_result: Any = None,
+        ) -> None:
+            try:
+                sess = self.get_session(target_sid)
+            except ProviderError:
+                return
+            async with sess.lock:
+                if self.sessions.get(target_sid) is not sess:
+                    return
+                for msg in sess.history:
+                    pa = getattr(msg, "pending_approval", None)
+                    if isinstance(pa, dict) and pa.get("approval_id") == approval_id:
+                        msg.pending_approval = {
+                            **pa,
+                            "status": final_status,
+                            "execution_status": execution_status,
+                        }
+                msg_source: Literal["text", "web_voice", "device_voice"] = (
+                    "text" if source in {"web", "desktop_bubble", "text"} else "web_voice"
+                )
+                tool_summary = {
+                    "call_id": f"approved_{action.operation_id}",
+                    "tool_name": action.tool_name,
+                    "status": "ok" if execution_status == "completed" else (
+                        "uncertain_outcome" if execution_status == "uncertain_outcome" else "error"
+                    ),
+                    "execution_status": execution_status,
+                    "error_code": error_code,
+                    "elapsed_ms": elapsed_ms,
+                    "sent_to_model": False,
+                    "detail": action.summary[:60],
+                    **({"response": tool_result} if isinstance(tool_result, dict) else {}),
+                }
+                sess.history.append(TranscriptMessage(
+                    role="assistant",
+                    content=reply_text,
+                    source=msg_source,
+                    turn_id=action.turn_id,
+                    model=self.settings.active_model or None,
+                    provider=self.settings.active_provider or None,
+                    status="complete" if execution_status in {"completed", "not_run"} else "failed",
+                    tool_calls=[tool_summary] if decision != "deny" else [],
+                    elapsed_ms=elapsed_ms,
+                ))
+                sess.updated_at = datetime.now(timezone.utc)
+                self.rebuild_context(sess, self.settings.history_turns)
+                await self._persist_async(target_sid)
+
+        if decision == "deny":
+            deny_reply = f"已取消执行 {action.tool_name}。"
+            await _record_session_result(
+                final_status="rejected",
+                execution_status="not_run",
+                reply_text=deny_reply,
+                error_code="confirmation_denied",
+            )
+            return {
+                "ok": True,
+                "approval_id": approval_id,
+                "session_id": str(target_sid),
+                "turn_id": str(action.turn_id),
+                "tool_name": action.tool_name,
+                "status": "rejected",
+                "execution_status": "not_run",
+                "reply": deny_reply,
+                "message": deny_reply,
+                "detail": {},
+                "continued": False,
+            }
+
+        started = perf_counter()
+        exec_args = dict(action.raw_arguments)
+        if canonical_node_id and not exec_args.get("node_id") and action.tool_name.startswith("desktop_"):
+            exec_args["node_id"] = canonical_node_id
+        if action.observation_id and action.tool_name == "desktop_gui_action" and not exec_args.get("observation_id"):
+            exec_args["observation_id"] = action.observation_id
+
+        execution_status = "not_run"
+        final_status = "failed"
+        error_code: str | None = None
+        reply_text = ""
+        detail: dict[str, Any] = {}
+        trace: dict[str, Any] = {}
+        if action.frozen_target:
+            trace["frozen_target"] = dict(action.frozen_target)
+
+        expected_generation: int | None = None
+        expected_epoch: int | None = None
+        try:
+            registry = self.tools
+            tool = registry.get(action.tool_name) if registry is not None else None
+            if registry is None or tool is None:
+                raise ProviderError(403, "tool_not_allowed", "该工具已停用或不存在，未执行。")
+
+            if action.tool_name.startswith("desktop_"):
+                if desktop_hub is None:
+                    raise ProviderError(409, "desktop_offline", "桌面操控服务不可用，未执行。")
+                if canonical_node_id:
+                    conn = desktop_hub.active.get(canonical_node_id)
+                    if conn is None:
+                        raise ProviderError(409, "desktop_offline", f"目标电脑节点 {canonical_node_id} 已离线，未执行。")
+                    if getattr(conn, "paused", False):
+                        raise ProviderError(409, "desktop_aborted", "电脑操控已暂停，原待确认操作未执行。")
+                    if (
+                        action.connection_generation
+                        and int(getattr(conn, "connection_generation", 0) or 0) != action.connection_generation
+                    ):
+                        raise ProviderError(
+                            409,
+                            "screen_changed",
+                            "电脑节点连接已重建，原待确认操作已作废，未执行。",
+                        )
+                    if action.observation_id and action.tool_name == "desktop_gui_action":
+                        current_obs = str(getattr(conn, "last_observation_id", "") or "")
+                        if current_obs != action.observation_id or (
+                            hasattr(conn, "get_observation") and conn.get_observation(action.observation_id) is None
+                        ):
+                            raise ProviderError(
+                                409,
+                                "screen_changed",
+                                "屏幕画面已变化，原待确认操作已作废（禁止基于新画面重解析旧控件索引）。",
+                            )
+                    expected_generation = int(getattr(conn, "connection_generation", 0) or 0)
+                    expected_epoch = int(getattr(conn, "exec_epoch", 0) or 0)
+                    trace["expected_connection_generation"] = expected_generation
+                    trace["expected_exec_epoch"] = expected_epoch
+                # Unified hard-deny check STILL runs and cannot be bypassed!
+                await self.tool_gateway.authorize_desktop_action(
+                    action.tool_name,
+                    exec_args,
+                    permission=tool.spec.permission,
+                    confirmed=True,
+                    approval_override=True,
+                    secrets=self.tool_secrets() if self.tool_secrets else (),
+                )
+
+            confirmations.mark_dispatched(approval_id)
+            try:
+                sess_pre = self.get_session(target_sid)
+                async with sess_pre.lock:
+                    if self.sessions.get(target_sid) is sess_pre:
+                        pre_updated = False
+                        for msg in sess_pre.history:
+                            pa = getattr(msg, "pending_approval", None)
+                            if isinstance(pa, dict) and pa.get("approval_id") == approval_id:
+                                msg.pending_approval = {**pa, "status": "dispatched"}
+                                pre_updated = True
+                        if pre_updated:
+                            await self._persist_async(target_sid)
+            except ProviderError:
+                pass
+
+            # Re-verify node generation/epoch/pause immediately after async persist so an abort or
+            # reconnect during persist cannot dispatch with a post-stop epoch.
+            if action.tool_name.startswith("desktop_") and canonical_node_id and desktop_hub is not None:
+                conn_now = desktop_hub.active.get(canonical_node_id)
+                if conn_now is None:
+                    raise ProviderError(409, "desktop_offline", f"目标电脑节点 {canonical_node_id} 在派发前已离线，未执行。")
+                if expected_generation is not None and int(getattr(conn_now, "connection_generation", 0) or 0) != expected_generation:
+                    raise ProviderError(409, "screen_changed", "电脑节点连接在派发前已重建，原待确认操作已作废，未执行。")
+                if (
+                    (expected_epoch is not None and int(getattr(conn_now, "exec_epoch", 0) or 0) != expected_epoch)
+                    or getattr(conn_now, "paused", False)
+                    or getattr(conn_now, "control_mode", "") == "off"
+                ):
+                    raise ProviderError(409, "desktop_aborted", "操控在派发前已被中止或暂停，原待确认操作未执行。")
+
+            raw_result = await registry.call(action.tool_name, exec_args, confirmed=True, trace=trace)
+            from .audit_store import redact_value
+            secrets_list = self.tool_secrets() if self.tool_secrets else ()
+            redacted = redact_value(raw_result, secrets_list)
+            detail = redacted if isinstance(redacted, dict) else {"value": redacted}
+            execution_status = "completed"
+            final_status = "completed"
+            reply_text = f"已执行 {action.tool_name}。"
+            if action.tool_name == "desktop_open" and isinstance(detail.get("opened"), str):
+                reply_text = f"已打开 {detail['opened']}。"
+            elif action.tool_name == "desktop_set_clipboard":
+                reply_text = "已写入电脑剪贴板。"
+            elif action.tool_name == "desktop_run_command":
+                rc = detail.get("exit_code") if detail.get("exit_code") is not None else detail.get("returncode")
+                if rc is not None and int(rc) != 0:
+                    execution_status = "failed"
+                    final_status = "failed"
+                    error_code = f"exit_code_{int(rc)}"
+                    reply_text = f"终端命令执行失败（退出码 {rc}）。"
+                else:
+                    reply_text = f"终端命令执行完成（退出码 {rc}）。" if rc is not None else "终端命令已执行完成。"
+        except ProviderError as err:
+            error_code = err.code
+            has_partial = bool(getattr(err, "partial_side_effect", False))
+            completed_steps = int(getattr(err, "completed_steps", 0) or 0)
+            if err.code == "uncertain_outcome":
+                execution_status = "uncertain_outcome"
+                final_status = "unknown"
+                reply_text = err.message or "操作结果未知，请先查看屏幕确认，未自动重试。"
+            elif has_partial or completed_steps > 0:
+                execution_status = "failed"
+                final_status = "failed"
+                reply_text = f"执行 {action.tool_name} 在部分操作后中断：{err.message}"
+            elif err.code in {
+                "screen_changed", "desktop_action_denied", "desktop_control_off",
+                "desktop_aborted", "self_approval_blocked", "access_denied", "desktop_offline",
+                "tool_not_allowed", "tool_arguments", "invalid_element_index",
+            }:
+                execution_status = "not_run"
+                final_status = "failed"
+                reply_text = f"未执行 {action.tool_name}：{err.message}"
+            else:
+                execution_status = "failed"
+                final_status = "failed"
+                reply_text = f"执行 {action.tool_name} 失败：{err.message}"
+            detail = {
+                "error": err.code,
+                "message": err.message,
+                **({"partial_side_effect": True, "completed_steps": completed_steps} if (has_partial or completed_steps > 0) else {}),
+            }
+        except Exception as exc:
+            error_code = type(exc).__name__
+            execution_status = "failed"
+            final_status = "failed"
+            reply_text = f"执行 {action.tool_name} 异常：{error_code}"
+            detail = {"error": error_code}
+
+        elapsed_ms = int((perf_counter() - started) * 1000)
+        confirmations.mark_finished(
+            approval_id,
+            final_status,
+            execution_status=execution_status,
+            grant_lease=(decision == "approve_desktop_lease"),
+        )
+        await _record_session_result(
+            final_status=final_status,
+            execution_status=execution_status,
+            reply_text=reply_text,
+            error_code=error_code,
+            elapsed_ms=elapsed_ms,
+            tool_result=detail,
+        )
+
+        # Push reply bubble ONLY to canonical_node_id (if offline, send_bubble returns 0 and never broadcasts).
+        if desktop_hub is not None and canonical_node_id and hasattr(desktop_hub, "send_bubble"):
+            with suppress(Exception):
+                await desktop_hub.send_bubble(
+                    kind="reply",
+                    text=reply_text[:180],
+                    ttl_ms=5500,
+                    node_id=canonical_node_id,
+                )
+
+        # Plan 3.0.2: bounded single continuation ONLY when completed + remaining steps + session idle.
+        continued = False
+        continuation_reply = ""
+        if (
+            execution_status == "completed"
+            and action.has_remaining_steps
+            and action.remaining_goal
+            and self.provider is not None
+        ):
+            try:
+                sess = self.get_session(target_sid)
+                is_idle = (
+                    not sess.lock.locked()
+                    and (sess.active_task is None or sess.active_task.done())
+                )
+            except ProviderError:
+                is_idle = False
+            if is_idle:
+                cont_prompt = (
+                    f"【审批已执行完成，严禁重复执行】工具 {action.tool_name}（参数：{action.summary}）已直接执行成功。\n"
+                    f"请仅继续完成原任务的剩余步骤：{action.remaining_goal}"
+                )
+                try:
+                    cont_res = await self.chat(ChatRequest(session_id=target_sid, message=cont_prompt))
+                    continued = True
+                    continuation_reply = cont_res.reply or ""
+                except Exception as exc:
+                    logger.warning("approval_continuation_skipped approval_id=%s err=%s", approval_id, type(exc).__name__)
+                finally:
+                    # Always strip internal continuation instruction from user-visible history even on error/cancel.
+                    with suppress(ProviderError, Exception):
+                        sess_after = self.get_session(target_sid, persist_normalized=False)
+                        async with sess_after.lock:
+                            if self.sessions.get(target_sid) is sess_after:
+                                cleaned = [
+                                    m for m in sess_after.history
+                                    if not (m.role == "user" and m.content == cont_prompt)
+                                ]
+                                if len(cleaned) != len(sess_after.history):
+                                    sess_after.history = cleaned
+                                    self.rebuild_context(sess_after, self.settings.history_turns)
+                                    await self._persist_async(target_sid)
+
+        return {
+            "ok": True,
+            "approval_id": approval_id,
+            "session_id": str(target_sid),
+            "turn_id": str(action.turn_id),
+            "operation_id": action.operation_id,
+            "tool_name": action.tool_name,
+            "status": final_status,
+            "execution_status": execution_status,
+            "reply": continuation_reply or reply_text,
+            "message": reply_text,
+            "detail": detail,
+            "continued": continued,
+            **({"continuation_reply": continuation_reply} if continuation_reply else {}),
+        }
+
     def persist(self, session_id: UUID) -> None:
         session = self.sessions[session_id]
         if self.history_store is None:
@@ -488,7 +913,10 @@ class ChatService:
         session.history_persisted = True
         try:
             snapshot = self.session_detail(session_id)
-            await asyncio.to_thread(self.history_store.save, snapshot)
+            if hasattr(self.history_store, "save_async"):
+                await self.history_store.save_async(snapshot)
+            else:
+                await asyncio.to_thread(self.history_store.save, snapshot)
         except (sqlite3.Error, OSError):
             session.history_persisted = False
             logger.warning("会话仅保留在内存：无法写入本机历史记录。")
@@ -498,7 +926,7 @@ class ChatService:
         async with session.lock:
             session.title = title
             session.updated_at = datetime.now(timezone.utc)
-            self.persist(session_id)
+            await self._persist_async(session_id)
             return self.summary(session_id)
 
     def apply_settings(self, settings: Settings, provider: ChatProvider | None) -> None:
@@ -557,6 +985,8 @@ class ChatService:
             await asyncio.gather(*tasks, return_exceptions=True)
         if self.audit_tasks:
             await asyncio.gather(*self.audit_tasks, return_exceptions=True)
+        if self.history_store is not None and hasattr(self.history_store, "flush"):
+            await self.history_store.flush()
         providers = {id(provider): provider for provider in self.retired_providers.values()}
         for cached in (*self._desktop_planners.values(), *self._channel_providers.values()):
             providers[id(cached)] = cached
@@ -729,6 +1159,13 @@ class ChatService:
             if is_desktop:
                 planner_cfg = build_desktop_planner_config(self.settings)
                 if planner_cfg is not None:
+                    if (self.settings.desktop_planner_base_url or "").strip():
+                        from .api_requests import validate_outbound_url_async
+                        await validate_outbound_url_async(
+                            planner_cfg.base_url,
+                            public_mode=bool(self.settings.public_origin),
+                            resolve_dns=bool(self.settings.public_origin),
+                        )
                     turn_planner, close_planner = self.get_desktop_planner(planner_cfg)
                     provider = turn_planner
                     config = planner_cfg
@@ -795,6 +1232,7 @@ class ChatService:
             await self._persist_async(session_id)
             session.active_task = asyncio.current_task()
             session.active_turn_id = identity
+            session.desktop_active = desktop_active
             if using_shared_provider:
                 self.acquire_provider(provider)
             started = perf_counter()
@@ -921,6 +1359,7 @@ class ChatService:
                                 perf_counter() - started, config, result)
                 session.active_task = None
                 session.active_turn_id = None
+                session.desktop_active = False
                 turn_status = ("complete" if model_success else
                                "interrupted" if error_code == "interrupted" else "failed")
                 if tool_context.calls:
@@ -972,14 +1411,27 @@ class ChatService:
                             text=str(pa.get("summary") or "需要你确认一项电脑操作"),
                             approval_id=str(pa.get("approval_id") or ""),
                             ttl_ms=30000,
+                            node_id=str(pa.get("canonical_node_id") or "") or None,
                         )
                 elif used_desktop and (answer.content or "").strip():
-                    with suppress(Exception):
-                        await desktop_hub.send_bubble(
-                            kind="reply",
-                            text=(answer.content or "").strip()[:180],
-                            ttl_ms=5500,
-                        )
+                    reply_node_id = ""
+                    for c in reversed(answer.tool_calls or ()):
+                        if not isinstance(c, dict):
+                            continue
+                        resp_obj = c.get("response")
+                        if isinstance(resp_obj, dict) and resp_obj.get("node_id"):
+                            reply_node_id = str(resp_obj["node_id"]).strip()
+                            break
+                    if not reply_node_id and hasattr(desktop_hub, "active") and len(desktop_hub.active) == 1:
+                        reply_node_id = next(iter(desktop_hub.active.keys()))
+                    if reply_node_id:
+                        with suppress(Exception):
+                            await desktop_hub.send_bubble(
+                                kind="reply",
+                                text=(answer.content or "").strip()[:180],
+                                ttl_ms=5500,
+                                node_id=reply_node_id,
+                            )
             response = ChatResponse(
                 session_id=session_id, reply=answer.content, provider=config.provider,
                 model=config.model, finish_reason=answer.finish_reason, usage=answer.usage,
@@ -996,19 +1448,29 @@ class ChatService:
         self.trim_sessions(session_id)
 
     async def delete_session(self, session_id: UUID) -> None:
-        session = self.get_session(session_id)
+        session = self.get_session(session_id, persist_normalized=False)
         if session.lock.locked() or session.active_task is not None and not session.active_task.done():
             raise ProviderError(409, "session_busy", "该会话仍在使用中，请结束交互后再删除。")
         async with session.lock:
             if self.sessions.get(session_id) is not session:
                 raise ProviderError(404, "session_not_found", "会话不存在。")
-            if self.history_store is not None:
-                try:
-                    await asyncio.to_thread(self.history_store.delete, session_id)
-                except (sqlite3.Error, OSError):
-                    raise ProviderError(500, "history_delete_failed", "无法删除本机会话记录；请检查文件权限后重试。") from None
-            del self.sessions[session_id]
-            self.tool_gateway.confirmations.clear_session(session_id)
+            db_delete_failed = False
+            try:
+                if self.history_store is not None:
+                    try:
+                        if hasattr(self.history_store, "delete_async"):
+                            await self.history_store.delete_async(session_id)
+                        else:
+                            await asyncio.to_thread(self.history_store.delete, session_id)
+                    except (sqlite3.Error, OSError):
+                        db_delete_failed = True
+                        raise ProviderError(500, "history_delete_failed", "无法删除本机会话记录；请检查文件权限后重试。") from None
+            finally:
+                # Even if the caller coroutine is cancelled while awaiting shielded delete_async,
+                # the DB delete still commits in the background task -> MUST clean up in-memory state too.
+                if not db_delete_failed:
+                    self.sessions.pop(session_id, None)
+                    self.tool_gateway.confirmations.clear_session(session_id)
             from inspect import isawaitable
             for prov in (self.provider, *self._channel_providers.values()):
                 evict = getattr(prov, "evict_session", None)

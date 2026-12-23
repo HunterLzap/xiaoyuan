@@ -67,7 +67,7 @@ class MemoryStore:
     def __init__(self, path: Path | None):
         self.path = path
         self._mem_items: dict[str, dict[str, Any]] = {}
-        self._mem_auto_extract: bool = True
+        self._mem_auto_extract: bool = False
         if self.path is not None:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             with closing(self._connect()) as conn, conn:
@@ -110,7 +110,7 @@ class MemoryStore:
                 "SELECT value FROM agent_memory_settings WHERE key='auto_extract_enabled'"
             ).fetchone()
         if row is None:
-            return True
+            return False
         return str(row["value"]).lower() not in ("0", "false", "no")
 
     def set_auto_extract_enabled(self, enabled: bool) -> bool:
@@ -375,8 +375,12 @@ async def extract_memories_from_turn(
         return []
     if not isinstance(parsed, list):
         return []
+    if not store.auto_extract_enabled():
+        return []
     saved: list[dict[str, Any]] = []
     for item in parsed[:2]:
+        if not store.auto_extract_enabled():
+            break
         if not isinstance(item, dict):
             continue
         content = str(item.get("content") or "").strip()

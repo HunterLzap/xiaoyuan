@@ -3,13 +3,16 @@ redir {$AI_PUBLIC_BASE_PATH} {$AI_PUBLIC_BASE_PATH}/ 308
 @xiaodan_device path {$AI_PUBLIC_BASE_PATH}/xiaozhi/ota/ {$AI_PUBLIC_BASE_PATH}/xiaozhi/v1 {$AI_PUBLIC_BASE_PATH}/xiaozhi/v1/ {$AI_PUBLIC_BASE_PATH}/desktop/v1 {$AI_PUBLIC_BASE_PATH}/desktop/v1/
 handle @xiaodan_device {
     uri strip_prefix {$AI_PUBLIC_BASE_PATH}
-    reverse_proxy 127.0.0.1:{$AI_DEVICE_PORT}
+    reverse_proxy 127.0.0.1:{$AI_DEVICE_PORT} {
+        header_up X-Real-IP {remote_host}
+    }
 }
 
 handle_path {$AI_PUBLIC_BASE_PATH}/* {
     encode zstd gzip
-    # 网页按当前约定免登录；HTTPS 与后端 X-Assistant-Admin 代理凭据作为公网边界。
+    # 公网入口由 HTTPS、口令鉴权、X-Real-IP 覆写与 X-Assistant-Admin 代理凭据共同防护。
     reverse_proxy 127.0.0.1:{$AI_ADMIN_PORT} {
         header_up X-Assistant-Admin {$AI_ADMIN_PROXY_TOKEN}
+        header_up X-Real-IP {remote_host}
     }
 }

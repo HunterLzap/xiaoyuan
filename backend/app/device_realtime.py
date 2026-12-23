@@ -4,6 +4,7 @@ from contextlib import suppress
 import logging
 import json
 from array import array
+from collections import deque
 from math import ceil
 from time import monotonic
 from threading import Lock
@@ -35,6 +36,9 @@ PREBUFFER_FRAMES = 3
 PREBUFFER_MAX_SECONDS = 0.18
 PREBUFFER_LIMIT_MS = 420
 FRAME_MS = 60
+# Unified end-to-end uplink audio age budget (including queue + rotation handoff).
+MAX_AUDIO_AGE_SECONDS = 2.0
+MAX_INPUT_QUEUE_FRAMES = 33
 # A send-start gap over 1.5 frames is a pacing anomaly, not proof of speaker silence.
 STARVE_GAP_MS = 90
 AUDIO_METRICS_LOCK = Lock()
@@ -116,39 +120,218 @@ class DeviceRealtime:
         self.uplink_frames = 0
         self.uplink_stalls = 0
         self.max_uplink_send_ms = 0
-        self.input_queue = asyncio.Queue(maxsize=40)
+        self.input_queue = asyncio.Queue(maxsize=MAX_INPUT_QUEUE_FRAMES)
         self.input_task = None
         self.uplink_queue_dropped = 0
+        self.uplink_stale_dropped = 0
         self.max_uplink_queue_ms = 0
+        self._handoff_queue: deque[tuple[float, bytes]] = deque()
+        self._rotate_done = asyncio.Event()
+        self._pending_finish = False
+        self._finish_queued = False
+
+    def _get_handoff_queue(self) -> deque[tuple[float, bytes]]:
+        queue = getattr(self, "_handoff_queue", None)
+        if queue is None:
+            queue = deque()
+            self._handoff_queue = queue
+        return queue
+
+    def _get_rotate_done(self) -> asyncio.Event:
+        event = getattr(self, "_rotate_done", None)
+        if event is None:
+            event = asyncio.Event()
+            self._rotate_done = event
+        return event
+
+    def _is_frame_expired(self, captured_at: float, now: float | None = None) -> bool:
+        current = monotonic() if now is None else now
+        return (current - captured_at) > MAX_AUDIO_AGE_SECONDS
+
+    def _record_stale_drop(self) -> None:
+        self.conn.frames_dropped += 1
+        self.uplink_queue_dropped = getattr(self, "uplink_queue_dropped", 0) + 1
+        self.uplink_stale_dropped = getattr(self, "uplink_stale_dropped", 0) + 1
+        if self.uplink_stale_dropped == 1 or self.uplink_stale_dropped % 16 == 0:
+            logger.warning(
+                "device_upstream_audio_stale_dropped turn_id=%s stale_dropped=%s max_age_s=%.1f",
+                self.metrics_turn_id,
+                self.uplink_stale_dropped,
+                MAX_AUDIO_AGE_SECONDS,
+            )
+
+    def _prune_handoff(self, now: float | None = None) -> int:
+        handoff = self._get_handoff_queue()
+        if not handoff:
+            return 0
+        current = monotonic() if now is None else now
+        dropped = 0
+        while handoff and self._is_frame_expired(handoff[0][0], current):
+            handoff.popleft()
+            self._record_stale_drop()
+            dropped += 1
+        return dropped
+
+    def _buffer_for_handoff(self, captured_at: float, packet: bytes) -> None:
+        now = monotonic()
+        self._prune_handoff(now)
+        if self._is_frame_expired(captured_at, now):
+            self._record_stale_drop()
+            return
+        handoff = self._get_handoff_queue()
+        handoff.append((captured_at, packet))
+        while len(handoff) > MAX_INPUT_QUEUE_FRAMES:
+            handoff.popleft()
+            self.conn.frames_dropped += 1
+            self.uplink_queue_dropped = getattr(self, "uplink_queue_dropped", 0) + 1
+
+    def clear_uplink_buffer(self) -> int:
+        """Clear all queued and handoff-buffered uplink audio on cancel/interrupt."""
+        cleared = 0
+        queue = getattr(self, "input_queue", None)
+        if queue is not None:
+            while True:
+                try:
+                    _, item = queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    break
+                if item is not None:
+                    cleared += 1
+        handoff = getattr(self, "_handoff_queue", None)
+        if handoff:
+            cleared += len(handoff)
+            handoff.clear()
+        self._pending_finish = False
+        self._finish_queued = False
+        gate = getattr(self, "silence_gate", None)
+        if gate is not None:
+            gate.reset()
+        return cleared
 
     def start(self):
         self.input_task = asyncio.create_task(self._receive_audio())
 
-    def queue_audio(self, packet):
-        if self.input_task is None or self.input_task.done():
-            self.frames_dropped_after_turn += 1
+    def queue_audio(self, packet, *, captured_at: float | None = None):
+        ts = monotonic() if captured_at is None else captured_at
+        if self._closed or self.input_task is None or self.input_task.done():
+            if packet is not None:
+                self.frames_dropped_after_turn = getattr(self, "frames_dropped_after_turn", 0) + 1
+                self.conn.frames_dropped += 1
+            return
+        if packet is None:
+            if getattr(self, "_finish_queued", False):
+                return
+            if self.input_queue.full():
+                _, evicted = self.input_queue.get_nowait()
+                if evicted is not None:
+                    self.conn.frames_dropped += 1
+                    self.uplink_queue_dropped = getattr(self, "uplink_queue_dropped", 0) + 1
+            self._finish_queued = True
+            self.input_queue.put_nowait((ts, None))
+            return
+        if getattr(self, "_finish_queued", False):
+            self.frames_dropped_after_turn = getattr(self, "frames_dropped_after_turn", 0) + 1
             self.conn.frames_dropped += 1
+            return
+        if self._is_frame_expired(ts):
+            self._record_stale_drop()
             return
         if self.input_queue.full():
             self.input_queue.get_nowait()
             self.conn.frames_dropped += 1
-            self.uplink_queue_dropped += 1
+            self.uplink_queue_dropped = getattr(self, "uplink_queue_dropped", 0) + 1
             if self.uplink_queue_dropped == 1 or self.uplink_queue_dropped % 16 == 0:
                 logger.warning("device_upstream_queue_congested turn_id=%s dropped_frames=%s",
                                self.metrics_turn_id, self.uplink_queue_dropped)
-        self.input_queue.put_nowait((monotonic(), packet))
+        self.input_queue.put_nowait((ts, packet))
+
+    async def _flush_handoff(self) -> bool:
+        handoff = self._get_handoff_queue()
+        while handoff:
+            if self._closed or self._rotate_pending or self._rotating:
+                return False
+            if not self.accepting_audio():
+                return False
+            captured_at, packet = handoff.popleft()
+            if self._is_frame_expired(captured_at):
+                self._record_stale_drop()
+                continue
+            await self._send_decoded_packet(packet, captured_at=captured_at)
+        return True
+
+    async def _next_input_item(self):
+        handoff = self._get_handoff_queue()
+        waiting_rotation = (self._rotate_pending or self._rotating) and (
+            bool(handoff) or getattr(self, "_pending_finish", False)
+        )
+        if not waiting_rotation:
+            return await self.input_queue.get()
+        rotate_event = self._get_rotate_done()
+        if rotate_event.is_set() and not (self._rotate_pending or self._rotating):
+            return None
+        get_task = asyncio.create_task(self.input_queue.get())
+        rotate_task = asyncio.create_task(rotate_event.wait())
+        try:
+            done, pending = await asyncio.wait(
+                {get_task, rotate_task},
+                timeout=0.05,
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            for task in pending:
+                task.cancel()
+            if pending:
+                await asyncio.gather(*pending, return_exceptions=True)
+            if get_task in done:
+                return get_task.result()
+            return None
+        except BaseException:
+            for task in (get_task, rotate_task):
+                if not task.done():
+                    task.cancel()
+            await asyncio.gather(get_task, rotate_task, return_exceptions=True)
+            raise
 
     async def _receive_audio(self):
         try:
             await self.turn.open()
-            while True:
-                received_at, packet = await self.input_queue.get()
-                self.max_uplink_queue_ms = max(self.max_uplink_queue_ms,
-                                               round((monotonic() - received_at) * 1000))
+            while not self._closed:
+                if not (self._rotate_pending or self._rotating):
+                    handoff = self._get_handoff_queue()
+                    if handoff:
+                        flushed = await self._flush_handoff()
+                        if not flushed and not (self._rotate_pending or self._rotating):
+                            return
+                    if getattr(self, "_pending_finish", False) and not handoff and not (
+                        self._rotate_pending or self._rotating
+                    ):
+                        self._pending_finish = False
+                        await self.finish()
+                        return
+                else:
+                    self._prune_handoff()
+
+                item = await self._next_input_item()
+                if item is None:
+                    continue
+                received_at, packet = item
                 if packet is None:
+                    if self._rotate_pending or self._rotating:
+                        self._pending_finish = True
+                        continue
+                    handoff = self._get_handoff_queue()
+                    if handoff and self.accepting_audio():
+                        await self._flush_handoff()
+                    if self._rotate_pending or self._rotating:
+                        self._pending_finish = True
+                        continue
                     await self.finish()
                     return
-                await self.append(packet)
+                age = monotonic() - received_at
+                if age > MAX_AUDIO_AGE_SECONDS:
+                    self._record_stale_drop()
+                    continue
+                self.max_uplink_queue_ms = max(self.max_uplink_queue_ms, round(age * 1000))
+                await self.append(packet, captured_at=received_at)
                 if not self.accepting_audio():
                     if self._rotate_pending or self._rotating:
                         await asyncio.sleep(0.02)
@@ -171,15 +354,28 @@ class DeviceRealtime:
         turn = self.turn
         return bool(turn.ws and turn.reader is not None and not turn.reader.done())
 
-    async def append(self, packet):
+    async def append(self, packet, *, captured_at: float | None = None):
+        ts = monotonic() if captured_at is None else captured_at
         if self._rotate_pending or self._rotating:
+            self._buffer_for_handoff(ts, packet)
+            return
+        if self._get_handoff_queue():
+            await self._flush_handoff()
+            if self._rotate_pending or self._rotating:
+                self._buffer_for_handoff(ts, packet)
+                return
+        await self._send_decoded_packet(packet, captured_at=ts)
+
+    async def _send_decoded_packet(self, packet: bytes, *, captured_at: float):
+        if self._is_frame_expired(captured_at):
+            self._record_stale_drop()
             return
         if not self.accepting_audio():
             # The turn reader is already gone (a reply finished, or open failed), yet the
             # device may keep streaming before the next listen start. Those frames used to
             # be appended to a dead turn and silently vanish while still counted as
             # received; count them as dropped so lost audio is visible.
-            self.frames_dropped_after_turn += 1
+            self.frames_dropped_after_turn = getattr(self, "frames_dropped_after_turn", 0) + 1
             self.conn.frames_dropped += 1
             return
         pcm = self.codec.decode(packet)
@@ -197,13 +393,21 @@ class DeviceRealtime:
         if rms > 100:
             self.last_voice_at = now
             self.publish_metrics()
-        frames_to_send = self.silence_gate.process(pcm, rms)
+        frames_to_send = self.silence_gate.process_timed(pcm, rms, captured_at)
         turn = self.turn
         turn_id = self.metrics_turn_id
         try:
-            for frame_pcm in frames_to_send:
-                if self._rotate_pending or self._rotating or turn is not self.turn:
+            for frame_pcm, frame_captured_at in frames_to_send:
+                if (
+                    self._rotate_pending
+                    or self._rotating
+                    or turn is not self.turn
+                    or turn_id != self.metrics_turn_id
+                ):
                     return
+                if self._is_frame_expired(frame_captured_at):
+                    self._record_stale_drop()
+                    continue
                 started = monotonic()
                 try:
                     await turn.append(frame_pcm)
@@ -234,6 +438,7 @@ class DeviceRealtime:
         if turn.continuous and turn.saved and not self.speaking and not self._idle_reconnect_used:
             self._idle_reconnect_used = True
             self._rotate_pending = True
+            self._get_rotate_done().clear()
             if self.drain is not None and not self.drain.done():
                 return
             if turn.reader is asyncio.current_task():
@@ -281,6 +486,7 @@ class DeviceRealtime:
                 self._rotating = False
                 if new_turn is not None and self.turn is not new_turn:
                     await new_turn.close()
+                self._get_rotate_done().set()
 
     def publish_metrics(self, force=False):
         # A turn that never heard speech and produced no audio must not overwrite the last
@@ -314,6 +520,7 @@ class DeviceRealtime:
             "uplink_stalls": self.uplink_stalls,
             "max_uplink_send_ms": self.max_uplink_send_ms,
             "uplink_queue_dropped": self.uplink_queue_dropped,
+            "uplink_stale_dropped": getattr(self, "uplink_stale_dropped", 0),
             "max_uplink_queue_ms": self.max_uplink_queue_ms,
             "reply_chars": len(self._last_text or ""),
             "outbound_starvations": self.outbound_starvations,
@@ -609,6 +816,7 @@ class DeviceRealtime:
         self.uplink_stalls = 0
         self.max_uplink_send_ms = 0
         self.uplink_queue_dropped = 0
+        self.uplink_stale_dropped = 0
         self.max_uplink_queue_ms = 0
 
     async def emit(self,kind,data):
@@ -625,6 +833,7 @@ class DeviceRealtime:
             self._reset_turn_metrics()
         elif kind == "idle":
             reason = data.get("reason") if isinstance(data, dict) else None
+            self.clear_uplink_buffer()
             if reason == "abort_task":
                 await self.stop_audio(interrupt=True)
                 await self._archive_metrics("abort_task")
@@ -662,6 +871,7 @@ class DeviceRealtime:
                 await self.prepare_playback()
             await self.show_text(data)
         elif kind=="interrupt":
+            self.clear_uplink_buffer()
             await self.prepare_playback()
         elif kind=="text":
             # Keep the last assistant line so a following error can be recognised as the
@@ -678,6 +888,7 @@ class DeviceRealtime:
             await self._queue_frames(chunk, "answer")
         elif kind == "rotate_session":
             self._rotate_pending = True
+            self._get_rotate_done().clear()
             if not self.speaking and (self.drain is None or self.drain.done()):
                 self._schedule_rotate()
         elif kind == "upstream_closed":
@@ -724,6 +935,7 @@ class DeviceRealtime:
                 await self._archive_metrics("text_only" if text_only else "no_audio")
                 await conn.send({"type": "ui", "state": "listening"})
         elif kind=="error":
+            self.clear_uplink_buffer()
             self.hub.last_error = data
             if hasattr(self.hub, "record_error"):
                 self.hub.record_error(
@@ -771,6 +983,8 @@ class DeviceRealtime:
 
     async def close(self):
         self._closed = True
+        self.clear_uplink_buffer()
+        self._get_rotate_done().set()
         if self._rotate_task is not None and not self._rotate_task.done():
             self._rotate_task.cancel()
             await asyncio.gather(self._rotate_task, return_exceptions=True)

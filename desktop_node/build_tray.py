@@ -13,6 +13,17 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 NODE_DIR = ROOT / "desktop_node"
 ASSETS_DIR = NODE_DIR / "assets"
+MACOS_UITREE_TARGET = "arm64-apple-macos13.0"
+
+
+def _prebuild_macos_uitree(build_dir: Path) -> Path:
+    """Pre-compile the macOS Swift AXUIElement helper for bundling into XiaoyuanTray.app."""
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    from desktop_node.ui_tree import compile_macos_uitree_binary
+
+    out_bin = build_dir / "prebuilt" / "desktop-uitree"
+    return compile_macos_uitree_binary(out_bin, target=MACOS_UITREE_TARGET)
 
 
 def _zip_directory(src_dir: Path, zip_path: Path) -> None:
@@ -64,9 +75,19 @@ def main(argv: list[str] | None = None) -> int:
         str(build_dir),
     ]
 
+    prebuilt_uitree: Path | None = None
     if sys_name == "darwin":
+        prebuilt_uitree = _prebuild_macos_uitree(build_dir)
         icon = ASSETS_DIR / "icon.icns"
-        cmd.extend(["--onedir", "--name", "XiaoyuanTray", "--osx-bundle-identifier", "com.xiaoyuan.tray"])
+        cmd.extend([
+            "--onedir",
+            "--name",
+            "XiaoyuanTray",
+            "--osx-bundle-identifier",
+            "com.xiaoyuan.tray",
+            "--add-binary",
+            f"{prebuilt_uitree}{data_sep}desktop_node/bin",
+        ])
         if icon.is_file():
             cmd.extend(["--icon", str(icon)])
     elif sys_name == "windows":
@@ -85,6 +106,11 @@ def main(argv: list[str] | None = None) -> int:
             app_bundle = dist_dir / "XiaoyuanTray.app"
             if not app_bundle.is_dir():
                 raise RuntimeError(f"macOS app bundle was not created: {app_bundle}")
+            if prebuilt_uitree is not None and prebuilt_uitree.is_file():
+                bundled_macos_bin = app_bundle / "Contents" / "MacOS" / "desktop-uitree"
+                shutil.copy2(prebuilt_uitree, bundled_macos_bin)
+                bundled_macos_bin.chmod(0o755)
+                subprocess.run(["codesign", "--force", "--sign", "-", str(bundled_macos_bin)], check=True)
             info_plist = app_bundle / "Contents" / "Info.plist"
             if info_plist.is_file():
                 plist_data = plistlib.loads(info_plist.read_bytes())

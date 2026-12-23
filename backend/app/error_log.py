@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 import sqlite3
 import threading
+from time import monotonic
 from typing import Any
 
 from .audit_store import redact_value
@@ -32,11 +33,13 @@ def sanitize_error_text(text: str, secrets=()) -> str:
 class ErrorLogStore:
     """Stores recent sanitized system/device/desktop/model errors in SQLite or memory."""
 
-    def __init__(self, path: Path | None = None, max_rows: int = 300):
+    def __init__(self, path: Path | None = None, max_rows: int = 300, coalesce_seconds: float = 1.0):
         self.path = path
         self.max_rows = max(50, int(max_rows))
+        self.coalesce_seconds = max(0.0, float(coalesce_seconds))
         self._lock = threading.Lock()
         self._memory: deque[dict[str, Any]] = deque(maxlen=self.max_rows)
+        self._last_recorded: dict[tuple[str, str, str], float] = {}
         self._next_id = 1
         if self.path is not None:
             self._init_db()
@@ -92,6 +95,18 @@ class ErrorLogStore:
         detail_json = json.dumps(clean_detail, ensure_ascii=False) if clean_detail else None
         with suppress(sqlite3.Error, OSError, ValueError, TypeError):
             with self._lock:
+                if self.coalesce_seconds > 0:
+                    now = monotonic()
+                    dedup_key = (clean_source, clean_code, clean_msg)
+                    prev = self._last_recorded.get(dedup_key)
+                    if prev is not None and (now - prev) < self.coalesce_seconds:
+                        return None
+                    self._last_recorded[dedup_key] = now
+                    if len(self._last_recorded) > 512:
+                        cutoff = now - self.coalesce_seconds
+                        self._last_recorded = {
+                            k: v for k, v in self._last_recorded.items() if v >= cutoff
+                        }
                 if self.path is None:
                     entry = {
                         "id": self._next_id,

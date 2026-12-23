@@ -48,6 +48,8 @@ async def run(admin_port, device_port, require_public=False):
     config = Settings()
     if require_public and not config.public_origin:
         raise ValueError("Public deployment requires AI_PUBLIC_ORIGIN and AI_ADMIN_PROXY_TOKEN")
+    if (require_public or config.public_origin) and not config.web_access_passcode.get_secret_value().strip():
+        raise RuntimeError("Public deployment requires non-empty AI_WEB_ACCESS_PASSCODE")
     hub = DeviceHub(port=device_port, public_origin=config.public_origin,
                     public_base_path=config.public_base_path, speech=SpeechRecognizer(
         python=config.speech_python or SPEECH_PYTHON,
