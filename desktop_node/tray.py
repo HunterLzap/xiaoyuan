@@ -463,7 +463,7 @@ class TrayCompanion:
     def _dispatch_ui(self, fn) -> None:
         if platform.system().lower() == "darwin" and threading.current_thread() is not threading.main_thread():
             try:
-                from PyObjCTools import AppHelper
+                from PyObjCTools import AppHelper  # type: ignore[import-not-found]
 
                 AppHelper.callAfter(fn)
                 return

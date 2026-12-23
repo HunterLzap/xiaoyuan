@@ -29,6 +29,15 @@ android {
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
+    signingConfigs {
+        getByName("debug") {
+            val customDebugStore = (project.findProperty("debugKeystoreFile") as? String)?.trim()
+            if (!customDebugStore.isNullOrEmpty()) {
+                storeFile = file(customDebugStore)
+            }
+        }
+    }
+
     buildTypes {
         release {
             isMinifyEnabled = false
