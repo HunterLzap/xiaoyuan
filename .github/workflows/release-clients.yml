@@ -29,6 +29,15 @@ on:
         required: false
         default: true
         type: boolean
+      macos_runner:
+        description: "macOS Apple Silicon runner pool (switch if one pool is congested)"
+        required: false
+        default: "macos-15"
+        type: choice
+        options:
+          - macos-15
+          - macos-14
+          - macos-latest
 
 env:
   RELEASE_BASE_URL: ${{ vars.RELEASE_BASE_URL || 'https://ryan406.online/xiaoyuan' }}
@@ -36,7 +45,7 @@ env:
 jobs:
   build-macos:
     if: github.event_name == 'push' || inputs.platforms == 'all' || inputs.platforms == 'macos'
-    runs-on: macos-latest
+    runs-on: ${{ inputs.macos_runner || 'macos-15' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
