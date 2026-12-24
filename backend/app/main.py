@@ -139,9 +139,17 @@ def create_app(settings: Settings | None = None, provider: ChatProvider | None =
             os.environ[name] = "localhost,127.0.0.1,::1"
     store = settings_store if settings_store is not None else SettingsStore()
     startup_config = settings if settings is not None else Settings()
-    from .api_requests import set_default_allow_hosts, set_default_public_mode
+    from .api_requests import allow_host_port_from_url, set_default_allow_hosts, set_default_public_mode
     set_default_public_mode(bool(startup_config.public_origin))
-    set_default_allow_hosts(startup_config.outbound_allow_hosts)
+    startup_allow_hosts = set(
+        part.strip()
+        for part in re.split(r"[\s,]+", startup_config.outbound_allow_hosts or "")
+        if part.strip()
+    )
+    planner_allow = allow_host_port_from_url(startup_config.desktop_planner_base_url)
+    if planner_allow:
+        startup_allow_hosts.add(planner_allow)
+    set_default_allow_hosts(startup_allow_hosts)
     if (
         startup_config.public_origin
         and not startup_config.web_access_passcode.get_secret_value().strip()

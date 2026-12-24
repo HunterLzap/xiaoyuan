@@ -11,6 +11,7 @@ from pathlib import Path
 import plistlib
 import re
 import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -154,6 +155,31 @@ class MacOSDesktopAdapter(DesktopAdapter):
         except OSError:
             return True
 
+    @staticmethod
+    def request_screen_recording_access() -> bool:
+        if os.environ.get("PYTEST_CURRENT_TEST"):
+            return True
+        try:
+            cg_fw = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
+            cg_fw.CGRequestScreenCaptureAccess.restype = ctypes.c_bool
+            return bool(cg_fw.CGRequestScreenCaptureAccess())
+        except OSError:
+            return False
+
+    @staticmethod
+    def open_privacy_settings(pane: str) -> bool:
+        pane_map = {
+            "microphone": "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone",
+            "screen_recording": "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture",
+            "accessibility": "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
+        }
+        url = pane_map.get(pane) or "x-apple.systempreferences:com.apple.preference.security"
+        try:
+            subprocess.Popen(["open", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return True
+        except OSError:
+            return False
+
     def check_permissions(self) -> dict[str, bool]:
         return {
             "accessibility": self._has_accessibility_access(),
@@ -235,15 +261,11 @@ class MacOSDesktopAdapter(DesktopAdapter):
 
     def capture_screenshot(self, max_width: int = 1280, max_height: int = 800, quality: int = 80) -> dict[str, Any]:
         if not self._has_screen_recording_access():
-            try:
-                cg_fw = ctypes.CDLL("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics")
-                cg_fw.CGRequestScreenCaptureAccess.restype = ctypes.c_bool
-                cg_fw.CGRequestScreenCaptureAccess()
-            except OSError:
-                pass
+            self.request_screen_recording_access()
+            app_label = "XiaoyuanTray" if getattr(sys, "frozen", False) else "当前终端"
             raise DesktopRpcError(
                 "screen_capture_denied",
-                "macOS 未授予当前终端「录屏与系统录音」权限，截屏看不到飞书/浏览器等窗口；请在 系统设置 → 隐私与安全性 → 录屏与系统录音 开启终端后重跑 desktop_node。",
+                f"macOS 未授予 {app_label}「录屏与系统录音」权限，截屏看不到应用窗口；请在 系统设置 → 隐私与安全性 → 录屏与系统录音 开启 {app_label} 后重试。",
             )
         screen = self.screen_size()
         active = self.active_window()

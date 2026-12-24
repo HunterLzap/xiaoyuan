@@ -1359,7 +1359,10 @@ class RealtimeTurn:
                 return
             logger.warning("realtime_desktop_planner_failed turn_id=%s code=%s", turn_id, error.code)
             self.control_failure = error.code
-            honest = error.message or "电脑操控执行失败，请稍后重试。"
+            if error.code == "outbound_url_blocked":
+                honest = "云端桌面规划模型地址被安全策略拦截，请检查服务端模型地址与出站白名单配置。"
+            else:
+                honest = error.message or "电脑操控执行失败，请稍后重试。"
             if self.source == "device_voice":
                 await self.emit("activity", {"state": "error", "turn_id": str(turn_id)})
         except Exception:

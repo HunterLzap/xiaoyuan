@@ -1529,9 +1529,11 @@ async def run_node(
             if perms.get("accessibility") is False:
                 missing.append("辅助功能")
             if missing:
+                app_label = "XiaoyuanTray" if getattr(sys, "frozen", False) else "当前终端"
                 logger.warning(
-                    "macOS 缺少权限 [%s]！请前往 系统设置 → 隐私与安全性 授权当前终端，否则无法看清应用窗口或点击输入。",
+                    "macOS 缺少权限 [%s]！请前往 系统设置 → 隐私与安全性 授权 %s，否则无法看清应用窗口或点击输入。",
                     "、".join(missing),
+                    app_label,
                 )
 
     initial_paused = bool(controller.paused) if controller is not None else False

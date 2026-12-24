@@ -97,6 +97,29 @@ def set_default_allow_hosts(raw: str | set[str] | None) -> None:
     _DEFAULT_ALLOW_HOSTS = _tokenize_allow_hosts(raw)
 
 
+def allow_host_port_from_url(value: str) -> str | None:
+    """Extract an exact `host:port` allowlist token from a configured URL, never allowing metadata IPs."""
+    raw = (value or "").strip()
+    if not raw:
+        return None
+    try:
+        clean = validate_url(raw)
+    except ValueError:
+        return None
+    p = urlsplit(clean)
+    host = (p.hostname or "").strip().lower().rstrip(".")
+    if not host:
+        return None
+    try:
+        addr = ip_address(host)
+        if addr in _METADATA_IPS or (isinstance(addr, IPv6Address) and addr.ipv4_mapped in _METADATA_IPS):
+            return None
+    except ValueError:
+        pass
+    port = p.port or (443 if p.scheme == "https" else 80)
+    return f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
+
+
 def validate_outbound_url(
     value: str,
     *,

@@ -317,6 +317,29 @@ def test_v020_public_passcode_required_x_real_ip_rate_limit_ssrf_and_internal_re
         )
     assert other_port_err.value.code == "outbound_url_blocked"
 
+    # Startup-configured desktop_planner_base_url auto-allows only its exact host:port.
+    app_with_planner = create_app(
+        settings=Settings(
+            _env_file=None,
+            api_key="",
+            model="",
+            public_origin="https://planner.example.com",
+            admin_proxy_token=proxy_token,
+            web_access_passcode="strong-pass-planner",
+            desktop_planner_base_url="http://127.0.0.1:3425/v1",
+            releases_dir=tmp_path / "releases-planner",
+            assistant_db_path=tmp_path / "assistant_state_planner.sqlite3",
+        ),
+        desktop_hub=DesktopHub(path=tmp_path / "desktop_nodes_planner.json"),
+    )
+    assert app_with_planner is not None
+    assert validate_outbound_url("http://127.0.0.1:3425/v1/chat/completions", resolve_dns=False).startswith(
+        "http://127.0.0.1:3425/"
+    )
+    with pytest.raises(ProviderError) as blocked_other:
+        validate_outbound_url("http://127.0.0.1:3430/", resolve_dns=False)
+    assert blocked_other.value.code == "outbound_url_blocked"
+
 
 def test_desktop_session_token_exchange_unlocks_capsule_without_second_passcode(tmp_path):
     """Paired desktop node Bearer token exchanges for the 30-day HttpOnly web cookie (zero second login wall)."""

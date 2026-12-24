@@ -41,7 +41,12 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 import webbrowser
 
 from desktop_node.platform_base import register_sensitive_path
-from desktop_node.voice_capsule import VoiceCapsuleController
+from desktop_node.voice_capsule import (
+    VoiceCapsuleController,
+    check_macos_microphone_status,
+    prompt_macos_accessibility_access,
+    request_macos_microphone_access,
+)
 
 DEFAULT_WEB_URL = "https://ryan406.online/xiaoyuan/"
 PRIMARY_CONFIG_PATH = Path.home() / ".xiaoyuan" / "desktop_client.json"
@@ -549,6 +554,74 @@ def open_voice_app_window(web_url: str, *, window_size: tuple[int, int] = (420, 
     return False
 
 
+def inspect_macos_permissions() -> dict[str, Any]:
+    """Inspect macOS microphone, screen recording, and accessibility permissions."""
+    if os.environ.get("PYTEST_CURRENT_TEST") or platform.system().lower() != "darwin":
+        return {"microphone": "authorized", "screen_recording": True, "accessibility": True, "missing": []}
+    from desktop_node.platform_macos import MacOSDesktopAdapter
+
+    adapter = MacOSDesktopAdapter()
+    perms = adapter.check_permissions()
+    mic_status = check_macos_microphone_status()
+    missing: list[str] = []
+    if mic_status in {"not_determined", "denied", "restricted"}:
+        missing.append("microphone")
+    if perms.get("screen_recording") is False:
+        missing.append("screen_recording")
+    if perms.get("accessibility") is False:
+        missing.append("accessibility")
+    return {
+        "microphone": mic_status,
+        "screen_recording": bool(perms.get("screen_recording", True)),
+        "accessibility": bool(perms.get("accessibility", True)),
+        "missing": missing,
+    }
+
+
+def _show_macos_alert(title: str, message: str, *, confirm_button: str = "", cancel_button: str = "好") -> bool:
+    """Display a non-blocking macOS dialog via osascript; returns True if confirm_button was clicked."""
+    if os.environ.get("PYTEST_CURRENT_TEST") or platform.system().lower() != "darwin":
+        return False
+    try:
+        if confirm_button:
+            script = (
+                "on run argv\n"
+                "  set dlgTitle to item 1 of argv\n"
+                "  set dlgMsg to item 2 of argv\n"
+                "  set btnCancel to item 3 of argv\n"
+                "  set btnConfirm to item 4 of argv\n"
+                "  set res to display dialog dlgMsg with title dlgTitle buttons {btnCancel, btnConfirm} default button btnConfirm\n"
+                "  return button returned of res\n"
+                "end run"
+            )
+            res = subprocess.run(
+                ["osascript", "-e", script, "--", title, message, cancel_button, confirm_button],
+                capture_output=True,
+                text=True,
+                timeout=180,
+                check=False,
+            )
+            return res.returncode == 0 and res.stdout.strip() == confirm_button
+        script = (
+            "on run argv\n"
+            "  set dlgTitle to item 1 of argv\n"
+            "  set dlgMsg to item 2 of argv\n"
+            "  set btnOk to item 3 of argv\n"
+            "  display dialog dlgMsg with title dlgTitle buttons {btnOk} default button btnOk\n"
+            "end run"
+        )
+        subprocess.run(
+            ["osascript", "-e", script, "--", title, message, cancel_button],
+            capture_output=True,
+            text=True,
+            timeout=120,
+            check=False,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return False
+
+
 class TrayCompanion:
     """Runs DesktopNodeController in a background thread controlled by a minimal tray menu."""
 
@@ -564,6 +637,8 @@ class TrayCompanion:
         self._autostart = is_autostart_enabled()
         self._notice: str = ""
         self._notify_next_result: bool = False
+        self._missing_permissions: list[str] = []
+        self._perm_check_lock = threading.Lock()
         self._voice_capsule = VoiceCapsuleController(on_exit=self._on_voice_capsule_exit)
 
     def _on_voice_capsule_exit(self) -> None:
@@ -590,6 +665,8 @@ class TrayCompanion:
         if snap.get("connected"):
             mode_labels = {"off": "已连接 · 仅查看", "confirm": "已连接 · 逐次确认", "auto": "已连接 · 自动护栏"}
             base = mode_labels.get(str(snap.get("mode") or "auto"), "已连接")
+            if self._missing_permissions:
+                return f"{base}（缺少系统权限）"
             if snap.get("degraded_notice"):
                 return f"{base}（双击Esc降级）"
             return base
@@ -752,6 +829,66 @@ class TrayCompanion:
             ctrl.request_allow_shell(next_val)
         self._refresh_menu()
 
+    def check_permissions(self, *_args, interactive: bool = True) -> None:
+        """Inspect macOS permissions and guide the user directly to the missing System Settings pane."""
+        if platform.system().lower() != "darwin" or os.environ.get("PYTEST_CURRENT_TEST"):
+            return
+
+        def _worker() -> None:
+            if not self._perm_check_lock.acquire(blocking=False):
+                return
+            try:
+                from desktop_node.platform_macos import MacOSDesktopAdapter
+
+                info = inspect_macos_permissions()
+                missing = list(info.get("missing") or [])
+                with self._lock:
+                    self._missing_permissions = missing
+                self._refresh_menu()
+                if not missing:
+                    if interactive:
+                        _show_macos_alert(
+                            "小圆桌面助手 · 权限检查",
+                            "全部权限已就绪（麦克风、录屏与系统录音、辅助功能）。",
+                        )
+                    return
+
+                labels = {
+                    "microphone": "麦克风（顶部语音对话）",
+                    "screen_recording": "录屏与系统录音（看清屏幕窗口）",
+                    "accessibility": "辅助功能（点击与键盘输入）",
+                }
+                lines = [f"• {labels.get(k, k)}" for k in missing]
+                msg = (
+                    "检测到尚未开启以下系统权限：\n"
+                    + "\n".join(lines)
+                    + "\n\n点击「前往设置」将直接打开对应隐私界面。"
+                    + "如果刚更新过安装包，请在列表里先点「-」移除旧的 XiaoyuanTray，再点「+」重新添加并重启应用。"
+                )
+                if not _show_macos_alert(
+                    "小圆桌面助手 · 权限检查",
+                    msg,
+                    confirm_button="前往设置",
+                    cancel_button="稍后再说",
+                ):
+                    return
+
+                if "microphone" in missing and info.get("microphone") == "not_determined":
+                    request_macos_microphone_access()
+                if "screen_recording" in missing:
+                    MacOSDesktopAdapter.request_screen_recording_access()
+                if "accessibility" in missing:
+                    prompt_macos_accessibility_access()
+
+                first_pane = missing[0]
+                if first_pane == "microphone" and info.get("microphone") == "not_determined" and len(missing) > 1:
+                    first_pane = missing[1]
+                MacOSDesktopAdapter.open_privacy_settings(first_pane)
+            finally:
+                self._perm_check_lock.release()
+
+        threading.Thread(target=_worker, name="xiaoyuan-tray-perm-check", daemon=True).start()
+
     def prompt_pairing(self, *_args) -> None:
         def _worker() -> None:
             raw = _prompt_pairing_input()
@@ -817,7 +954,7 @@ class TrayCompanion:
         import pystray
 
         image = _load_tray_image()
-        settings_menu = pystray.Menu(
+        settings_items = [
             pystray.MenuItem(
                 lambda _item: "切换为自动护栏" if self._current_mode() == "confirm" else "切换为逐次确认",
                 self.toggle_control_mode,
@@ -828,6 +965,12 @@ class TrayCompanion:
                 self.toggle_allow_shell,
                 checked=lambda _item: self._allow_shell_enabled(),
             ),
+        ]
+        if platform.system().lower() == "darwin":
+            settings_items.append(
+                pystray.MenuItem("检查系统权限...", lambda *_a: self.check_permissions(interactive=True))
+            )
+        settings_items.extend([
             pystray.MenuItem(
                 lambda _item: "重新配对..." if self._is_paired() else "配对连接...",
                 self.prompt_pairing,
@@ -837,7 +980,8 @@ class TrayCompanion:
                 self.toggle_autostart,
                 checked=lambda _item: self._autostart,
             ),
-        )
+        ])
+        settings_menu = pystray.Menu(*settings_items)
         menu = pystray.Menu(
             pystray.MenuItem(lambda _item: self.status_text(), None, enabled=False),
             pystray.Menu.SEPARATOR,
@@ -874,6 +1018,8 @@ class TrayCompanion:
 
             self._dispatch_ui(_activate_on_main)
             self.start_node()
+            if platform.system().lower() == "darwin" and not os.environ.get("PYTEST_CURRENT_TEST"):
+                threading.Timer(1.8, lambda: self.check_permissions(interactive=False)).start()
 
         try:
             icon.run(setup=_setup)

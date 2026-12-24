@@ -22,6 +22,7 @@ logger = logging.getLogger("desktop_node.voice_capsule")
 
 _MACOS_SWIFT_VOICE_CAPSULE = r'''
 import AppKit
+import ApplicationServices
 import AVFoundation
 import Foundation
 import WebKit
@@ -307,6 +308,47 @@ final class CapsuleAppDelegate: NSObject, NSApplicationDelegate, WKScriptMessage
 }
 
 let args = CommandLine.arguments
+if args.contains("--check-mic") {
+    let status = AVCaptureDevice.authorizationStatus(for: .audio)
+    let label: String
+    switch status {
+    case .authorized: label = "authorized"
+    case .notDetermined: label = "not_determined"
+    case .denied: label = "denied"
+    case .restricted: label = "restricted"
+    @unknown default: label = "unknown"
+    }
+    print("{\"status\":\"\(label)\"}")
+    exit(0)
+}
+if args.contains("--request-mic") {
+    let status = AVCaptureDevice.authorizationStatus(for: .audio)
+    if status == .authorized {
+        print("{\"granted\":true}")
+        exit(0)
+    }
+    if status == .notDetermined {
+        let sema = DispatchSemaphore(value: 0)
+        var granted = false
+        AVCaptureDevice.requestAccess(for: .audio) { ok in
+            granted = ok
+            sema.signal()
+        }
+        _ = sema.wait(timeout: .now() + 60)
+        print("{\"granted\":\(granted ? "true" : "false")}")
+        exit(0)
+    }
+    print("{\"granted\":false}")
+    exit(0)
+}
+if args.contains("--prompt-accessibility") {
+    let key = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
+    let opts = [key: true] as CFDictionary
+    let trusted = AXIsProcessTrustedWithOptions(opts)
+    print("{\"trusted\":\(trusted ? "true" : "false")}")
+    exit(0)
+}
+
 var urlStr = ""
 if let idx = args.firstIndex(of: "--url"), idx + 1 < args.count {
     urlStr = args[idx + 1]
@@ -401,6 +443,8 @@ def compile_macos_voice_capsule_binary(output_path: Path, *, target: str | None 
         "-framework",
         "AppKit",
         "-framework",
+        "ApplicationServices",
+        "-framework",
         "AVFoundation",
         "-framework",
         "WebKit",
@@ -454,6 +498,81 @@ def ensure_macos_voice_capsule_binary() -> Path | None:
         _MACOS_CAPSULE_FAILED = True
         logger.warning("Failed to compile macOS voice capsule binary: %s", err)
         return None
+
+
+def check_macos_microphone_status() -> str:
+    """Return macOS microphone authorization status: authorized | not_determined | denied | restricted | unknown."""
+    if os.environ.get("PYTEST_CURRENT_TEST") or platform.system().lower() != "darwin":
+        return "authorized"
+    binary = ensure_macos_voice_capsule_binary()
+    if binary is None:
+        return "unknown"
+    try:
+        import json
+
+        res = subprocess.run(
+            [str(binary), "--check-mic"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        if res.returncode == 0 and res.stdout.strip():
+            data = json.loads(res.stdout.strip().splitlines()[-1])
+            return str(data.get("status") or "unknown")
+    except Exception:
+        pass
+    return "unknown"
+
+
+def request_macos_microphone_access() -> bool:
+    """Trigger the native macOS microphone permission prompt if not yet determined."""
+    if os.environ.get("PYTEST_CURRENT_TEST") or platform.system().lower() != "darwin":
+        return True
+    binary = ensure_macos_voice_capsule_binary()
+    if binary is None:
+        return False
+    try:
+        import json
+
+        res = subprocess.run(
+            [str(binary), "--request-mic"],
+            capture_output=True,
+            text=True,
+            timeout=65,
+            check=False,
+        )
+        if res.returncode == 0 and res.stdout.strip():
+            data = json.loads(res.stdout.strip().splitlines()[-1])
+            return bool(data.get("granted"))
+    except Exception:
+        pass
+    return False
+
+
+def prompt_macos_accessibility_access() -> bool:
+    """Trigger the native macOS Accessibility trust prompt via AXIsProcessTrustedWithOptions."""
+    if os.environ.get("PYTEST_CURRENT_TEST") or platform.system().lower() != "darwin":
+        return True
+    binary = ensure_macos_voice_capsule_binary()
+    if binary is None:
+        return False
+    try:
+        import json
+
+        res = subprocess.run(
+            [str(binary), "--prompt-accessibility"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            check=False,
+        )
+        if res.returncode == 0 and res.stdout.strip():
+            data = json.loads(res.stdout.strip().splitlines()[-1])
+            return bool(data.get("trusted"))
+    except Exception:
+        pass
+    return False
 
 
 class VoiceCapsuleController:
