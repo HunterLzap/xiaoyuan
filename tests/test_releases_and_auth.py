@@ -292,7 +292,7 @@ def test_v020_public_passcode_required_x_real_ip_rate_limit_ssrf_and_internal_re
             validate_outbound_url(bad_url, public_mode=True, resolve_dns=False)
         assert ssrf_err.value.code == "outbound_url_blocked", bad_url
 
-    # Explicit allowlist permits an otherwise blocked host.
+    # Explicit allowlist permits an otherwise blocked host or exact host:port.
     allowed = validate_outbound_url(
         "http://127.0.0.1:11434/v1",
         public_mode=True,
@@ -300,6 +300,22 @@ def test_v020_public_passcode_required_x_real_ip_rate_limit_ssrf_and_internal_re
         resolve_dns=False,
     )
     assert allowed == "http://127.0.0.1:11434/v1"
+
+    allowed_port = validate_outbound_url(
+        "http://127.0.0.1:3425/v1/chat/completions",
+        public_mode=True,
+        allow_hosts={"127.0.0.1:3425"},
+        resolve_dns=False,
+    )
+    assert allowed_port == "http://127.0.0.1:3425/v1/chat/completions"
+    with pytest.raises(ProviderError) as other_port_err:
+        validate_outbound_url(
+            "http://127.0.0.1:3430/",
+            public_mode=True,
+            allow_hosts={"127.0.0.1:3425"},
+            resolve_dns=False,
+        )
+    assert other_port_err.value.code == "outbound_url_blocked"
 
 
 def test_desktop_session_token_exchange_unlocks_capsule_without_second_passcode(tmp_path):

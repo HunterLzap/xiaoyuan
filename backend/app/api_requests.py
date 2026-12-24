@@ -24,15 +24,25 @@ _METADATA_IPS = frozenset({
 })
 
 
-def _parse_allow_hosts(extra: set[str] | None = None) -> set[str]:
-    raw = os.environ.get("AI_OUTBOUND_ALLOW_HOSTS", "")
-    hosts = {
+_DEFAULT_PUBLIC_MODE: bool | None = None
+_DEFAULT_ALLOW_HOSTS: set[str] = set()
+
+
+def _tokenize_allow_hosts(raw: str | set[str] | None) -> set[str]:
+    if not raw:
+        return set()
+    parts = re.split(r"[\s,]+", raw) if isinstance(raw, str) else raw
+    return {
         part.strip().lower().rstrip(".")
-        for part in re.split(r"[\s,]+", raw)
-        if part.strip()
+        for part in parts
+        if part and part.strip()
     }
-    if extra:
-        hosts.update(h.strip().lower().rstrip(".") for h in extra if h and h.strip())
+
+
+def _parse_allow_hosts(extra: set[str] | None = None) -> set[str]:
+    hosts = _tokenize_allow_hosts(os.environ.get("AI_OUTBOUND_ALLOW_HOSTS", ""))
+    hosts.update(_DEFAULT_ALLOW_HOSTS)
+    hosts.update(_tokenize_allow_hosts(extra))
     return hosts
 
 
@@ -75,13 +85,16 @@ def validate_url(value):
     return value
 
 
-_DEFAULT_PUBLIC_MODE: bool | None = None
-
-
 def set_default_public_mode(enabled: bool | None) -> None:
     """Bind the effective public-mode flag from active Settings (avoid env drift)."""
     global _DEFAULT_PUBLIC_MODE
     _DEFAULT_PUBLIC_MODE = None if enabled is None else bool(enabled)
+
+
+def set_default_allow_hosts(raw: str | set[str] | None) -> None:
+    """Bind the effective outbound allowlist from active Settings (.env + process env)."""
+    global _DEFAULT_ALLOW_HOSTS
+    _DEFAULT_ALLOW_HOSTS = _tokenize_allow_hosts(raw)
 
 
 def validate_outbound_url(
@@ -98,6 +111,8 @@ def validate_outbound_url(
         raise ProviderError(422, "invalid_outbound_url", str(exc)) from None
     p = urlsplit(clean)
     host = (p.hostname or "").strip().lower().rstrip(".")
+    port = p.port or (443 if p.scheme == "https" else 80)
+    host_port = f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
     if public_mode is not None:
         is_public = bool(public_mode)
     elif _DEFAULT_PUBLIC_MODE is not None:
@@ -105,7 +120,7 @@ def validate_outbound_url(
     else:
         is_public = bool(os.environ.get("AI_PUBLIC_ORIGIN", "").strip())
     allowed = _parse_allow_hosts(allow_hosts)
-    if host in allowed:
+    if host in allowed or host_port in allowed:
         return clean
     if is_public and (
         host == "localhost"
@@ -124,7 +139,6 @@ def validate_outbound_url(
             raise ProviderError(403, "outbound_url_blocked", "禁止请求本机、私网、链路本地或云元数据地址。")
         return clean
     if resolve_dns:
-        port = p.port or (443 if p.scheme == "https" else 80)
         try:
             infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
         except OSError:
