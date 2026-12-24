@@ -341,6 +341,12 @@
     clearReply();
     setStopActive(false);
     setOrbState("idle");
+    if (voiceMode) {
+      const stageText = el("voice-stage")?.textContent || "";
+      if (/连接|准备麦克风|正在听|已静音|思考/.test(stageText)) {
+        setStage("点击开始对话");
+      }
+    }
   }
 
   function fail(error, id) {
@@ -590,6 +596,10 @@
             };
             const base = labels[data.tool_name] || "正在处理";
             const line = `${base}${data.detail ? `：${data.detail}` : ""}…`;
+            if (typeof data.tool_name === "string" && data.tool_name.startsWith("desktop_")) {
+              window.dispatchEvent(new CustomEvent("atoms3r:capsule-tool", { detail: { tool_name: data.tool_name, line } }));
+            }
+            setOrbState("thinking");
             setStage(line);
             if (progress && !progress.receivedText) {
               window.atoms3rVoiceMessages.updateAssistant(progress.article, line);
@@ -604,6 +614,12 @@
           receivedDone = true; streamDone = true;
           if (progress) updateAssistant(data.reply);
           window.atoms3rVoiceMessages.completed(data,progress?.article);
+          window.dispatchEvent(new CustomEvent("atoms3r:capsule-approval", {
+            detail: {
+              pending_approval: data?.pending_approval || null,
+              session_id: data?.session_id || serverTurn?.session_id || null,
+            },
+          }));
           if (!sources.size) updatePlayback(id);
         }
       };
@@ -888,7 +904,11 @@
       setMode(false);
     }
   });
-  window.addEventListener("atoms3r:chat-rendered", cancelTurn);
+  let suppressInitialRenderCancelUntil = 0;
+  window.addEventListener("atoms3r:chat-rendered", () => {
+    if (Date.now() < suppressInitialRenderCancelUntil) return;
+    cancelTurn();
+  });
   window.addEventListener("pagehide", cancelTurn);
   const observer = new MutationObserver(() => {
     const chat = el("chat-view");
@@ -905,24 +925,415 @@
   if (launchParams.get("mode") === "voice") {
     const wantAutostart = launchParams.get("autostart") === "1";
     const wantMini = launchParams.get("mini") === "1";
+    const wantCapsule = launchParams.get("capsule") === "1" || Boolean(window.webkit?.messageHandlers?.xiaoyuanCapsule);
     if (wantMini) {
       document.body.classList.add("voice-mini");
+    }
+    if (wantCapsule) {
+      document.documentElement.classList.add("voice-capsule");
+      document.body.classList.add("voice-capsule");
+      const postCapsule = (payload) => {
+        try {
+          window.webkit?.messageHandlers?.xiaoyuanCapsule?.postMessage(payload);
+        } catch {}
+      };
+      const transcriptEl = panel.querySelector(".voice-transcript");
+      let capsuleForceExpanded = false;
+      let textTurnBusy = false;
+      let textTurnLabel = "";
+      let voiceToolLabel = "";
+      let capsuleDesktopActive = false;
+      let activeApproval = null;
+      let sdShell = panel.querySelector(".sd-shell");
+      let sdInput = null;
+      let sdMicBtn = null;
+      let sdLiveGroup = null;
+      let sdDots = [];
+      let sdStopBtn = null;
+      let sdSubPill = null;
+      let sdSubText = null;
+      let sdOrbWrap = null;
+      let sdWorkPill = null;
+      let sdWorkLabel = null;
+      let sdWorkStopBtn = null;
+      let sdApprovalCard = null;
+
+      if (!sdShell) {
+        sdShell = document.createElement("div");
+        sdShell.className = "sd-shell";
+        sdShell.dataset.mode = "idle";
+
+        // 1. Input / Active Listening Horizontal Capsule (Screenshots 1 & 2)
+        const barWrap = document.createElement("div");
+        barWrap.className = "sd-bar-wrap";
+
+        const closeBadge = document.createElement("button");
+        closeBadge.type = "button";
+        closeBadge.className = "sd-close-badge";
+        closeBadge.setAttribute("aria-label", "关闭小圆胶囊");
+        closeBadge.title = "关闭";
+        closeBadge.innerHTML = '<svg aria-hidden="true"><use href="#i-close"/></svg>';
+        closeBadge.addEventListener("click", () => {
+          cancelTurn();
+          if (textTurnBusy) window.atoms3rVoiceMessages?.stopText?.();
+          postCapsule({ type: "close" });
+        });
+
+        const bar = document.createElement("div");
+        bar.className = "sd-bar";
+
+        sdInput = document.createElement("input");
+        sdInput.type = "text";
+        sdInput.className = "sd-input";
+        sdInput.placeholder = "说话或输入";
+        sdInput.autocomplete = "off";
+        sdInput.spellcheck = false;
+        sdInput.addEventListener("keydown", (event) => {
+          if (event.key === "Enter" && !event.isComposing) {
+            const val = sdInput.value.trim();
+            if (!val) return;
+            event.preventDefault();
+            sdInput.value = "";
+            sdInput.blur();
+            capsuleForceExpanded = false;
+            if (recording || starting) cancelTurn();
+            setUserTranscript(val);
+            textTurnLabel = val.slice(0, 26);
+            textTurnBusy = true;
+            syncSkydiveUI();
+            window.atoms3rVoiceMessages?.sendText?.(val);
+          } else if (event.key === "Escape") {
+            sdInput.blur();
+          }
+        });
+
+        sdMicBtn = document.createElement("button");
+        sdMicBtn.type = "button";
+        sdMicBtn.className = "sd-mic-btn";
+        sdMicBtn.setAttribute("aria-label", "开始语音");
+        sdMicBtn.title = "开始语音";
+        sdMicBtn.innerHTML = '<svg aria-hidden="true"><use href="#i-mic"/></svg>';
+        sdMicBtn.addEventListener("click", () => {
+          capsuleForceExpanded = false;
+          toggleRecording();
+        });
+
+        sdLiveGroup = document.createElement("div");
+        sdLiveGroup.className = "sd-live-group";
+        sdLiveGroup.hidden = true;
+
+        const dotsEl = document.createElement("div");
+        dotsEl.className = "sd-dots";
+        dotsEl.setAttribute("aria-hidden", "true");
+        for (let i = 0; i < 4; i += 1) {
+          const dot = document.createElement("span");
+          dotsEl.append(dot);
+          sdDots.push(dot);
+        }
+
+        const makeStopBtn = () => {
+          const b = document.createElement("button");
+          b.type = "button";
+          b.className = "sd-stop-btn";
+          b.setAttribute("aria-label", "停止");
+          b.title = "停止";
+          b.innerHTML = '<span class="sd-stop-square" aria-hidden="true"></span>';
+          b.addEventListener("click", () => {
+            capsuleForceExpanded = true;
+            if (recording || starting || realtime) {
+              cancelTurn();
+            }
+            if (textTurnBusy) {
+              window.atoms3rVoiceMessages?.stopText?.();
+              textTurnBusy = false;
+            }
+            if (capsuleDesktopActive) {
+              capsuleDesktopActive = false;
+              window.xiaoyuanStopDesktopControl?.().catch?.(() => {});
+            }
+            voiceToolLabel = "";
+            syncSkydiveUI();
+          });
+          return b;
+        };
+
+        sdStopBtn = makeStopBtn();
+        sdLiveGroup.append(dotsEl, sdStopBtn);
+        bar.append(sdInput, sdMicBtn, sdLiveGroup);
+        barWrap.append(closeBadge, bar);
+
+        // Centered sub-pill directly below input capsule (Screenshot 2)
+        sdSubPill = document.createElement("div");
+        sdSubPill.className = "sd-sub-pill";
+        sdSubPill.hidden = true;
+        sdSubText = document.createElement("span");
+        sdSubText.className = "sd-sub-text";
+        sdSubPill.append(sdSubText);
+
+        // 2. Collapsed / Working Translucent Blue Petal Orb + Task Pill (Screenshot 3)
+        sdOrbWrap = document.createElement("div");
+        sdOrbWrap.className = "sd-orb-wrap";
+        sdOrbWrap.hidden = true;
+
+        const orbBtn = document.createElement("button");
+        orbBtn.type = "button";
+        orbBtn.className = "sd-petal-orb";
+        orbBtn.setAttribute("aria-label", "展开输入框");
+        orbBtn.title = "点击展开输入框";
+        orbBtn.innerHTML = `
+          <span class="sd-petal-cloud" aria-hidden="true">
+            <span class="sd-petal p1"></span>
+            <span class="sd-petal p2"></span>
+            <span class="sd-petal p3"></span>
+            <span class="sd-petal p4"></span>
+            <span class="sd-petal p5"></span>
+            <span class="sd-petal p6"></span>
+          </span>
+          <span class="sd-petal-core" aria-hidden="true"></span>
+        `;
+        orbBtn.addEventListener("click", () => {
+          capsuleForceExpanded = true;
+          syncSkydiveUI();
+          setTimeout(() => sdInput?.focus(), 40);
+        });
+
+        sdWorkPill = document.createElement("div");
+        sdWorkPill.className = "sd-work-pill";
+        sdWorkLabel = document.createElement("span");
+        sdWorkLabel.className = "sd-work-label";
+        sdWorkStopBtn = makeStopBtn();
+        sdWorkPill.append(sdWorkLabel, sdWorkStopBtn);
+
+        sdOrbWrap.append(orbBtn, sdWorkPill);
+
+        sdApprovalCard = document.createElement("div");
+        sdApprovalCard.className = "sd-approval-card";
+        sdApprovalCard.hidden = true;
+
+        sdShell.append(barWrap, sdSubPill, sdOrbWrap, sdApprovalCard);
+        panel.prepend(sdShell);
+        if (transcriptEl) panel.append(transcriptEl);
+      }
+
+      const renderCapsuleApproval = (pa, sessionId) => {
+        if (!sdApprovalCard) return;
+        if (!pa || pa.status !== "pending" || !pa.approval_id) {
+          activeApproval = null;
+          sdApprovalCard.hidden = true;
+          sdApprovalCard.replaceChildren();
+          syncCapsuleSize();
+          return;
+        }
+        activeApproval = { ...pa, session_id: sessionId || pa.session_id || null };
+        sdApprovalCard.replaceChildren();
+        const summary = document.createElement("p");
+        summary.className = "sd-approval-text";
+        summary.textContent = String(pa.summary || `需要确认执行 ${pa.tool_name || "电脑操作"}`);
+        const actions = document.createElement("div");
+        actions.className = "sd-approval-actions";
+        const allowBtn = document.createElement("button");
+        allowBtn.type = "button";
+        allowBtn.className = "sd-approval-btn allow";
+        allowBtn.textContent = "允许";
+        const denyBtn = document.createElement("button");
+        denyBtn.type = "button";
+        denyBtn.className = "sd-approval-btn deny";
+        denyBtn.textContent = "拒绝";
+        const decide = async (decision) => {
+          allowBtn.disabled = true;
+          denyBtn.disabled = true;
+          try {
+            const res = await window.atoms3rVoiceMessages?.executeApproval?.(
+              pa.approval_id,
+              decision,
+              activeApproval?.session_id,
+            );
+            renderCapsuleApproval(null, null);
+            const msg = String(res?.reply || res?.message || (decision === "deny" ? "已取消操作。" : "已执行完成。"));
+            setAssistantTranscript(msg);
+          } catch (err) {
+            allowBtn.disabled = false;
+            denyBtn.disabled = false;
+            setAssistantTranscript(err?.message || "操作确认失败，请重试。");
+          }
+          syncSkydiveUI();
+        };
+        allowBtn.addEventListener("click", () => decide("approve"));
+        denyBtn.addEventListener("click", () => decide("deny"));
+        actions.append(allowBtn, denyBtn);
+        sdApprovalCard.append(summary, actions);
+        sdApprovalCard.hidden = false;
+        triggerBubblePop(sdApprovalCard);
+        syncCapsuleSize();
+      };
+
+      let resizeRaf = 0;
+      const syncCapsuleSize = () => {
+        if (resizeRaf) return;
+        resizeRaf = requestAnimationFrame(() => {
+          resizeRaf = 0;
+          const shellH = sdShell ? Math.ceil(sdShell.getBoundingClientRect().height) : 56;
+          const trEl = panel.querySelector(".voice-transcript");
+          const hasBubble = Boolean(trEl && trEl.querySelector("p:not([hidden])"));
+          const trH = hasBubble && trEl ? Math.ceil(trEl.getBoundingClientRect().height) + 10 : 0;
+          const targetH = Math.max(74, Math.min(330, shellH + trH + 22));
+          postCapsule({ type: "resize", width: 396, height: targetH });
+        });
+      };
+
+      const syncSkydiveUI = () => {
+        if (!sdShell) return;
+        const inputFocused = Boolean(sdInput && (document.activeElement === sdInput || sdInput.value.trim().length > 0));
+        const liveVoice = Boolean(recording || starting);
+        const workingVoice = Boolean(liveVoice && (orbState === "thinking" || orbState === "speaking"));
+        const shouldCollapse = Boolean((textTurnBusy || workingVoice) && !inputFocused && !capsuleForceExpanded);
+        const stageRaw = (el("voice-stage")?.textContent || "").trim();
+        const userTxt = (!el("voice-current-user").hidden && el("voice-current-user").textContent.trim()) || "";
+        const taskTitle = textTurnBusy
+          ? (textTurnLabel || userTxt || "正在处理…")
+          : (voiceToolLabel || (userTxt ? userTxt.slice(0, 22) : (stageRaw || "正在处理…")));
+
+        sdShell.dataset.mode = shouldCollapse ? "working" : (liveVoice ? "listening" : "idle");
+        sdShell.dataset.state = textTurnBusy ? "thinking" : (orbState || "idle");
+
+        const barWrapEl = sdShell.querySelector(".sd-bar-wrap");
+        if (barWrapEl) barWrapEl.hidden = shouldCollapse;
+        if (sdOrbWrap) sdOrbWrap.hidden = !shouldCollapse;
+
+        if (sdMicBtn) sdMicBtn.hidden = liveVoice;
+        if (sdLiveGroup) sdLiveGroup.hidden = !liveVoice;
+
+        if (sdWorkLabel) {
+          sdWorkLabel.textContent = taskTitle;
+          sdWorkLabel.classList.toggle("is-shimmer", textTurnBusy || orbState === "thinking" || orbState === "connecting");
+        }
+
+        if (sdSubPill && sdSubText) {
+          const showSub = !shouldCollapse && Boolean(
+            (liveVoice && stageRaw && stageRaw !== "点击开始对话")
+            || (!liveVoice && orbState === "error" && stageRaw)
+          );
+          const wasHidden = sdSubPill.hidden;
+          sdSubPill.hidden = !showSub;
+          if (showSub) {
+            sdSubText.textContent = stageRaw;
+            sdSubText.classList.toggle("is-shimmer", orbState === "thinking" || orbState === "connecting");
+            if (wasHidden) triggerBubblePop(sdSubPill);
+          }
+        }
+        syncCapsuleSize();
+      };
+
+      // Drive the 4 micro-dots smoothly from micAnalyser while voice is live
+      let dotAnimId = 0;
+      const tickDots = (ts) => {
+        if (!sdShell || !document.body.classList.contains("voice-capsule")) return;
+        if (sdDots.length === 4 && (recording || starting)) {
+          let level = 0;
+          if (micAnalyser && !muted) {
+            const buf = new Uint8Array(micAnalyser.frequencyBinCount);
+            micAnalyser.getByteTimeDomainData(buf);
+            let sum = 0;
+            for (let i = 0; i < buf.length; i += 1) {
+              const v = (buf[i] - 128) / 128;
+              sum += v * v;
+            }
+            level = Math.min(1, Math.sqrt(sum / buf.length) * 5.2);
+          }
+          const t = ts / 190;
+          sdDots.forEach((dot, idx) => {
+            const wave = Math.sin(t + idx * 0.95) * 0.5 + 0.5;
+            const scale = muted ? 0.72 : (0.78 + wave * (0.34 + level * 1.15));
+            const height = muted ? 3.5 : (3.5 + wave * (2.5 + level * 9.5));
+            dot.style.height = `${height.toFixed(1)}px`;
+            dot.style.transform = `scale(${scale.toFixed(2)})`;
+          });
+        }
+        dotAnimId = requestAnimationFrame(tickDots);
+      };
+      dotAnimId = requestAnimationFrame(tickDots);
+      window.addEventListener("pagehide", () => { if (dotAnimId) cancelAnimationFrame(dotAnimId); });
+
+      window.addEventListener("atoms3r:capsule-tool", (event) => {
+        const d = event.detail || {};
+        capsuleDesktopActive = true;
+        if (d.line) voiceToolLabel = String(d.line).slice(0, 26);
+        capsuleForceExpanded = false;
+        syncSkydiveUI();
+      });
+
+      window.addEventListener("atoms3r:capsule-approval", (event) => {
+        const d = event.detail || {};
+        capsuleDesktopActive = false;
+        voiceToolLabel = "";
+        renderCapsuleApproval(d.pending_approval || null, d.session_id || null);
+        syncSkydiveUI();
+      });
+
+      window.addEventListener("atoms3r:text-turn", (event) => {
+        const d = event.detail || {};
+        if (d.phase === "start") {
+          textTurnBusy = true;
+          textTurnLabel = (d.message || "").slice(0, 24) || "正在处理…";
+          capsuleForceExpanded = false;
+          renderCapsuleApproval(null, null);
+        } else if (d.phase === "step") {
+          textTurnBusy = true;
+          capsuleDesktopActive = true;
+          textTurnLabel = (d.step || d.message || "正在执行…").slice(0, 26);
+        } else if (d.phase === "text") {
+          if (d.text) setAssistantTranscript(d.text);
+        } else if (d.phase === "done") {
+          textTurnBusy = false;
+          capsuleDesktopActive = false;
+          if (d.reply) setAssistantTranscript(d.reply);
+          renderCapsuleApproval(d.pending_approval || null, d.session_id || null);
+        } else if (d.phase === "stopped" || d.phase === "error") {
+          textTurnBusy = false;
+          capsuleDesktopActive = false;
+          if (d.phase === "error" && d.error) setAssistantTranscript(d.error);
+        }
+        syncSkydiveUI();
+      });
+
+      const uiObs = new MutationObserver(syncSkydiveUI);
+      const orbNode = el("voice-orb");
+      const stageNode = el("voice-stage");
+      const recordNode = el("voice-record");
+      if (orbNode) uiObs.observe(orbNode, { attributes: true, attributeFilter: ["data-state"] });
+      if (stageNode) uiObs.observe(stageNode, { childList: true, characterData: true, subtree: true });
+      if (recordNode) uiObs.observe(recordNode, { attributes: true, attributeFilter: ["class"] });
+      if (transcriptEl) uiObs.observe(transcriptEl, { attributes: true, subtree: true, childList: true, characterData: true });
+      if (typeof ResizeObserver !== "undefined") {
+        const ro = new ResizeObserver(syncCapsuleSize);
+        ro.observe(sdShell);
+        if (transcriptEl) ro.observe(transcriptEl);
+      }
+      setTimeout(syncSkydiveUI, 60);
+      setTimeout(syncCapsuleSize, 260);
     }
     try {
       launchParams.delete("mode");
       launchParams.delete("autostart");
       launchParams.delete("mini");
+      launchParams.delete("capsule");
       const nextQuery = launchParams.toString();
       const cleanUrl = `${window.location.pathname}${nextQuery ? `?${nextQuery}` : ""}${window.location.hash || ""}`;
       window.history.replaceState(null, "", cleanUrl);
     } catch {}
     setMode(true);
     if (wantAutostart) {
+      suppressInitialRenderCancelUntil = Date.now() + 2500;
       let autoTried = false;
+      let settleTimer = null;
       const tryAutoStart = async () => {
         if (autoTried || !voiceMode || recording || starting || resetting) return;
         autoTried = true;
         try {
+          if (wantCapsule) {
+            await startRecording();
+            return;
+          }
           if (!navigator.permissions?.query) return;
           const perm = await navigator.permissions.query({ name: "microphone" });
           if (perm.state === "granted" && voiceMode && !recording && !starting && !resetting) {
@@ -930,10 +1341,15 @@
           }
         } catch {}
       };
+      const scheduleAutoStart = (delayMs) => {
+        if (autoTried) return;
+        if (settleTimer) clearTimeout(settleTimer);
+        settleTimer = setTimeout(() => { tryAutoStart(); }, delayMs);
+      };
       window.addEventListener("atoms3r:chat-rendered", () => {
-        setTimeout(() => { tryAutoStart(); }, 80);
-      }, { once: true });
-      setTimeout(() => { tryAutoStart(); }, 700);
+        if (!autoTried) scheduleAutoStart(320);
+      });
+      scheduleAutoStart(850);
     }
   }
 })();

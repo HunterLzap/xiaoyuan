@@ -41,6 +41,7 @@ from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 import webbrowser
 
 from desktop_node.platform_base import register_sensitive_path
+from desktop_node.voice_capsule import VoiceCapsuleController
 
 DEFAULT_WEB_URL = "https://ryan406.online/xiaoyuan/"
 PRIMARY_CONFIG_PATH = Path.home() / ".xiaoyuan" / "desktop_client.json"
@@ -418,18 +419,26 @@ def _send_system_notification(title: str, message: str, icon=None) -> None:
             pass
 
 
-def build_voice_launch_url(web_url: str, *, autostart: bool = True, mini: bool = True) -> str:
+def build_voice_launch_url(
+    web_url: str,
+    *,
+    autostart: bool = True,
+    mini: bool = True,
+    capsule: bool = False,
+) -> str:
     """Append voice-mode launch query params while preserving existing URL parts."""
     base = (web_url or DEFAULT_WEB_URL).strip() or DEFAULT_WEB_URL
     parts = urlsplit(base)
     params = [
         (k, v)
         for k, v in parse_qsl(parts.query, keep_blank_values=True)
-        if k not in {"mode", "autostart", "mini"}
+        if k not in {"mode", "autostart", "mini", "capsule"}
     ]
     params.append(("mode", "voice"))
     if mini:
         params.append(("mini", "1"))
+    if capsule:
+        params.append(("capsule", "1"))
     if autostart:
         params.append(("autostart", "1"))
     return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(params), parts.fragment))
@@ -507,14 +516,15 @@ def _find_app_mode_browser(sys_name: str | None = None) -> str | None:
     return None
 
 
-def open_voice_app_window(web_url: str, *, window_size: tuple[int, int] = (400, 220)) -> bool:
-    """Launch Xiaoyuan top-center mini voice capsule in a standalone browser app window; falls back to default browser."""
-    target_url = build_voice_launch_url(web_url, autostart=True, mini=True)
+def open_voice_app_window(web_url: str, *, window_size: tuple[int, int] = (420, 230)) -> bool:
+    """Fallback browser app-window launcher (Windows / Linux or when native macOS capsule is unavailable)."""
+    target_url = build_voice_launch_url(web_url, autostart=True, mini=True, capsule=False)
     browser = _find_app_mode_browser()
     if browser:
         width, height = int(window_size[0]), int(window_size[1])
         pos_x = max(16, (_primary_screen_width() - width) // 2)
-        pos_y = 32
+        pos_y = 34
+        sys_name = platform.system().lower()
         cmd = [
             browser,
             f"--app={target_url}",
@@ -526,7 +536,7 @@ def open_voice_app_window(web_url: str, *, window_size: tuple[int, int] = (400, 
             "stdout": subprocess.DEVNULL,
             "stderr": subprocess.DEVNULL,
         }
-        if platform.system().lower() == "windows":
+        if sys_name == "windows":
             popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         else:
             popen_kwargs["start_new_session"] = True
@@ -554,6 +564,14 @@ class TrayCompanion:
         self._autostart = is_autostart_enabled()
         self._notice: str = ""
         self._notify_next_result: bool = False
+        self._voice_capsule = VoiceCapsuleController(on_exit=self._on_voice_capsule_exit)
+
+    def _on_voice_capsule_exit(self) -> None:
+        with self._lock:
+            ctrl = self._controller
+        if ctrl is not None:
+            ctrl.set_hud_suppressed(False)
+        self._refresh_menu()
 
     def status_text(self) -> str:
         with self._lock:
@@ -684,6 +702,21 @@ class TrayCompanion:
     def open_voice(self, *_args) -> None:
         with self._lock:
             url = self._cfg.get("web_url") or DEFAULT_WEB_URL
+            token = str(self._cfg.get("token") or "").strip()
+            ctrl = self._controller
+        if platform.system().lower() == "darwin":
+            if self._voice_capsule.is_running():
+                self._voice_capsule.stop()
+                if ctrl is not None:
+                    ctrl.set_hud_suppressed(False)
+                self._refresh_menu()
+                return
+            capsule_url = build_voice_launch_url(url, autostart=True, mini=True, capsule=True)
+            if self._voice_capsule.start(capsule_url, token=token):
+                if ctrl is not None:
+                    ctrl.set_hud_suppressed(True)
+                self._refresh_menu()
+                return
         open_voice_app_window(url)
 
     def toggle_pause(self, *_args) -> None:
@@ -755,6 +788,7 @@ class TrayCompanion:
         self._refresh_menu()
 
     def quit(self, *_args) -> None:
+        self._voice_capsule.stop()
         self.stop_node()
         icon = self._icon
         if icon is not None:
@@ -807,7 +841,11 @@ class TrayCompanion:
         menu = pystray.Menu(
             pystray.MenuItem(lambda _item: self.status_text(), None, enabled=False),
             pystray.Menu.SEPARATOR,
-            pystray.MenuItem("开始语音对话", self.open_voice, default=True),
+            pystray.MenuItem(
+                lambda _item: "结束语音对话" if self._voice_capsule.is_running() else "开始语音对话",
+                self.open_voice,
+                default=True,
+            ),
             pystray.MenuItem("打开小圆网页", self.open_web),
             pystray.MenuItem(
                 lambda _item: "继续操控" if self._is_paused() else "暂停操控",

@@ -4193,13 +4193,16 @@ def test_v020_closure_micro_combo_batch_fast_path_summaries_and_hud_timeout(tmp_
 
 
 def test_tray_voice_app_window_launch_and_fallback(monkeypatch):
-    """Tray '开始语音对话' builds clean mini voice URL and launches top-center --app capsule with browser fallback."""
+    """Tray voice URL builds clean mini/capsule params and falls back cleanly when browser unavailable."""
     from desktop_node import tray
 
     assert tray.build_voice_launch_url("https://ryan406.online/xiaoyuan/") == (
         "https://ryan406.online/xiaoyuan/?mode=voice&mini=1&autostart=1"
     )
-    assert tray.build_voice_launch_url("https://ryan406.online/xiaoyuan/?foo=1&mode=text&mini=0") == (
+    assert tray.build_voice_launch_url("https://ryan406.online/xiaoyuan/", capsule=True) == (
+        "https://ryan406.online/xiaoyuan/?mode=voice&mini=1&capsule=1&autostart=1"
+    )
+    assert tray.build_voice_launch_url("https://ryan406.online/xiaoyuan/?foo=1&mode=text&mini=0&capsule=0") == (
         "https://ryan406.online/xiaoyuan/?foo=1&mode=voice&mini=1&autostart=1"
     )
 
@@ -4215,8 +4218,8 @@ def test_tray_voice_app_window_launch_and_fallback(monkeypatch):
     assert len(launched) == 1
     assert launched[0][0].endswith("Google Chrome")
     assert launched[0][1] == "--app=https://ryan406.online/xiaoyuan/?mode=voice&mini=1&autostart=1"
-    assert launched[0][2] == "--window-size=400,220"
-    assert launched[0][3] == "--window-position=600,32"
+    assert launched[0][2] == "--window-size=420,230"
+    assert launched[0][3] == "--window-position=590,34"
     assert fallback_urls == []
 
     # Fallback to default browser when no Chromium app-mode browser is installed.

@@ -1188,6 +1188,19 @@ class DesktopNodeController:
         self._stop_event: asyncio.Event | None = None
         self._cmd_queue: asyncio.Queue[dict] | None = None
         self._guard: ExecutionGuard | None = None
+        self._hud: Any | None = None
+        self._hud_suppressed: bool = False
+
+    def bind_hud(self, hud: Any | None) -> None:
+        self._hud = hud
+        if hud is not None and hasattr(hud, "set_suppressed"):
+            hud.set_suppressed(self._hud_suppressed)
+
+    def set_hud_suppressed(self, suppressed: bool) -> None:
+        self._hud_suppressed = bool(suppressed)
+        hud = self._hud
+        if hud is not None and hasattr(hud, "set_suppressed"):
+            hud.set_suppressed(self._hud_suppressed)
 
     def bind(self, loop: asyncio.AbstractEventLoop, *, guard: ExecutionGuard | None = None) -> None:
         self._loop = loop
@@ -1549,6 +1562,8 @@ async def run_node(
         except Exception as err:
             logger.debug("native_topbar_hud_init_skipped err=%s", type(err).__name__)
     hud = ScreenOverlayHUD(enabled=show_hud, emit=effective_hud_emit, native_hud=native_hud)
+    if controller is not None:
+        controller.bind_hud(hud)
 
     hostname = socket.gethostname()
     resolved_id = (node_id or default_node_id(adapter.os_name, hostname)).strip()

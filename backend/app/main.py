@@ -490,7 +490,7 @@ def create_app(settings: Settings | None = None, provider: ChatProvider | None =
             path = request.url.path
             open_paths = {
                 "/health", "/favicon.ico", "/login", "/download.js", "/appearance.css",
-                "/api/auth/login", "/api/auth/logout",
+                "/api/auth/login", "/api/auth/logout", "/api/auth/desktop-session",
                 "/api/releases/upload", "/api/releases/activate",
                 "/assets/brand-silhouette.svg", "/assets/avatar-small.svg",
             }

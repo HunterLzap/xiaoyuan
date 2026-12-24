@@ -107,6 +107,47 @@ def register_release_routes(
         )
         return resp
 
+    @app.post("/api/auth/desktop-session", include_in_schema=False)
+    async def auth_desktop_session(request: Request):
+        """Exchange an already-paired desktop node Bearer token for a 30-day HttpOnly web cookie."""
+        gate: PasscodeGate = app.state.passcode_gate
+        ip = client_ip(request)
+        if gate.enabled and not gate.login_limiter.allow(ip, record=False):
+            raise HTTPException(
+                status_code=429,
+                detail={"code": "rate_limited", "message": "尝试次数过多，请 15 分钟后再试。"},
+            )
+        auth = request.headers.get("authorization") or ""
+        supplied = auth[7:].strip() if auth.lower().startswith("bearer ") else ""
+        hub = getattr(app.state, "desktop", None)
+        authorized = bool(supplied and hub is not None and hasattr(hub, "authorized") and hub.authorized(supplied))
+        if not authorized:
+            if gate.enabled:
+                gate.login_limiter.record(ip)
+            raise HTTPException(
+                status_code=401,
+                detail={"code": "invalid_desktop_token", "message": "桌面节点配对凭证无效。"},
+            )
+        if gate.enabled:
+            gate.login_limiter.clear(ip)
+        resp = JSONResponse({"ok": True})
+        if gate.enabled:
+            is_https = (
+                request.url.scheme == "https"
+                or request.headers.get("x-forwarded-proto") == "https"
+                or startup_config.public_origin.startswith("https://")
+            )
+            resp.set_cookie(
+                key=PASSCODE_COOKIE_NAME,
+                value=gate.issue_cookie_value(),
+                max_age=PASSCODE_MAX_AGE_SECONDS,
+                httponly=True,
+                samesite="lax",
+                secure=is_https,
+                path=startup_config.public_base_path or "/",
+            )
+        return resp
+
     @app.post("/api/auth/logout", include_in_schema=False)
     async def auth_logout():
         resp = JSONResponse({"ok": True})

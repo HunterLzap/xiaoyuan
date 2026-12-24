@@ -26,6 +26,16 @@ def _prebuild_macos_uitree(build_dir: Path) -> Path:
     return compile_macos_uitree_binary(out_bin, target=MACOS_UITREE_TARGET)
 
 
+def _prebuild_macos_voice_capsule(build_dir: Path) -> Path:
+    """Pre-compile the macOS Swift NSPanel+WKWebView voice capsule for bundling into XiaoyuanTray.app."""
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    from desktop_node.voice_capsule import compile_macos_voice_capsule_binary
+
+    out_bin = build_dir / "prebuilt" / "desktop-voice-capsule"
+    return compile_macos_voice_capsule_binary(out_bin, target=MACOS_UITREE_TARGET)
+
+
 def _zip_directory(src_dir: Path, zip_path: Path) -> None:
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         for item in sorted(src_dir.rglob("*")):
@@ -76,8 +86,10 @@ def main(argv: list[str] | None = None) -> int:
     ]
 
     prebuilt_uitree: Path | None = None
+    prebuilt_capsule: Path | None = None
     if sys_name == "darwin":
         prebuilt_uitree = _prebuild_macos_uitree(build_dir)
+        prebuilt_capsule = _prebuild_macos_voice_capsule(build_dir)
         icon = ASSETS_DIR / "icon.icns"
         cmd.extend([
             "--onedir",
@@ -87,6 +99,8 @@ def main(argv: list[str] | None = None) -> int:
             "com.xiaoyuan.tray",
             "--add-binary",
             f"{prebuilt_uitree}{data_sep}desktop_node/bin",
+            "--add-binary",
+            f"{prebuilt_capsule}{data_sep}desktop_node/bin",
         ])
         if icon.is_file():
             cmd.extend(["--icon", str(icon)])
@@ -111,12 +125,18 @@ def main(argv: list[str] | None = None) -> int:
                 shutil.copy2(prebuilt_uitree, bundled_macos_bin)
                 bundled_macos_bin.chmod(0o755)
                 subprocess.run(["codesign", "--force", "--sign", "-", str(bundled_macos_bin)], check=True)
+            if prebuilt_capsule is not None and prebuilt_capsule.is_file():
+                bundled_capsule_bin = app_bundle / "Contents" / "MacOS" / "desktop-voice-capsule"
+                shutil.copy2(prebuilt_capsule, bundled_capsule_bin)
+                bundled_capsule_bin.chmod(0o755)
+                subprocess.run(["codesign", "--force", "--sign", "-", str(bundled_capsule_bin)], check=True)
             info_plist = app_bundle / "Contents" / "Info.plist"
             if info_plist.is_file():
                 plist_data = plistlib.loads(info_plist.read_bytes())
                 plist_data["LSUIElement"] = True
                 plist_data["CFBundleShortVersionString"] = version
                 plist_data["CFBundleVersion"] = version
+                plist_data["NSMicrophoneUsageDescription"] = "小圆需要访问麦克风以进行屏幕顶部语音对话与电脑操控。"
                 info_plist.write_bytes(plistlib.dumps(plist_data))
             subprocess.run(["codesign", "--force", "--deep", "--sign", "-", str(app_bundle)], check=True)
             zip_path = out_dir / f"xiaoyuan-{version}-macos-arm64.zip"

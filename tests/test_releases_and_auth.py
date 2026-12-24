@@ -300,3 +300,61 @@ def test_v020_public_passcode_required_x_real_ip_rate_limit_ssrf_and_internal_re
         resolve_dns=False,
     )
     assert allowed == "http://127.0.0.1:11434/v1"
+
+
+def test_desktop_session_token_exchange_unlocks_capsule_without_second_passcode(tmp_path):
+    """Paired desktop node Bearer token exchanges for the 30-day HttpOnly web cookie (zero second login wall)."""
+    proxy_token = "proxy-secret-capsule-0123456789abcdef"
+    settings = Settings(
+        _env_file=None,
+        api_key="",
+        model="",
+        public_origin="https://capsule.example.com",
+        public_base_path="/xiaoyuan",
+        admin_proxy_token=proxy_token,
+        web_access_passcode="strong-pass-capsule",
+        releases_dir=tmp_path / "releases",
+        assistant_db_path=tmp_path / "assistant_state.sqlite3",
+    )
+    hub = DesktopHub(path=tmp_path / "desktop_nodes.json")
+    app = create_app(settings=settings, desktop_hub=hub)
+    base_headers = {
+        "X-Assistant-Admin": proxy_token,
+        "X-Local-Settings": "1",
+        "X-Real-IP": "203.0.113.25",
+    }
+    with TestClient(app, base_url="https://capsule.example.com", client=("127.0.0.1", 50000)) as client:
+        # Without cookie, `/` redirects to `/login`.
+        r_unauth = client.get("/", headers={"X-Assistant-Admin": proxy_token, "X-Real-IP": "203.0.113.25"}, follow_redirects=False)
+        assert r_unauth.status_code == 302
+        assert "/login" in (r_unauth.headers.get("location") or "")
+
+        # Wrong desktop token is rejected with 401.
+        r_bad = client.post(
+            "/api/auth/desktop-session",
+            headers={**base_headers, "Authorization": "Bearer invalid-token"},
+        )
+        assert r_bad.status_code == 401
+
+        # Valid paired desktop token issues the 30-day HttpOnly cookie and unlocks `/` directly.
+        paired_token = hub.gateway_token
+        assert paired_token
+        r_ok = client.post(
+            "/api/auth/desktop-session",
+            headers={**base_headers, "Authorization": f"Bearer {paired_token}"},
+        )
+        assert r_ok.status_code == 200
+        assert r_ok.json() == {"ok": True}
+        set_cookie = r_ok.headers.get("set-cookie") or ""
+        assert "xy_access=" in set_cookie
+        assert "HttpOnly" in set_cookie
+        cookie_val = set_cookie.split("xy_access=", 1)[1].split(";", 1)[0]
+
+        # Subsequent request with issued cookie loads the app directly (200, no /login redirect).
+        r_authed = client.get(
+            "/",
+            headers={"X-Assistant-Admin": proxy_token, "X-Real-IP": "203.0.113.25"},
+            cookies={"xy_access": cookie_val},
+            follow_redirects=False,
+        )
+        assert r_authed.status_code == 200

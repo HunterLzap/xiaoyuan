@@ -881,6 +881,32 @@ window.atoms3rVoiceMessages = {
     if (latest) latest.content = text;
     el("chat-scroll").scrollTop = el("chat-scroll").scrollHeight;
   },
+  async sendText(text) {
+    const deadline = Date.now() + 2500;
+    while (!state.loaded && Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 60));
+    }
+    return sendMessage(text);
+  },
+  stopText() {
+    return stopActiveTurn({ stopDesktop: Boolean(activeTurn?.hasDesktopTool) });
+  },
+  async executeApproval(approvalId, decision, sessionId = null) {
+    const targetSessionId = sessionId || state.active || null;
+    const res = await request(`/api/approvals/${encodeURIComponent(approvalId)}/execute`, "POST", {
+      decision,
+      session_id: targetSessionId,
+    });
+    if (targetSessionId && state.active === targetSessionId) {
+      request(`/sessions/${targetSessionId}`).then(detail => {
+        if (state.active === targetSessionId) {
+          state.detail = detail;
+          renderMessages();
+        }
+      }).catch(() => {});
+    }
+    return res;
+  },
 };
 function renderMessages() {
   const messages = state.detail?.messages || []; const area = el("messages"); area.replaceChildren();
@@ -1080,6 +1106,7 @@ async function sendMessage(value, useKnowledge = state.useKnowledge) {
   const controller = new AbortController();
   activeTurn = { controller, sessionId: state.active, turnId: null, stopping: false, hasDesktopTool: false, desktopStopConfirmed: null, stopPromise: null };
   state.pending = message; state.pendingSteps = []; state.pendingText = ""; state.pendingKnowledge = useKnowledge; state.failure = null; el("message").value = ""; fitComposer(); busy(true); notice(); renderMessages();
+  window.dispatchEvent(new CustomEvent("atoms3r:text-turn", { detail: { phase: "start", message } }));
   const body = {message}; if (state.active) body.session_id = state.active;
   if (useKnowledge) body.use_m5stack = true;
   try {
@@ -1097,6 +1124,9 @@ async function sendMessage(value, useKnowledge = state.useKnowledge) {
         }
         if (payload.phase === "start") {
           state.pendingSteps.push({ call_id: payload.call_id, tool_name: payload.tool_name, detail: payload.detail || "", status: "running", execution_status: "", elapsed_ms: null });
+          window.dispatchEvent(new CustomEvent("atoms3r:text-turn", {
+            detail: { phase: "step", message, step: `${toolDisplayName(payload.tool_name)}${payload.detail ? ` · ${payload.detail}` : ""}` },
+          }));
         } else if (payload.phase === "end") {
           const preview = payload.preview_image_url;
           if (payload.tool_name === "desktop_inspect_screen" && typeof preview === "string" &&
@@ -1116,6 +1146,7 @@ async function sendMessage(value, useKnowledge = state.useKnowledge) {
         renderMessages();
       } else if (kind === "text") {
         state.pendingText = payload.full || "";
+        window.dispatchEvent(new CustomEvent("atoms3r:text-turn", { detail: { phase: "text", message, text: state.pendingText } }));
         renderMessages();
       }
     }, controller.signal);
@@ -1125,6 +1156,15 @@ async function sendMessage(value, useKnowledge = state.useKnowledge) {
     const now = new Date().toISOString();
     state.detail.messages.push({role:"user",content:message,created_at:now}, {role:"assistant",content:data.reply,created_at:now,model:data.model,provider:data.provider,usage:data.usage,estimated_cost:data.estimated_cost,currency:data.currency,finish_reason:data.finish_reason,elapsed_ms:data.elapsed_ms ?? data.ms ?? null,first_response_ms:data.first_response_ms ?? null,knowledge:data.knowledge,sources:data.sources,tool_calls:data.tool_calls,pending_approval:data.pending_approval || null});
     state.pending = null; state.pendingSteps = []; state.pendingText = ""; state.failure = null; renderMessages();
+    window.dispatchEvent(new CustomEvent("atoms3r:text-turn", {
+      detail: {
+        phase: "done",
+        message,
+        reply: data.reply || "",
+        pending_approval: data.pending_approval || null,
+        session_id: data.session_id || state.active || null,
+      },
+    }));
     if (hadPriorPending && data.session_id) {
       request(`/sessions/${data.session_id}`).then(detail => {
         if (state.active === data.session_id) { state.detail = detail; renderMessages(); }
@@ -1140,6 +1180,7 @@ async function sendMessage(value, useKnowledge = state.useKnowledge) {
     state.pending = null; state.pendingSteps = []; state.pendingText = "";
     if (userStopped) {
       state.failure = null;
+      window.dispatchEvent(new CustomEvent("atoms3r:text-turn", { detail: { phase: "stopped", message } }));
       if (turnRef?.stopPromise) { try { await turnRef.stopPromise; } catch {} }
       if (state.active) { try { state.detail = await request(`/sessions/${state.active}`); } catch {} }
       renderMessages(); fitComposer();
@@ -1152,6 +1193,7 @@ async function sendMessage(value, useKnowledge = state.useKnowledge) {
       }
     } else {
       state.failure = {message,error:error.message,useKnowledge}; el("message").value = message;
+      window.dispatchEvent(new CustomEvent("atoms3r:text-turn", { detail: { phase: "error", message, error: error.message } }));
       if (error.code === "session_not_found") notice("这段会话已不存在，请点击“新对话”再发送。", "error");
       renderMessages(); fitComposer();
     }

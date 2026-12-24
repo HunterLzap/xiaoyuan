@@ -26,10 +26,17 @@ class ScreenOverlayHUD:
         native_hud: Any | None = None,
     ):
         self.enabled = bool(enabled)
+        self._suppressed = False
         self._emit = emit
         self._native_hud = native_hud
         self._lock = threading.Lock()
         self._hide_timer: threading.Timer | None = None
+
+    def set_suppressed(self, suppressed: bool) -> None:
+        """Temporarily suppress top-center HUD visuals while the native voice capsule owns top-center."""
+        self._suppressed = bool(suppressed)
+        if self._suppressed:
+            self.hide()
 
     def _cancel_timer_locked(self) -> None:
         if self._hide_timer is not None:
@@ -37,7 +44,7 @@ class ScreenOverlayHUD:
             self._hide_timer = None
 
     def _send(self, payload: dict[str, Any]) -> None:
-        if not self.enabled:
+        if not self.enabled or self._suppressed:
             return
         if callable(self._emit):
             try:
