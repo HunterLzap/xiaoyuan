@@ -12,6 +12,7 @@ import logging
 import os
 from pathlib import Path
 import platform
+import plistlib
 import shutil
 import subprocess
 import sys
@@ -21,6 +22,7 @@ logger = logging.getLogger("desktop_node.voice_capsule")
 
 _MACOS_SWIFT_VOICE_CAPSULE = r'''
 import AppKit
+import AVFoundation
 import Foundation
 import WebKit
 
@@ -97,7 +99,7 @@ final class CapsuleAppDelegate: NSObject, NSApplicationDelegate, WKScriptMessage
         panel.backgroundColor = .clear
         panel.hasShadow = false
         panel.hidesOnDeactivate = false
-        panel.becomesKeyOnlyIfNeeded = true
+        panel.becomesKeyOnlyIfNeeded = false
         panel.isMovableByWindowBackground = false
         panel.sharingType = .none
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
@@ -112,7 +114,7 @@ final class CapsuleAppDelegate: NSObject, NSApplicationDelegate, WKScriptMessage
         panel.contentView = webView
         panel.orderFrontRegardless()
 
-        bootstrapAuthThenLoad()
+        ensureMicrophonePermissionThenLoad()
 
         // Exit cleanly whenever parent tray closes stdin (EOF) so no orphan capsule can linger.
         DispatchQueue.global(qos: .utility).async {
@@ -125,6 +127,28 @@ final class CapsuleAppDelegate: NSObject, NSApplicationDelegate, WKScriptMessage
             DispatchQueue.main.async {
                 NSApp.terminate(nil)
             }
+        }
+    }
+
+    private func ensureMicrophonePermissionThenLoad() {
+        let status = AVCaptureDevice.authorizationStatus(for: .audio)
+        switch status {
+        case .authorized:
+            bootstrapAuthThenLoad()
+        case .notDetermined:
+            AVCaptureDevice.requestAccess(for: .audio) { [weak self] granted in
+                if !granted {
+                    fputs("voice_capsule microphone permission denied by user\n", stderr)
+                }
+                DispatchQueue.main.async {
+                    self?.bootstrapAuthThenLoad()
+                }
+            }
+        case .denied, .restricted:
+            fputs("voice_capsule microphone permission unavailable (status=\(status.rawValue))\n", stderr)
+            bootstrapAuthThenLoad()
+        @unknown default:
+            bootstrapAuthThenLoad()
         }
     }
 
@@ -158,13 +182,18 @@ final class CapsuleAppDelegate: NSObject, NSApplicationDelegate, WKScriptMessage
         req.setValue("1", forHTTPHeaderField: "X-Local-Settings")
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = Data("{}".utf8)
-        let task = URLSession.shared.dataTask(with: req) { [weak self] _, response, _ in
+        let task = URLSession.shared.dataTask(with: req) { [weak self] _, response, err in
             guard let self = self else { return }
             var cookies: [HTTPCookie] = []
-            if let http = response as? HTTPURLResponse,
-               http.statusCode == 200,
-               let headers = http.allHeaderFields as? [String: String] {
-                cookies = HTTPCookie.cookies(withResponseHeaderFields: headers, for: exchangeURL)
+            if let http = response as? HTTPURLResponse {
+                if http.statusCode == 200,
+                   let headers = http.allHeaderFields as? [String: String] {
+                    cookies = HTTPCookie.cookies(withResponseHeaderFields: headers, for: exchangeURL)
+                } else if http.statusCode != 200 {
+                    fputs("voice_capsule desktop-session auth returned HTTP \(http.statusCode)\n", stderr)
+                }
+            } else if let err = err {
+                fputs("voice_capsule desktop-session auth failed: \(err.localizedDescription)\n", stderr)
             }
             DispatchQueue.main.async {
                 if cookies.isEmpty {
@@ -195,6 +224,14 @@ final class CapsuleAppDelegate: NSObject, NSApplicationDelegate, WKScriptMessage
             }
             return
         }
+        if kind == "openMicSettings" {
+            DispatchQueue.main.async {
+                if let settingsURL = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone") {
+                    NSWorkspace.shared.open(settingsURL)
+                }
+            }
+            return
+        }
         if kind == "resize", !inLoginMode {
             let w = CGFloat((body["width"] as? NSNumber)?.doubleValue ?? Double(self.currentWidth))
             let h = CGFloat((body["height"] as? NSNumber)?.doubleValue ?? Double(self.currentHeight))
@@ -213,9 +250,25 @@ final class CapsuleAppDelegate: NSObject, NSApplicationDelegate, WKScriptMessage
         decisionHandler: @escaping (WKPermissionDecision) -> Void
     ) {
         let host = origin.host.lowercased()
-        if !allowedHost.isEmpty && host == allowedHost && type == .microphone {
+        guard !allowedHost.isEmpty && host == allowedHost && type == .microphone else {
+            decisionHandler(.deny)
+            return
+        }
+        let status = AVCaptureDevice.authorizationStatus(for: .audio)
+        switch status {
+        case .authorized:
             decisionHandler(.grant)
-        } else {
+        case .notDetermined:
+            AVCaptureDevice.requestAccess(for: .audio) { granted in
+                if !granted {
+                    fputs("voice_capsule microphone permission denied during getUserMedia\n", stderr)
+                }
+                DispatchQueue.main.async {
+                    decisionHandler(granted ? .grant : .deny)
+                }
+            }
+        default:
+            fputs("voice_capsule microphone permission denied (status=\(status.rawValue))\n", stderr)
             decisionHandler(.deny)
         }
     }
@@ -234,8 +287,12 @@ final class CapsuleAppDelegate: NSObject, NSApplicationDelegate, WKScriptMessage
                 NSApp.activate(ignoringOtherApps: true)
             } else {
                 panel.hasShadow = false
-                panel.becomesKeyOnlyIfNeeded = true
+                panel.becomesKeyOnlyIfNeeded = false
                 applyFrame(width: 400, height: 78, animated: true)
+                let query = url.query ?? ""
+                if !query.contains("capsule=1") {
+                    loadTargetURL()
+                }
             }
         }
     }
@@ -329,14 +386,32 @@ def compile_macos_voice_capsule_binary(output_path: Path, *, target: str | None 
     output_path = Path(output_path).resolve()
     output_path.parent.mkdir(parents=True, exist_ok=True)
     src = output_path.with_suffix(".swift")
+    info_plist = output_path.with_suffix(".Info.plist")
     src.write_text(_MACOS_SWIFT_VOICE_CAPSULE, encoding="utf-8")
+    info_plist.write_bytes(
+        plistlib.dumps({
+            "CFBundleIdentifier": "com.xiaoyuan.tray",
+            "CFBundleName": "XiaoyuanVoiceCapsule",
+            "NSMicrophoneUsageDescription": "小圆需要访问麦克风以进行屏幕顶部语音对话与电脑操控。",
+        })
+    )
     cmd = [
         swiftc,
         "-O",
         "-framework",
         "AppKit",
         "-framework",
+        "AVFoundation",
+        "-framework",
         "WebKit",
+        "-Xlinker",
+        "-sectcreate",
+        "-Xlinker",
+        "__TEXT",
+        "-Xlinker",
+        "__info_plist",
+        "-Xlinker",
+        str(info_plist),
         str(src),
         "-o",
         str(output_path),
@@ -349,6 +424,7 @@ def compile_macos_voice_capsule_binary(output_path: Path, *, target: str | None 
         return output_path
     finally:
         src.unlink(missing_ok=True)
+        info_plist.unlink(missing_ok=True)
 
 
 def ensure_macos_voice_capsule_binary() -> Path | None:
@@ -422,6 +498,14 @@ class VoiceCapsuleController:
             self._proc = proc
 
         def _watch() -> None:
+            try:
+                if proc.stderr is not None:
+                    for raw_line in proc.stderr:
+                        line = raw_line.strip()
+                        if line:
+                            logger.warning("voice_capsule: %s", line)
+            except Exception:
+                pass
             try:
                 proc.wait()
             except Exception:

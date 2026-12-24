@@ -801,6 +801,13 @@ function assistantInfo(message) {
 }
 window.atoms3rVoiceMessages = {
   realtime() {return savedConfig?.voice_mode === "realtime";},
+  async waitReady(timeoutMs = 5000) {
+    const deadline = Date.now() + timeoutMs;
+    while (!state.loaded && Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 60));
+    }
+    return Boolean(state.loaded);
+  },
   sessionId() { return state.active; },
   bindSession(data) {
     state.active = data.session_id;
@@ -882,9 +889,18 @@ window.atoms3rVoiceMessages = {
     el("chat-scroll").scrollTop = el("chat-scroll").scrollHeight;
   },
   async sendText(text) {
-    const deadline = Date.now() + 2500;
-    while (!state.loaded && Date.now() < deadline) {
-      await new Promise(resolve => setTimeout(resolve, 60));
+    await this.waitReady(3500);
+    if (!state.configured) {
+      window.dispatchEvent(new CustomEvent("atoms3r:text-turn", {
+        detail: { phase: "error", message: text, error: "请先在设置页完成模型配置。" },
+      }));
+      return;
+    }
+    if (state.busy && !STOP_INTENT_RE.test(String(text || "").trim())) {
+      window.dispatchEvent(new CustomEvent("atoms3r:text-turn", {
+        detail: { phase: "error", message: text, error: "当前有对话正在进行，请稍候或先停止。" },
+      }));
+      return;
     }
     return sendMessage(text);
   },

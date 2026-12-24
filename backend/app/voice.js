@@ -38,6 +38,7 @@
   let serverTurn = null;
   let playbackReported = false;
   let pendingRotate = false;
+  let micPermissionError = false;
 
   function notifyServer(path, body, id = generation) {
     return appFetch(path, {
@@ -326,6 +327,7 @@
     serverTurn = null;
     playbackReported = false;
     pendingRotate = false;
+    micPermissionError = false;
     controller = null;
     if (recorder && recorder.state !== "inactive") recorder.stop();
     recorder = null;
@@ -369,7 +371,9 @@
       scroll.scrollTop = scroll.scrollHeight;
     }
     setOrbState("error");
-    setAssistantTranscript(error.message || "语音回答未完成");
+    if (!document.body.classList.contains("voice-capsule") || article) {
+      setAssistantTranscript(error.message || "语音回答未完成");
+    }
     setStage(article ? "本次语音未完成" : (error.message || "麦克风未能启动"));
   }
 
@@ -467,7 +471,12 @@
   }
 
   async function startRealtime(stream,id) {
-    const capture = new AudioContext({sampleRate:16000});
+    let capture;
+    try {
+      capture = new AudioContext({sampleRate:16000});
+    } catch {
+      capture = new AudioContext();
+    }
     const url = new URL(appPath("/api/voice/realtime"),location.href);
     url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
     const sid = window.atoms3rVoiceMessages.sessionId();
@@ -485,7 +494,7 @@
       finish() { if (ready) mic.port.postMessage("finish"); },
     };
     try {
-      await capture.audioWorklet.addModule(appPath("/voice-capture.js"));
+      await capture.audioWorklet.addModule(appPath("/voice-capture.js"), { credentials: "same-origin" });
       await capture.resume();
       if (id !== generation) return;
       source = capture.createMediaStreamSource(stream);
@@ -665,6 +674,11 @@
         }),
       ]);
       if (currentId !== generation || !starting) return;
+      await window.atoms3rVoiceMessages?.waitReady?.(3500);
+      if (currentId !== generation || !starting) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
       micStream = stream;
       if (muted) stream.getAudioTracks().forEach((track) => { track.enabled = false; });
       if (window.atoms3rVoiceMessages.realtime()) {
@@ -689,7 +703,21 @@
       el("voice-record").focus();
     } catch (error) {
       stream?.getTracks().forEach((track) => track.stop());
-      fail(new Error("无法使用麦克风或音频设备，请检查浏览器权限。"), currentId);
+      const errName = String(error?.name || "");
+      const inCapsule = document.body.classList.contains("voice-capsule");
+      console.warn("[voice] startRecording failed:", errName, error?.message || error);
+      const isPermDenied = errName === "NotAllowedError" || errName === "PermissionDeniedError";
+      const isNotFound = errName === "NotFoundError" || errName === "DevicesNotFoundError";
+      let msg = "无法使用麦克风或音频设备，请检查浏览器权限。";
+      if (inCapsule) {
+        if (isPermDenied) msg = "未获得麦克风权限，点击打开系统设置";
+        else if (isNotFound) msg = "未检测到可用麦克风设备";
+        else msg = "无法启动麦克风，请检查系统麦克风权限";
+      }
+      fail(new Error(msg), currentId);
+      if (inCapsule && (isPermDenied || !isNotFound)) {
+        micPermissionError = true;
+      }
     }
   }
 
@@ -1066,6 +1094,11 @@
         sdSubPill = document.createElement("div");
         sdSubPill.className = "sd-sub-pill";
         sdSubPill.hidden = true;
+        sdSubPill.addEventListener("click", () => {
+          if (orbState === "error" && micPermissionError) {
+            postCapsule({ type: "openMicSettings" });
+          }
+        });
         sdSubText = document.createElement("span");
         sdSubText.className = "sd-sub-text";
         sdSubPill.append(sdSubText);
@@ -1218,6 +1251,7 @@
           if (showSub) {
             sdSubText.textContent = stageRaw;
             sdSubText.classList.toggle("is-shimmer", orbState === "thinking" || orbState === "connecting");
+            sdSubPill.style.cursor = (orbState === "error" && micPermissionError) ? "pointer" : "";
             if (wasHidden) triggerBubblePop(sdSubPill);
           }
         }
@@ -1330,6 +1364,8 @@
         if (autoTried || !voiceMode || recording || starting || resetting) return;
         autoTried = true;
         try {
+          await window.atoms3rVoiceMessages?.waitReady?.(4000);
+          if (!voiceMode || recording || starting || resetting) return;
           if (wantCapsule) {
             await startRecording();
             return;
