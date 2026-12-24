@@ -32,11 +32,12 @@ from pathlib import Path
 import platform
 import plistlib
 import re
+import shutil
 import socket
 import subprocess
 import threading
 from typing import Any
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 import webbrowser
 
 from desktop_node.platform_base import register_sensitive_path
@@ -417,6 +418,91 @@ def _send_system_notification(title: str, message: str, icon=None) -> None:
             pass
 
 
+def build_voice_launch_url(web_url: str, *, autostart: bool = True) -> str:
+    """Append voice-mode launch query params while preserving existing URL parts."""
+    base = (web_url or DEFAULT_WEB_URL).strip() or DEFAULT_WEB_URL
+    parts = urlsplit(base)
+    params = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if k not in {"mode", "autostart"}]
+    params.append(("mode", "voice"))
+    if autostart:
+        params.append(("autostart", "1"))
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(params), parts.fragment))
+
+
+def _find_app_mode_browser(sys_name: str | None = None) -> str | None:
+    """Locate an installed Chromium-family browser supporting `--app=` standalone windows."""
+    os_name = (sys_name or platform.system()).lower()
+    candidates: list[Path] = []
+    if os_name == "darwin":
+        app_dirs = [Path("/Applications"), Path.home() / "Applications"]
+        bundles = (
+            ("Google Chrome.app", "Google Chrome"),
+            ("Microsoft Edge.app", "Microsoft Edge"),
+            ("Brave Browser.app", "Brave Browser"),
+            ("Chromium.app", "Chromium"),
+        )
+        for root in app_dirs:
+            for bundle_name, exe_name in bundles:
+                candidates.append(root / bundle_name / "Contents" / "MacOS" / exe_name)
+    elif os_name == "windows":
+        for exe in ("msedge.exe", "chrome.exe", "brave.exe"):
+            found = shutil.which(exe)
+            if found:
+                return found
+        roots = [
+            Path(os.environ.get("PROGRAMFILES", r"C:\Program Files")),
+            Path(os.environ.get("PROGRAMFILES(X86)", r"C:\Program Files (x86)")),
+            Path(os.environ.get("LOCALAPPDATA", "")),
+        ]
+        rel_paths = (
+            Path("Microsoft") / "Edge" / "Application" / "msedge.exe",
+            Path("Google") / "Chrome" / "Application" / "chrome.exe",
+            Path("BraveSoftware") / "Brave-Browser" / "Application" / "brave.exe",
+        )
+        for root in roots:
+            if not str(root).strip():
+                continue
+            for rel in rel_paths:
+                candidates.append(root / rel)
+    else:
+        for exe in ("google-chrome", "microsoft-edge", "chromium", "chromium-browser", "brave-browser"):
+            found = shutil.which(exe)
+            if found:
+                return found
+    for path in candidates:
+        try:
+            if path.is_file():
+                return str(path)
+        except OSError:
+            continue
+    return None
+
+
+def open_voice_app_window(web_url: str, *, window_size: tuple[int, int] = (460, 720)) -> bool:
+    """Launch Xiaoyuan voice mode in a borderless standalone browser app window; falls back to default browser."""
+    target_url = build_voice_launch_url(web_url, autostart=True)
+    browser = _find_app_mode_browser()
+    if browser:
+        width, height = int(window_size[0]), int(window_size[1])
+        cmd = [browser, f"--app={target_url}", f"--window-size={width},{height}"]
+        popen_kwargs: dict[str, Any] = {
+            "stdin": subprocess.DEVNULL,
+            "stdout": subprocess.DEVNULL,
+            "stderr": subprocess.DEVNULL,
+        }
+        if platform.system().lower() == "windows":
+            popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+        else:
+            popen_kwargs["start_new_session"] = True
+        try:
+            subprocess.Popen(cmd, **popen_kwargs)
+            return True
+        except OSError as err:
+            logger.warning("Failed to launch app-mode voice window via %s: %s", browser, err)
+    webbrowser.open(target_url)
+    return False
+
+
 class TrayCompanion:
     """Runs DesktopNodeController in a background thread controlled by a minimal tray menu."""
 
@@ -559,6 +645,11 @@ class TrayCompanion:
             url = self._cfg.get("web_url") or DEFAULT_WEB_URL
         webbrowser.open(url)
 
+    def open_voice(self, *_args) -> None:
+        with self._lock:
+            url = self._cfg.get("web_url") or DEFAULT_WEB_URL
+        open_voice_app_window(url)
+
     def toggle_pause(self, *_args) -> None:
         with self._lock:
             ctrl = self._controller
@@ -656,15 +747,7 @@ class TrayCompanion:
         import pystray
 
         image = _load_tray_image()
-        menu = pystray.Menu(
-            pystray.MenuItem(lambda _item: self.status_text(), None, enabled=False),
-            pystray.Menu.SEPARATOR,
-            pystray.MenuItem("打开小圆网页", self.open_web, default=True),
-            pystray.MenuItem(
-                lambda _item: "继续操控" if self._is_paused() else "暂停操控",
-                self.toggle_pause,
-                enabled=lambda _item: self._is_paired(),  # type: ignore[arg-type]
-            ),
+        settings_menu = pystray.Menu(
             pystray.MenuItem(
                 lambda _item: "切换为自动护栏" if self._current_mode() == "confirm" else "切换为逐次确认",
                 self.toggle_control_mode,
@@ -684,6 +767,18 @@ class TrayCompanion:
                 self.toggle_autostart,
                 checked=lambda _item: self._autostart,
             ),
+        )
+        menu = pystray.Menu(
+            pystray.MenuItem(lambda _item: self.status_text(), None, enabled=False),
+            pystray.Menu.SEPARATOR,
+            pystray.MenuItem("开始语音对话", self.open_voice, default=True),
+            pystray.MenuItem("打开小圆网页", self.open_web),
+            pystray.MenuItem(
+                lambda _item: "继续操控" if self._is_paused() else "暂停操控",
+                self.toggle_pause,
+                enabled=lambda _item: self._is_paired(),  # type: ignore[arg-type]
+            ),
+            pystray.MenuItem("设置", settings_menu),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("退出", self.quit),
         )

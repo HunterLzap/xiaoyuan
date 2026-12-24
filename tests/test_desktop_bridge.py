@@ -4190,3 +4190,34 @@ def test_v020_closure_micro_combo_batch_fast_path_summaries_and_hud_timeout(tmp_
     hud = ScreenOverlayHUD(enabled=True, native_hud=_TimeoutNativeHud())  # type: ignore[arg-type]
     with pytest.raises(RuntimeError, match="hud_hide_timeout"):
         hud.suspend_for_capture()
+
+
+def test_tray_voice_app_window_launch_and_fallback(monkeypatch):
+    """Tray '开始语音对话' builds clean voice URL and launches borderless --app window with browser fallback."""
+    from desktop_node import tray
+
+    assert tray.build_voice_launch_url("https://ryan406.online/xiaoyuan/") == (
+        "https://ryan406.online/xiaoyuan/?mode=voice&autostart=1"
+    )
+    assert tray.build_voice_launch_url("https://ryan406.online/xiaoyuan/?foo=1&mode=text") == (
+        "https://ryan406.online/xiaoyuan/?foo=1&mode=voice&autostart=1"
+    )
+
+    launched: list[list[str]] = []
+    fallback_urls: list[str] = []
+
+    monkeypatch.setattr(tray, "_find_app_mode_browser", lambda: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+    monkeypatch.setattr(tray.subprocess, "Popen", lambda cmd, **_kw: launched.append(list(cmd)))
+    monkeypatch.setattr(tray.webbrowser, "open", lambda url: fallback_urls.append(url))
+
+    assert tray.open_voice_app_window("https://ryan406.online/xiaoyuan/") is True
+    assert len(launched) == 1
+    assert launched[0][0].endswith("Google Chrome")
+    assert launched[0][1] == "--app=https://ryan406.online/xiaoyuan/?mode=voice&autostart=1"
+    assert launched[0][2] == "--window-size=460,720"
+    assert fallback_urls == []
+
+    # Fallback to default browser when no Chromium app-mode browser is installed.
+    monkeypatch.setattr(tray, "_find_app_mode_browser", lambda: None)
+    assert tray.open_voice_app_window("https://ryan406.online/xiaoyuan/") is False
+    assert fallback_urls == ["https://ryan406.online/xiaoyuan/?mode=voice&autostart=1"]

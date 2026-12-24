@@ -886,4 +886,35 @@
     observer.observe(chatView, { attributes: true, attributeFilter: ["hidden"] });
     panel.hidden = true;
   }
+
+  const launchParams = new URLSearchParams(window.location.search || "");
+  if (launchParams.get("mode") === "voice") {
+    const wantAutostart = launchParams.get("autostart") === "1";
+    try {
+      launchParams.delete("mode");
+      launchParams.delete("autostart");
+      const nextQuery = launchParams.toString();
+      const cleanUrl = `${window.location.pathname}${nextQuery ? `?${nextQuery}` : ""}${window.location.hash || ""}`;
+      window.history.replaceState(null, "", cleanUrl);
+    } catch {}
+    setMode(true);
+    if (wantAutostart) {
+      let autoTried = false;
+      const tryAutoStart = async () => {
+        if (autoTried || !voiceMode || recording || starting || resetting) return;
+        autoTried = true;
+        try {
+          if (!navigator.permissions?.query) return;
+          const perm = await navigator.permissions.query({ name: "microphone" });
+          if (perm.state === "granted" && voiceMode && !recording && !starting && !resetting) {
+            await startRecording();
+          }
+        } catch {}
+      };
+      window.addEventListener("atoms3r:chat-rendered", () => {
+        setTimeout(() => { tryAutoStart(); }, 80);
+      }, { once: true });
+      setTimeout(() => { tryAutoStart(); }, 700);
+    }
+  }
 })();
