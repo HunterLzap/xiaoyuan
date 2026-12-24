@@ -134,6 +134,7 @@ def _is_benign_upstream_error(event: dict) -> bool:
         or "cancellation failed" in msg
         or "manual response is already in progress" in msg
         or "already has an active response" in msg
+        or "while another response is in progress" in msg
     )
 
 
@@ -386,6 +387,12 @@ class RealtimeTurn:
             "type": "message", "role": "user",
             "content": [{"type": "input_text", "text": note}],
         })
+        if self.active_response:
+            self.ignore_responses.add(self.active_response)
+            self.active_response = None
+            with suppress(ConnectionClosed, OSError, RuntimeError):
+                await self.send("response.cancel")
+            await asyncio.sleep(0.08)
         self.tool_context.mark_sent([call["call_id"] for call in self.tool_context.calls])
         self.reply = ""
         self.response_done = False
