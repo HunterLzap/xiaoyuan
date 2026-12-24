@@ -1171,10 +1171,9 @@ async def run_preconfirmed_desktop_step(tool_context, messages: list[dict]) -> b
         or tool_name not in (getattr(tool_context, "allowed", None) or set())
     ):
         return False
+    # Keep original raw_args untouched so `_args_digest` matches `state.confirmed_digest` inside
+    # `ToolGateway.authorize_desktop_action`; `execute_conversational` binds `confirmed_node_id` after auth.
     exec_args = dict(raw_args)
-    bound_node_id = str(confirmed.get("node_id") or "").strip()
-    if bound_node_id and not exec_args.get("node_id"):
-        exec_args["node_id"] = bound_node_id
     args_json = json.dumps(exec_args, ensure_ascii=False)
     call_id = f"confirmed_{tool_context.turn_id.hex[:12]}"
     output = await tool_context.execute(tool_name, args_json, call_id)

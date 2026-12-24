@@ -133,21 +133,35 @@
   function setVoiceTitle() {
     el("voice-session-title").textContent = (el("view-title").textContent || "当前对话").trim();
   }
+  function triggerBubblePop(line) {
+    if (!line) return;
+    line.classList.remove("bubble-pop");
+    void line.offsetWidth;
+    line.classList.add("bubble-pop");
+  }
   function clearTranscript() {
-    el("voice-current-user").hidden = true;
-    el("voice-current-user").textContent = "";
-    el("voice-current-assistant").hidden = true;
-    el("voice-current-assistant").textContent = "";
+    const userLine = el("voice-current-user");
+    const assistantLine = el("voice-current-assistant");
+    userLine.hidden = true;
+    userLine.textContent = "";
+    userLine.classList.remove("bubble-pop");
+    assistantLine.hidden = true;
+    assistantLine.textContent = "";
+    assistantLine.classList.remove("bubble-pop");
   }
   function setUserTranscript(text) {
     const line = el("voice-current-user");
+    const changed = line.hidden || line.textContent !== text;
     line.textContent = text;
     line.hidden = false;
+    if (changed && text) triggerBubblePop(line);
   }
   function setAssistantTranscript(text) {
     const line = el("voice-current-assistant");
+    const wasHidden = line.hidden || !line.textContent;
     line.textContent = text;
     line.hidden = false;
+    if (wasHidden && text) triggerBubblePop(line);
     const area = line.parentElement;
     area.scrollTop = area.scrollHeight;
   }
@@ -890,9 +904,14 @@
   const launchParams = new URLSearchParams(window.location.search || "");
   if (launchParams.get("mode") === "voice") {
     const wantAutostart = launchParams.get("autostart") === "1";
+    const wantMini = launchParams.get("mini") === "1";
+    if (wantMini) {
+      document.body.classList.add("voice-mini");
+    }
     try {
       launchParams.delete("mode");
       launchParams.delete("autostart");
+      launchParams.delete("mini");
       const nextQuery = launchParams.toString();
       const cleanUrl = `${window.location.pathname}${nextQuery ? `?${nextQuery}` : ""}${window.location.hash || ""}`;
       window.history.replaceState(null, "", cleanUrl);

@@ -134,18 +134,28 @@ def _run_tk_hud_loop(
             bubble_win.tk.call("::tk::unsupported::MacWindowStyle", "style", bubble_win._w, "help", "noActivates")
         except Exception:
             pass
-    bubble_win.configure(bg=border_col)
+    bubble_win.configure(bg="#D4D4D8")
 
-    bubble_inner = tk.Frame(bubble_win, bg=bg_pill, padx=12, pady=10)
-    bubble_inner.pack(padx=1, pady=1)
+    bubble_shell = tk.Frame(bubble_win, bg=bg_pill)
+    bubble_shell.pack(padx=1, pady=1, fill="both", expand=True)
+
+    accent_strip = tk.Frame(bubble_shell, bg=ink_col, width=3)
+    accent_strip.pack(side="left", fill="y")
+
+    bubble_inner = tk.Frame(bubble_shell, bg=bg_pill, padx=15, pady=12)
+    bubble_inner.pack(side="left", fill="both", expand=True)
+
+    bubble_font_family = "Segoe UI" if sys.platform == "win32" else "PingFang SC"
+    bubble_font_size = 11 if sys.platform == "win32" else 13
+    btn_font_size = 10 if sys.platform == "win32" else 12
 
     bubble_label = tk.Label(
         bubble_inner,
         text="",
         bg=bg_pill,
         fg=ink_col,
-        font=("Segoe UI" if sys.platform == "win32" else "PingFang SC", 10),
-        wraplength=286,
+        font=(bubble_font_family, bubble_font_size),
+        wraplength=340,
         justify="left",
         anchor="w",
     )
@@ -154,6 +164,11 @@ def _run_tk_hud_loop(
     btn_row = tk.Frame(bubble_inner, bg=bg_pill, pady=0)
     active_approval_id = [""]
     bubble_hide_after_id: list[str | None] = [None]
+    bubble_anim_after_id: list[str | None] = [None]
+    icon_pulse_after_id: list[str | None] = [None]
+    icon_pulse_state = [False]
+    icon_visible = [False]
+    icon_tone = ["active"]
 
     def _report_rect(aid: str, rect: tuple[int, int, int, int] | None) -> None:
         if callable(on_bubble_rect):
@@ -170,15 +185,50 @@ def _run_tk_hud_loop(
                 pass
             bubble_hide_after_id[0] = None
 
+    def _cancel_bubble_anim() -> None:
+        if bubble_anim_after_id[0] is not None:
+            try:
+                root.after_cancel(bubble_anim_after_id[0])
+            except Exception:
+                pass
+            bubble_anim_after_id[0] = None
+
+    def _cancel_icon_pulse() -> None:
+        if icon_pulse_after_id[0] is not None:
+            try:
+                root.after_cancel(icon_pulse_after_id[0])
+            except Exception:
+                pass
+            icon_pulse_after_id[0] = None
+
+    def _step_icon_pulse() -> None:
+        icon_pulse_after_id[0] = None
+        if not icon_visible[0] or icon_tone[0] == "paused":
+            pill.coords(status_dot, 29, 28, 36, 35)
+            return
+        icon_pulse_state[0] = not icon_pulse_state[0]
+        if icon_pulse_state[0]:
+            pill.coords(status_dot, 28.2, 27.2, 36.8, 35.8)
+        else:
+            pill.coords(status_dot, 29.3, 28.3, 35.7, 34.7)
+        icon_pulse_after_id[0] = root.after(680, _step_icon_pulse)
+
     def _hide_bubble() -> None:
         _cancel_bubble_timer()
+        _cancel_bubble_anim()
         active_approval_id[0] = ""
         btn_row.pack_forget()
+        try:
+            bubble_win.attributes("-alpha", 1.0)
+        except Exception:
+            pass
         bubble_win.withdraw()
         _report_rect("", None)
 
     def _hide_all(seq: int | None = None) -> None:
         _hide_bubble()
+        icon_visible[0] = False
+        _cancel_icon_pulse()
         root.withdraw()
         try:
             root.update_idletasks()
@@ -209,9 +259,9 @@ def _run_tk_hud_loop(
         activebackground="#27272A",
         activeforeground="#FFFFFF",
         relief="flat",
-        padx=12,
-        pady=3,
-        font=("Segoe UI" if sys.platform == "win32" else "PingFang SC", 9, "bold"),
+        padx=14,
+        pady=5,
+        font=(bubble_font_family, btn_font_size, "bold"),
         cursor="hand2",
     )
     deny_btn = tk.Button(
@@ -223,9 +273,9 @@ def _run_tk_hud_loop(
         activebackground="#E4E4E7",
         activeforeground=ink_col,
         relief="flat",
-        padx=12,
-        pady=3,
-        font=("Segoe UI" if sys.platform == "win32" else "PingFang SC", 9),
+        padx=14,
+        pady=5,
+        font=(bubble_font_family, btn_font_size),
         cursor="hand2",
     )
     approve_btn.pack(side="left", padx=(0, 8))
@@ -239,44 +289,79 @@ def _run_tk_hud_loop(
         return x, y
 
     def _show_icon(tone: str = "active") -> None:
+        icon_tone[0] = tone
         dot_color = paused_col if tone == "paused" else amber_col
         pill.itemconfig(status_dot, fill=dot_color)
         _position_icon()
         root.deiconify()
+        icon_visible[0] = True
         if sys.platform == "win32":
             ok = _apply_windows_overlay_flags(root)
             if callable(on_display_affinity):
                 on_display_affinity(ok)
+        _cancel_icon_pulse()
+        if tone != "paused":
+            icon_pulse_after_id[0] = root.after(220, _step_icon_pulse)
+        else:
+            pill.coords(status_dot, 29, 28, 36, 35)
+
+    def _animate_bubble_in(bw: int, bh: int, bx: int, by: int) -> None:
+        """Spring slide-down + fade-in so every confirmation/reply bubble feels alive and unmissable."""
+        _cancel_bubble_anim()
+        offsets = (-12, -8, -4, -1, 2, 1, 0)
+        alphas = (0.2, 0.45, 0.68, 0.86, 0.96, 1.0, 1.0)
+
+        def _step(idx: int) -> None:
+            bubble_anim_after_id[0] = None
+            if idx >= len(offsets):
+                return
+            try:
+                bubble_win.geometry(f"{bw}x{bh}+{bx}+{by + offsets[idx]}")
+                bubble_win.attributes("-alpha", alphas[idx])
+            except Exception:
+                return
+            if idx + 1 < len(offsets):
+                bubble_anim_after_id[0] = root.after(22, lambda: _step(idx + 1))
+
+        _step(0)
 
     def _show_bubble(kind: str, text: str, approval_id: str, ttl_ms: int) -> None:
         _cancel_bubble_timer()
+        _cancel_bubble_anim()
         _show_icon("active")
-        bubble_label.config(text=(text or "").strip()[:280])
+        bubble_label.config(text=(text or "").strip()[:320])
         is_confirm = kind == "confirm" and bool(approval_id)
+        accent_strip.config(bg=amber_col if is_confirm else ink_col)
         if is_confirm:
             active_approval_id[0] = approval_id
-            btn_row.pack(anchor="e", pady=(8, 0))
+            btn_row.pack(anchor="e", pady=(10, 0))
         else:
             active_approval_id[0] = ""
             btn_row.pack_forget()
         bubble_win.update_idletasks()
-        bw = min(320, max(160, bubble_win.winfo_reqwidth()))
-        bh = max(40, bubble_win.winfo_reqheight())
+        bw = min(388, max(210, bubble_win.winfo_reqwidth()))
+        bh = max(48, bubble_win.winfo_reqheight())
         sw = root.winfo_screenwidth()
         bx = max(8, (sw - bw) // 2)
-        by = 10 + icon_size + 8
-        bubble_win.geometry(f"{bw}x{bh}+{bx}+{by}")
+        by = 10 + icon_size + 10
+        bubble_win.geometry(f"{bw}x{bh}+{bx}+{by - 12}")
+        try:
+            bubble_win.attributes("-alpha", 0.2)
+        except Exception:
+            pass
         bubble_win.deiconify()
         if sys.platform == "win32":
             ok = _apply_windows_overlay_flags(bubble_win)
             if callable(on_display_affinity):
                 on_display_affinity(ok)
+        # Always report the final settled rectangle immediately for self-approval click protection.
         if is_confirm:
             _report_rect(approval_id, (bx, by, bx + bw, by + bh))
         else:
             _report_rect("", None)
-            delay = max(1500, min(int(ttl_ms or 5500), 30000))
+            delay = max(2000, min(int(ttl_ms or 6500), 30000))
             bubble_hide_after_id[0] = root.after(delay, _hide_all)
+        _animate_bubble_in(bw, bh, bx, by)
 
     def _poll_queue() -> None:
         try:

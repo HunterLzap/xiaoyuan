@@ -418,15 +418,44 @@ def _send_system_notification(title: str, message: str, icon=None) -> None:
             pass
 
 
-def build_voice_launch_url(web_url: str, *, autostart: bool = True) -> str:
+def build_voice_launch_url(web_url: str, *, autostart: bool = True, mini: bool = True) -> str:
     """Append voice-mode launch query params while preserving existing URL parts."""
     base = (web_url or DEFAULT_WEB_URL).strip() or DEFAULT_WEB_URL
     parts = urlsplit(base)
-    params = [(k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if k not in {"mode", "autostart"}]
+    params = [
+        (k, v)
+        for k, v in parse_qsl(parts.query, keep_blank_values=True)
+        if k not in {"mode", "autostart", "mini"}
+    ]
     params.append(("mode", "voice"))
+    if mini:
+        params.append(("mini", "1"))
     if autostart:
         params.append(("autostart", "1"))
     return urlunsplit((parts.scheme, parts.netloc, parts.path, urlencode(params), parts.fragment))
+
+
+def _primary_screen_width() -> int:
+    """Best-effort primary screen width in logical pixels for top-center capsule placement."""
+    os_name = platform.system().lower()
+    try:
+        if os_name == "darwin":
+            import AppKit  # type: ignore[import-not-found]
+
+            ns_screen = getattr(AppKit, "NSScreen", None)
+            screen = ns_screen.mainScreen() if ns_screen is not None else None
+            if screen is not None:
+                return max(640, int(screen.frame().size.width))
+        elif os_name == "windows":
+            import ctypes
+
+            windll = getattr(ctypes, "windll", None)
+            w = int(windll.user32.GetSystemMetrics(0)) if windll is not None else 0
+            if w > 0:
+                return w
+    except Exception:
+        pass
+    return 1440
 
 
 def _find_app_mode_browser(sys_name: str | None = None) -> str | None:
@@ -478,13 +507,20 @@ def _find_app_mode_browser(sys_name: str | None = None) -> str | None:
     return None
 
 
-def open_voice_app_window(web_url: str, *, window_size: tuple[int, int] = (460, 720)) -> bool:
-    """Launch Xiaoyuan voice mode in a borderless standalone browser app window; falls back to default browser."""
-    target_url = build_voice_launch_url(web_url, autostart=True)
+def open_voice_app_window(web_url: str, *, window_size: tuple[int, int] = (400, 220)) -> bool:
+    """Launch Xiaoyuan top-center mini voice capsule in a standalone browser app window; falls back to default browser."""
+    target_url = build_voice_launch_url(web_url, autostart=True, mini=True)
     browser = _find_app_mode_browser()
     if browser:
         width, height = int(window_size[0]), int(window_size[1])
-        cmd = [browser, f"--app={target_url}", f"--window-size={width},{height}"]
+        pos_x = max(16, (_primary_screen_width() - width) // 2)
+        pos_y = 32
+        cmd = [
+            browser,
+            f"--app={target_url}",
+            f"--window-size={width},{height}",
+            f"--window-position={pos_x},{pos_y}",
+        ]
         popen_kwargs: dict[str, Any] = {
             "stdin": subprocess.DEVNULL,
             "stdout": subprocess.DEVNULL,

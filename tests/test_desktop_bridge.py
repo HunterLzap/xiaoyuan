@@ -4193,31 +4193,88 @@ def test_v020_closure_micro_combo_batch_fast_path_summaries_and_hud_timeout(tmp_
 
 
 def test_tray_voice_app_window_launch_and_fallback(monkeypatch):
-    """Tray '开始语音对话' builds clean voice URL and launches borderless --app window with browser fallback."""
+    """Tray '开始语音对话' builds clean mini voice URL and launches top-center --app capsule with browser fallback."""
     from desktop_node import tray
 
     assert tray.build_voice_launch_url("https://ryan406.online/xiaoyuan/") == (
-        "https://ryan406.online/xiaoyuan/?mode=voice&autostart=1"
+        "https://ryan406.online/xiaoyuan/?mode=voice&mini=1&autostart=1"
     )
-    assert tray.build_voice_launch_url("https://ryan406.online/xiaoyuan/?foo=1&mode=text") == (
-        "https://ryan406.online/xiaoyuan/?foo=1&mode=voice&autostart=1"
+    assert tray.build_voice_launch_url("https://ryan406.online/xiaoyuan/?foo=1&mode=text&mini=0") == (
+        "https://ryan406.online/xiaoyuan/?foo=1&mode=voice&mini=1&autostart=1"
     )
 
     launched: list[list[str]] = []
     fallback_urls: list[str] = []
 
     monkeypatch.setattr(tray, "_find_app_mode_browser", lambda: "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+    monkeypatch.setattr(tray, "_primary_screen_width", lambda: 1600)
     monkeypatch.setattr(tray.subprocess, "Popen", lambda cmd, **_kw: launched.append(list(cmd)))
     monkeypatch.setattr(tray.webbrowser, "open", lambda url: fallback_urls.append(url))
 
     assert tray.open_voice_app_window("https://ryan406.online/xiaoyuan/") is True
     assert len(launched) == 1
     assert launched[0][0].endswith("Google Chrome")
-    assert launched[0][1] == "--app=https://ryan406.online/xiaoyuan/?mode=voice&autostart=1"
-    assert launched[0][2] == "--window-size=460,720"
+    assert launched[0][1] == "--app=https://ryan406.online/xiaoyuan/?mode=voice&mini=1&autostart=1"
+    assert launched[0][2] == "--window-size=400,220"
+    assert launched[0][3] == "--window-position=600,32"
     assert fallback_urls == []
 
     # Fallback to default browser when no Chromium app-mode browser is installed.
     monkeypatch.setattr(tray, "_find_app_mode_browser", lambda: None)
     assert tray.open_voice_app_window("https://ryan406.online/xiaoyuan/") is False
-    assert fallback_urls == ["https://ryan406.online/xiaoyuan/?mode=voice&autostart=1"]
+    assert fallback_urls == ["https://ryan406.online/xiaoyuan/?mode=voice&mini=1&autostart=1"]
+
+
+def test_voice_spoken_allow_executes_preconfirmed_desktop_step_without_digest_mismatch():
+    """Spoken '允许'/'允许本次' must match confirmed_digest and execute on the original bound node."""
+    from backend.app.tool_dialogue import TurnTools, run_preconfirmed_desktop_step
+    from backend.app.tool_gateway import ToolGateway
+    from backend.app.tools import ToolRegistry, ToolSpec
+
+    executed_calls: list[dict] = []
+
+    class _FakeOpenTool:
+        def __init__(self):
+            self.spec = ToolSpec(
+                name="desktop_open",
+                description="open app",
+                permission="write",
+                parameters={
+                    "type": "object",
+                    "properties": {"target": {"type": "string"}, "node_id": {"type": "string"}},
+                },
+            )
+
+        async def run(self, arguments: dict, trace: dict | None = None):
+            executed_calls.append(dict(arguments))
+            return {"ok": True, "opened": arguments.get("target"), "node_id": arguments.get("node_id")}
+
+    gateway = ToolGateway(
+        desktop_mode_getter=lambda _nid=None: "confirm",
+        desktop_context_getter=lambda **_kw: {"node_id": "mac-bound-1", "connection_generation": 7},
+    )
+    registry = ToolRegistry([_FakeOpenTool()])
+
+    async def _run():
+        for spoken in ("允许", "允许本次", "确认"):
+            executed_calls.clear()
+            sid = uuid4()
+            tid1 = uuid4()
+            # Turn 1: model asks to open Feishu WITHOUT explicit node_id -> requires confirmation.
+            ctx1 = TurnTools(registry, None, (), sid, tid1, "web_voice", "帮我打开飞书", tool_gateway=gateway)
+            out1 = await ctx1.execute("desktop_open", json.dumps({"target": "Feishu"}), "c1")
+            assert out1.get("error") == "confirmation_required"
+            assert ctx1.pending_approval is not None
+            assert ctx1.pending_approval["canonical_node_id"] == "mac-bound-1"
+
+            # Turn 2: user speaks '允许' / '允许本次' / '确认'.
+            tid2 = uuid4()
+            ctx2 = TurnTools(registry, None, (), sid, tid2, "web_voice", spoken, tool_gateway=gateway)
+            ctx2.begin_order_turn(spoken, [])
+            messages: list[dict] = []
+            ran = await run_preconfirmed_desktop_step(ctx2, messages)
+            assert ran is True, f"spoken={spoken!r} should run preconfirmed desktop step"
+            assert executed_calls == [{"target": "Feishu", "node_id": "mac-bound-1"}]
+            assert ctx2.pending_approval is None
+
+    asyncio.run(_run())
