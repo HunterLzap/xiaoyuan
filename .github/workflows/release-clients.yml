@@ -32,12 +32,12 @@ on:
       macos_runner:
         description: "macOS Apple Silicon runner pool (switch if one pool is congested)"
         required: false
-        default: "macos-15"
+        default: "macos-latest"
         type: choice
         options:
+          - macos-latest
           - macos-15
           - macos-14
-          - macos-latest
 
 env:
   RELEASE_BASE_URL: ${{ vars.RELEASE_BASE_URL || 'https://ryan406.online/xiaoyuan' }}
@@ -45,7 +45,7 @@ env:
 jobs:
   build-macos:
     if: github.event_name == 'push' || inputs.platforms == 'all' || inputs.platforms == 'macos'
-    runs-on: ${{ inputs.macos_runner || 'macos-15' }}
+    runs-on: ${{ inputs.macos_runner || 'macos-latest' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -67,8 +67,7 @@ jobs:
         shell: bash
         run: |
           python desktop_node/build_tray.py --version "${{ steps.meta.outputs.version }}" --out-dir dist_release
-      - name: Retain artifact (dry-run mode)
-        if: github.event_name == 'workflow_dispatch' && inputs.upload == false
+      - name: Retain artifact
         uses: actions/upload-artifact@v4
         with:
           name: xiaoyuan-${{ steps.meta.outputs.version }}-macos-arm64
