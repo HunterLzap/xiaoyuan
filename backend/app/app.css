@@ -875,11 +875,47 @@ body.voice-capsule .sd-approval-btn.deny:hover:not(:disabled) { background:rgba(
 
 /* 3. Floating Dialogue Bubbles directly beneath capsule */
 body.voice-capsule .voice-transcript {
-  width:min(360px, 100%);
-  max-height:176px;
+  width:min(368px, 100%);
+  max-height:210px;
   margin:0;
-  padding:0 2px;
+  padding:2px 6px 4px 2px;
   gap:7px;
+  overflow-y:auto;
+  overflow-x:hidden;
+  overscroll-behavior:contain;
+  scrollbar-gutter:stable;
+  scrollbar-width:thin;
+  scrollbar-color:transparent transparent;
+}
+body.voice-capsule .voice-transcript:hover {
+  scrollbar-color:rgba(15, 23, 42, .26) transparent;
+}
+body.voice-capsule .voice-transcript::-webkit-scrollbar {
+  width:5px;
+}
+body.voice-capsule .voice-transcript::-webkit-scrollbar-track {
+  background:transparent;
+}
+body.voice-capsule .voice-transcript::-webkit-scrollbar-thumb {
+  background:transparent;
+  border-radius:999px;
+}
+body.voice-capsule .voice-transcript:hover::-webkit-scrollbar-thumb {
+  background:rgba(15, 23, 42, .24);
+}
+body.voice-capsule .voice-transcript:hover::-webkit-scrollbar-thumb:hover {
+  background:rgba(15, 23, 42, .42);
+}
+body.voice-capsule .sd-history {
+  display:flex;
+  flex-direction:column;
+  gap:7px;
+  width:100%;
+}
+body.voice-capsule .sd-history:empty { display:none; }
+body.voice-capsule .sd-history .voice-user-line,
+body.voice-capsule .sd-history .voice-assistant-line {
+  opacity:.92;
 }
 body.voice-capsule .voice-transcript:not(:has(p:not([hidden]))) { display:none; }
 body.voice-capsule .voice-user-line {

@@ -809,6 +809,14 @@ window.atoms3rVoiceMessages = {
     return Boolean(state.loaded);
   },
   sessionId() { return state.active; },
+  history() {
+    const msgs = state.detail?.messages;
+    if (!Array.isArray(msgs)) return [];
+    return msgs
+      .filter((m) => (m?.role === "user" || m?.role === "assistant") && String(m?.content || "").trim())
+      .slice(-30)
+      .map((m) => ({ role: m.role, content: String(m.content).trim() }));
+  },
   bindSession(data) {
     state.active = data.session_id;
     remember("atoms3r.active", data.session_id);

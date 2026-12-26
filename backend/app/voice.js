@@ -39,6 +39,9 @@
   let playbackReported = false;
   let pendingRotate = false;
   let micPermissionError = false;
+  let capsuleArchiveTurn = null;
+  let capsuleHydrateHistory = null;
+  let transcriptAutoFollow = true;
 
   function notifyServer(path, body, id = generation) {
     return appFetch(path, {
@@ -140,7 +143,10 @@
     void line.offsetWidth;
     line.classList.add("bubble-pop");
   }
-  function clearTranscript() {
+  function clearTranscript(options = {}) {
+    if (options?.archive && typeof capsuleArchiveTurn === "function") {
+      capsuleArchiveTurn();
+    }
     const userLine = el("voice-current-user");
     const assistantLine = el("voice-current-assistant");
     userLine.hidden = true;
@@ -150,12 +156,25 @@
     assistantLine.textContent = "";
     assistantLine.classList.remove("bubble-pop");
   }
+  function scrollTranscriptToBottom(force = false) {
+    const line = el("voice-current-assistant") || el("voice-current-user");
+    const area = line?.parentElement;
+    if (!area) return;
+    if (force || transcriptAutoFollow) {
+      area.scrollTop = area.scrollHeight;
+    }
+  }
   function setUserTranscript(text) {
+    if (typeof capsuleHydrateHistory === "function") capsuleHydrateHistory();
     const line = el("voice-current-user");
     const changed = line.hidden || line.textContent !== text;
     line.textContent = text;
     line.hidden = false;
-    if (changed && text) triggerBubblePop(line);
+    if (changed && text) {
+      triggerBubblePop(line);
+      transcriptAutoFollow = true;
+    }
+    scrollTranscriptToBottom(true);
   }
   function setAssistantTranscript(text) {
     const line = el("voice-current-assistant");
@@ -163,8 +182,7 @@
     line.textContent = text;
     line.hidden = false;
     if (wasHidden && text) triggerBubblePop(line);
-    const area = line.parentElement;
-    area.scrollTop = area.scrollHeight;
+    scrollTranscriptToBottom(false);
   }
   function setError(text = "") {
     if (!progress?.article) return;
@@ -577,7 +595,7 @@
           wasInterrupted = false;
           stopPlayback(); serverTurn = data; playbackReported = false; reply = "";
           receivedDone = streamDone = false; progress = null;
-          clearTranscript(); setStopActive(false); setOrbState("listening"); setStage(muted ? "已静音" : "正在听…"); return;
+          clearTranscript({ archive: true }); setStopActive(false); setOrbState("listening"); setStage(muted ? "已静音" : "正在听…"); return;
         }
         if (type === "ready") {
           ready = true; serverTurn = data;
@@ -1025,6 +1043,7 @@
             sdInput.blur();
             capsuleForceExpanded = false;
             if (recording || starting) cancelTurn();
+            clearTranscript({ archive: true });
             setUserTranscript(val);
             textTurnLabel = val.slice(0, 26);
             textTurnBusy = true;
@@ -1145,7 +1164,81 @@
 
         sdShell.append(barWrap, sdSubPill, sdOrbWrap, sdApprovalCard);
         panel.prepend(sdShell);
-        if (transcriptEl) panel.append(transcriptEl);
+        if (transcriptEl) {
+          panel.append(transcriptEl);
+          let sdHistory = transcriptEl.querySelector(".sd-history");
+          if (!sdHistory) {
+            sdHistory = document.createElement("div");
+            sdHistory.className = "sd-history";
+            transcriptEl.prepend(sdHistory);
+          }
+          transcriptEl.addEventListener("scroll", () => {
+            const gap = transcriptEl.scrollHeight - transcriptEl.scrollTop - transcriptEl.clientHeight;
+            transcriptAutoFollow = gap < 36;
+          }, { passive: true });
+          const appendHistoryBubble = (role, text) => {
+            const clean = String(text || "").trim();
+            if (!clean || clean === "正在思考…" || clean === "正在播放回答…") return;
+            const last = sdHistory.lastElementChild;
+            if (last && last.dataset.role === role && last.textContent === clean) return;
+            const p = document.createElement("p");
+            p.className = role === "user" ? "voice-user-line" : "voice-assistant-line";
+            p.dataset.role = role;
+            p.textContent = clean;
+            sdHistory.append(p);
+            while (sdHistory.children.length > 40) {
+              sdHistory.firstElementChild?.remove();
+            }
+          };
+          let hydratedSessionId = null;
+          const hydrateHistoryIfNeeded = () => {
+            const sid = window.atoms3rVoiceMessages?.sessionId?.() || null;
+            if (sid && sid === hydratedSessionId) return;
+            const items = window.atoms3rVoiceMessages?.history?.() || [];
+            if (!items.length) return;
+            hydratedSessionId = sid;
+            if (sdHistory.children.length === 0) {
+              const curUser = (!el("voice-current-user").hidden && el("voice-current-user").textContent.trim()) || "";
+              const curAsst = (!el("voice-current-assistant").hidden && el("voice-current-assistant").textContent.trim()) || "";
+              let endIdx = items.length;
+              if (endIdx > 0 && curAsst && items[endIdx - 1].role === "assistant" && items[endIdx - 1].content === curAsst) {
+                endIdx -= 1;
+              }
+              if (endIdx > 0 && curUser && items[endIdx - 1].role === "user" && items[endIdx - 1].content === curUser) {
+                endIdx -= 1;
+              }
+              for (let i = 0; i < endIdx; i += 1) {
+                appendHistoryBubble(items[i].role, items[i].content);
+              }
+              scrollTranscriptToBottom(true);
+            }
+          };
+          capsuleHydrateHistory = hydrateHistoryIfNeeded;
+          capsuleArchiveTurn = () => {
+            hydrateHistoryIfNeeded();
+            const userLine = el("voice-current-user");
+            const assistantLine = el("voice-current-assistant");
+            if (userLine && !userLine.hidden && userLine.textContent.trim()) {
+              appendHistoryBubble("user", userLine.textContent);
+            }
+            if (assistantLine && !assistantLine.hidden && assistantLine.textContent.trim()) {
+              appendHistoryBubble("assistant", assistantLine.textContent);
+            }
+            scrollTranscriptToBottom(true);
+          };
+          window.addEventListener("atoms3r:chat-rendered", () => {
+            const sid = window.atoms3rVoiceMessages?.sessionId?.() || null;
+            if (hydratedSessionId && sid !== hydratedSessionId) {
+              sdHistory.replaceChildren();
+              hydratedSessionId = null;
+            }
+            const hasLive = Boolean(
+              (!el("voice-current-user").hidden && el("voice-current-user").textContent.trim())
+              || (!el("voice-current-assistant").hidden && el("voice-current-assistant").textContent.trim())
+            );
+            if (hasLive) hydrateHistoryIfNeeded();
+          });
+        }
       }
 
       const renderCapsuleApproval = (pa, sessionId) => {
@@ -1209,7 +1302,7 @@
           const trEl = panel.querySelector(".voice-transcript");
           const hasBubble = Boolean(trEl && trEl.querySelector("p:not([hidden])"));
           const trH = hasBubble && trEl ? Math.ceil(trEl.getBoundingClientRect().height) + 10 : 0;
-          const targetH = Math.max(74, Math.min(330, shellH + trH + 22));
+          const targetH = Math.max(74, Math.min(340, shellH + trH + 22));
           postCapsule({ type: "resize", width: 396, height: targetH });
         });
       };

@@ -1002,11 +1002,27 @@ class DesktopHub:
                 raise ProviderError(409, "desktop_node_ambiguous", f"匹配到多个在线电脑节点：{names}，请指定具体 node_id。")
             online = ", ".join(f"{c.name}({c.node_id})" for c in self.active.values()) or "无"
             raise ProviderError(409, "desktop_offline", f"未找到在线节点 {target}；当前在线电脑：{online}。")
+        def _is_controllable(conn: DesktopNodeConnection) -> bool:
+            check = getattr(conn, "check_idle_timeout", None)
+            if callable(check):
+                check()
+            mode = normalize_control_mode(getattr(conn, "control_mode", "auto"), default="auto")
+            return mode != "off" and not bool(getattr(conn, "paused", False))
+
         if self.default_node_id and self.default_node_id in self.active:
-            return self.active[self.default_node_id]
+            default_conn = self.active[self.default_node_id]
+            if len(self.active) == 1 or _is_controllable(default_conn):
+                return default_conn
+            controllable = [c for c in self.active.values() if _is_controllable(c)]
+            if len(controllable) == 1:
+                return controllable[0]
+            return default_conn
         if len(self.active) == 1:
             return next(iter(self.active.values()))
         if len(self.active) > 1:
+            controllable = [c for c in self.active.values() if _is_controllable(c)]
+            if len(controllable) == 1:
+                return controllable[0]
             names = ", ".join(f"{c.name}({c.node_id})" for c in self.active.values())
             raise ProviderError(409, "desktop_node_ambiguous", f"当前同时在线多台电脑（{names}），请指明要操作哪一台或在终端节点中设为默认。")
         raise ProviderError(409, "desktop_offline", "目前没有在线的个人电脑节点；请先在 Windows 或 Mac 上启动 desktop_node 连接。")
@@ -1017,7 +1033,15 @@ class DesktopHub:
         try:
             conn = self.resolve_node(node_id)
         except ProviderError:
-            conn = next(iter(self.active.values()))
+            candidates = list(self.active.values())
+            conn = candidates[0]
+            for item in candidates:
+                check_item = getattr(item, "check_idle_timeout", None)
+                if callable(check_item):
+                    check_item()
+                if normalize_control_mode(getattr(item, "control_mode", "auto"), default="auto") != "off":
+                    conn = item
+                    break
         check = getattr(conn, "check_idle_timeout", None)
         if callable(check):
             check()
