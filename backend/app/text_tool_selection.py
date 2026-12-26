@@ -7,28 +7,38 @@ from .tool_dialogue import DESKTOP_TOOL_NAMES, TOOL_LOADING_NAME, control_plan
 from .tools import ToolRegistry, ToolSpec
 
 DESKTOP_INTENT_RE = re.compile(
-    r"打开.{0,14}(?:应用|软件|程序|网页|网站|链接|飞书|微信|企业微信|钉钉|腾讯会议|浏览器|chrome|safari|vscode|wps|剪映|终端|备忘录|计算器|访达|finder|音乐|网盘)|"
+    r"打开.{0,14}(?:应用|软件|程序|网页|网站|链接|飞书|微信|企业微信|钉钉|腾讯会议|浏览器|chrome|safari|vscode|wps|剪映|终端|备忘录|计算器|访达|finder|音乐|网盘|远程|uu|悠悠)|"
     r"(?:打开|访问).{0,10}(?:https?://|www\.|~/|[A-Za-z]:\\)|"
     r"(?:飞书|微信|钉钉|企业微信).{0,16}(?:找|发|聊|联系|对话框|消息|群|搜索)|"
+    r"uu\s*远程|悠悠[远园]程|网易\s*uu|"
     r"电脑|桌面|屏幕|截图|看.{0,4}屏|界面|窗口|点[一一下]?[击下]|双击|右键|快捷键|剪贴板|终端|命令行|文件夹|目录|"
     r"往下滑|往上滑|下滑|上滑|翻页|滚[动一]|输入|回车|复制|粘贴|切[换到]|最小化|关掉窗口|关闭窗口|"
     r"mac|windows|pc|desktop|screen",
     re.I,
 )
 
+DESKTOP_FOLLOWUP_RE = re.compile(
+    r"^(?:好[的啦呀]?|行[的啦呀]?|可以|确认|允许(?:本次)?|同意|执行|开始吧?|去吧?|继续(?:吧|操?作)?|再试一下|重试|"
+    r"下一步|然后呢?|接着|拒绝|取消|不要|不用了?|别动?|算了|停|停止)[。！!？?~～，,、.\s]*$|"
+    r"(?:再|继续|接着|重新|帮我|顺便|顺手|改[成到为]?|换[成个一]|关掉|关了|打开|打开一下|看[一下眼]|点[一]?[下击]|"
+    r"发[给送]|填|搜|查一下?这个|选|勾|往[上下左右]|滚|翻|拉|拖|左边|右边|上面|下面|这里|那里|这个|那个|第[一二三四五六七八九十\d]+个?)",
+    re.I,
+)
+
 
 def is_desktop_task_turn(question: str, history: list | tuple = ()) -> bool:
-    if DESKTOP_INTENT_RE.search(question or ""):
+    text = (question or "").strip()
+    if DESKTOP_INTENT_RE.search(text):
         return True
     for message in reversed(history):
         role = message.get("role") if isinstance(message, dict) else getattr(message, "role", None)
         if role == "assistant":
+            pa = message.get("pending_approval") if isinstance(message, dict) else getattr(message, "pending_approval", None)
+            if isinstance(pa, dict) and pa.get("tool_name") in DESKTOP_TOOL_NAMES and pa.get("status") == "pending":
+                return True
             calls = message.get("tool_calls", []) if isinstance(message, dict) else (getattr(message, "tool_calls", None) or [])
             if any((call.get("tool_name") in DESKTOP_TOOL_NAMES) for call in calls):
-                return True
-            pa = message.get("pending_approval") if isinstance(message, dict) else getattr(message, "pending_approval", None)
-            if isinstance(pa, dict) and pa.get("tool_name") in DESKTOP_TOOL_NAMES:
-                return True
+                return bool(DESKTOP_FOLLOWUP_RE.search(text))
             break
         if role == "user":
             break

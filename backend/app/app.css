@@ -873,7 +873,7 @@ body.voice-capsule .sd-approval-btn.allow:hover:not(:disabled) { background:#272
 body.voice-capsule .sd-approval-btn.deny { background:rgba(15, 23, 42, .07); color:#52525b; }
 body.voice-capsule .sd-approval-btn.deny:hover:not(:disabled) { background:rgba(15, 23, 42, .12); color:#18181b; }
 
-/* 3. Floating Dialogue Bubbles directly beneath capsule */
+/* 3. Floating Dialogue Bubbles directly beneath capsule (SkyDive: reveal on hover only) */
 body.voice-capsule .voice-transcript {
   width:min(368px, 100%);
   max-height:210px;
@@ -886,6 +886,11 @@ body.voice-capsule .voice-transcript {
   scrollbar-gutter:stable;
   scrollbar-width:thin;
   scrollbar-color:transparent transparent;
+  display:none;
+}
+body.voice-capsule #voice-panel.sd-hovered .voice-transcript:has(p:not([hidden])) {
+  display:flex;
+  animation:capsule-bubble-drop .20s cubic-bezier(.22,1.18,.36,1) both;
 }
 body.voice-capsule .voice-transcript:hover {
   scrollbar-color:rgba(15, 23, 42, .26) transparent;
@@ -917,7 +922,6 @@ body.voice-capsule .sd-history .voice-user-line,
 body.voice-capsule .sd-history .voice-assistant-line {
   opacity:.92;
 }
-body.voice-capsule .voice-transcript:not(:has(p:not([hidden]))) { display:none; }
 body.voice-capsule .voice-user-line {
   background:rgba(248, 250, 252, .94);
   backdrop-filter:blur(18px);

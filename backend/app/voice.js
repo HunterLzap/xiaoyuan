@@ -667,6 +667,7 @@
         }
         if (type === "idle") {
           clearResponseTimer();
+          window.dispatchEvent(new CustomEvent("atoms3r:capsule-approval", { detail: { pending_approval: null } }));
           if (sources.size || wasInterrupted) reportPlayback("interrupted");
           wasInterrupted = false;
           cancelTurn(); setStage("对话已结束"); return;
@@ -690,6 +691,7 @@
           armResponseTimer(desktopToolActive ? 90000 : 25000);
         } else if (type === "user") {
           createVoiceMessage(data); window.atoms3rVoiceMessages.bindSession(serverTurn);
+          window.dispatchEvent(new CustomEvent("atoms3r:capsule-user", { detail: { text: data } }));
           if (reply) updateAssistant(reply);
           else armResponseTimer(desktopToolActive ? 90000 : 25000);
         } else if (type === "text") {
@@ -1081,6 +1083,43 @@
       let voiceToolLabel = "";
       let capsuleDesktopActive = false;
       let activeApproval = null;
+      let capsuleHovered = false;
+      let capsuleHoverTimer = null;
+      const isSpokenApprovalDecision = (text) => {
+        const cleaned = String(text || "")
+          .trim()
+          .replace(/^(?:小[圆元源]|xiaoyuan|小?(?:塔|太)[菲妃]|小?菲|taffy)[，,、\s]*/i, "")
+          .replace(/[。！!？?~～，,、.\s]+$/g, "")
+          .trim()
+          .toLowerCase();
+        if (!cleaned || cleaned.length > 10) return false;
+        return /^(?:确认|允许|允许本次|同意|好的?|可以|行|执行|开始吧?|去吧?|继续|拒绝|取消|不要|不用了?|别|不许|不同意|算了|停|停止)$/.test(cleaned);
+      };
+      const setCapsuleHovered = (next) => {
+        if (capsuleHoverTimer) {
+          clearTimeout(capsuleHoverTimer);
+          capsuleHoverTimer = null;
+        }
+        if (next) {
+          if (!capsuleHovered) {
+            capsuleHovered = true;
+            panel.classList.add("sd-hovered");
+            scrollTranscriptToBottom(false);
+            syncCapsuleSize();
+          }
+          return;
+        }
+        capsuleHoverTimer = setTimeout(() => {
+          capsuleHoverTimer = null;
+          if (capsuleHovered) {
+            capsuleHovered = false;
+            panel.classList.remove("sd-hovered");
+            syncCapsuleSize();
+          }
+        }, 200);
+      };
+      panel.addEventListener("mouseenter", () => setCapsuleHovered(true));
+      panel.addEventListener("mouseleave", () => setCapsuleHovered(false));
       let sdShell = panel.querySelector(".sd-shell");
       let sdInput = null;
       let sdMicBtn = null;
@@ -1361,20 +1400,21 @@
         denyBtn.className = "sd-approval-btn deny";
         denyBtn.textContent = "拒绝";
         const decide = async (decision) => {
-          allowBtn.disabled = true;
-          denyBtn.disabled = true;
+          const prevApproval = activeApproval;
+          renderCapsuleApproval(null, null);
+          syncSkydiveUI();
           try {
             const res = await window.atoms3rVoiceMessages?.executeApproval?.(
               pa.approval_id,
               decision,
-              activeApproval?.session_id,
+              prevApproval?.session_id,
             );
-            renderCapsuleApproval(null, null);
             const msg = String(res?.reply || res?.message || (decision === "deny" ? "已取消操作。" : "已执行完成。"));
             setAssistantTranscript(msg);
           } catch (err) {
-            allowBtn.disabled = false;
-            denyBtn.disabled = false;
+            if (prevApproval && !activeApproval) {
+              renderCapsuleApproval(prevApproval, prevApproval.session_id);
+            }
             setAssistantTranscript(err?.message || "操作确认失败，请重试。");
           }
           syncSkydiveUI();
@@ -1395,7 +1435,7 @@
           resizeRaf = 0;
           const shellH = sdShell ? Math.ceil(sdShell.getBoundingClientRect().height) : 56;
           const trEl = panel.querySelector(".voice-transcript");
-          const hasBubble = Boolean(trEl && trEl.querySelector("p:not([hidden])"));
+          const hasBubble = Boolean(capsuleHovered && trEl && trEl.querySelector("p:not([hidden])"));
           const trH = hasBubble && trEl ? Math.ceil(trEl.getBoundingClientRect().height) + 10 : 0;
           const targetH = Math.max(74, Math.min(340, shellH + trH + 22));
           postCapsule({ type: "resize", width: 396, height: targetH });
@@ -1410,9 +1450,10 @@
         const shouldCollapse = Boolean((textTurnBusy || workingVoice) && !inputFocused && !capsuleForceExpanded);
         const stageRaw = (el("voice-stage")?.textContent || "").trim();
         const userTxt = (!el("voice-current-user").hidden && el("voice-current-user").textContent.trim()) || "";
+        const cleanUserTitle = userTxt && !isSpokenApprovalDecision(userTxt) ? userTxt.slice(0, 18) : "";
         const taskTitle = textTurnBusy
-          ? (textTurnLabel || userTxt || "正在处理…")
-          : (voiceToolLabel || (userTxt ? userTxt.slice(0, 22) : (stageRaw || "正在处理…")));
+          ? (textTurnLabel || cleanUserTitle || "处理中…")
+          : (voiceToolLabel || cleanUserTitle || (orbState === "speaking" ? "回复中" : "思考中…"));
 
         sdShell.dataset.mode = shouldCollapse ? "working" : (liveVoice ? "listening" : "idle");
         sdShell.dataset.state = textTurnBusy ? "thinking" : (orbState || "idle");
@@ -1430,15 +1471,16 @@
         }
 
         if (sdSubPill && sdSubText) {
-          const showSub = !shouldCollapse && Boolean(
-            (liveVoice && stageRaw && stageRaw !== "点击开始对话")
-            || (!liveVoice && orbState === "error" && stageRaw)
-          );
+          const isErrorHint = Boolean(orbState === "error" && stageRaw);
+          const isMutedHint = Boolean(liveVoice && muted);
+          const isRecoveryHint = Boolean(liveVoice && /^未收到回复/.test(stageRaw));
+          const showSub = !shouldCollapse && (isErrorHint || isMutedHint || isRecoveryHint);
+          const subText = isMutedHint ? "已静音" : stageRaw;
           const wasHidden = sdSubPill.hidden;
           sdSubPill.hidden = !showSub;
           if (showSub) {
-            sdSubText.textContent = stageRaw;
-            sdSubText.classList.toggle("is-shimmer", orbState === "thinking" || orbState === "connecting");
+            sdSubText.textContent = subText;
+            sdSubText.classList.toggle("is-shimmer", false);
             sdSubPill.style.cursor = (orbState === "error" && micPermissionError) ? "pointer" : "";
             if (wasHidden) triggerBubblePop(sdSubPill);
           }
@@ -1476,10 +1518,17 @@
       dotAnimId = requestAnimationFrame(tickDots);
       window.addEventListener("pagehide", () => { if (dotAnimId) cancelAnimationFrame(dotAnimId); });
 
-      window.addEventListener("atoms3r:capsule-tool", (event) => {
-        const d = event.detail || {};
+      window.addEventListener("atoms3r:capsule-user", (event) => {
+        const text = String(event.detail?.text || "").trim();
+        if (activeApproval && isSpokenApprovalDecision(text)) {
+          renderCapsuleApproval(null, null);
+          syncSkydiveUI();
+        }
+      });
+
+      window.addEventListener("atoms3r:capsule-tool", () => {
         capsuleDesktopActive = true;
-        if (d.line) voiceToolLabel = String(d.line).slice(0, 26);
+        if (activeApproval) renderCapsuleApproval(null, null);
         capsuleForceExpanded = false;
         syncSkydiveUI();
       });
@@ -1502,7 +1551,7 @@
         } else if (d.phase === "step") {
           textTurnBusy = true;
           capsuleDesktopActive = true;
-          textTurnLabel = (d.step || d.message || "正在执行…").slice(0, 26);
+          if (!textTurnLabel) textTurnLabel = "处理中…";
         } else if (d.phase === "text") {
           if (d.text) setAssistantTranscript(d.text);
         } else if (d.phase === "done") {

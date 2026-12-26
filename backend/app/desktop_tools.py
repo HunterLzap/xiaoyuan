@@ -122,20 +122,20 @@ DESKTOP_OPEN_SPEC = ToolSpec(
 
 DESKTOP_GUI_ACTION_SPEC = ToolSpec(
     "desktop_gui_action",
-    "在目标电脑上执行 Computer Use 图形界面操控：鼠标移动/点击/双击/右键/滚轮、输入或粘贴文字、点击并输入(click_and_type)、或触发快捷键（需用户确认）。若 inspect_screen 返回 ui_elements，优先直接传 element_index 精确命中目标；多步确定连招可用 actions 数组一次提交（最多 6 步）。",
+    "执行鼠标、键盘、输入、快捷键、滚轮或切换窗口操作。有 ui_elements 时优先传 element_index；确定连招可用 actions（≤6 步）。",
     {
         "type": "object",
         "properties": {
             "action": {
                 "type": "string",
                 "enum": ["click", "double_click", "right_click", "move", "click_and_type", "type_text", "paste_text", "hotkey", "scroll", "focus_window", "wait"],
-                "description": "单步 GUI 动作类型（与 actions 二选一）：click_and_type 可点击并输入；submit=true 可顺带回车。focus_window 按标题或应用名切换已打开窗口；wait 等待界面变化。",
+                "description": "单步动作（与 actions 二选一）。",
             },
             "actions": {
                 "type": "array",
                 "minItems": 1,
                 "maxItems": 6,
-                "description": "可选多步连招数组（最多 6 步，按顺序执行，仅最后一步截屏）；每项字段与单步动作相同。",
+                "description": "多步连招（≤6 步，仅末步截屏）。",
                 "items": {
                     "type": "object",
                     "properties": {
@@ -166,32 +166,32 @@ DESKTOP_GUI_ACTION_SPEC = ToolSpec(
             "observation_id": {
                 "type": "string",
                 "maxLength": 64,
-                "description": "最近一次 desktop_inspect_screen 或操作返回画面对应的 observation_id；点击、click_and_type、带 element_index 或带坐标的 scroll 必须携带且与当前画面一致。",
+                "description": "最近画面 observation_id；点击/element_index/带坐标滚动必传。",
             },
             "element_index": {
                 "type": "integer",
                 "minimum": 0,
                 "maximum": 500,
-                "description": "优先使用最近一次 desktop_inspect_screen 返回的 ui_elements[index] 索引（设置后自动定位元素中心坐标，无需填 x/y）。",
+                "description": "ui_elements 编号（优先于 x/y）。",
             },
-            "x": {"type": "integer", "minimum": 0, "maximum": 16000, "description": "点击/移动/滚轮的目标横坐标（未指定 element_index 时使用）。"},
-            "y": {"type": "integer", "minimum": 0, "maximum": 16000, "description": "点击/移动/滚轮的目标纵坐标（未指定 element_index 时使用）。"},
+            "x": {"type": "integer", "minimum": 0, "maximum": 16000},
+            "y": {"type": "integer", "minimum": 0, "maximum": 16000},
             "coord_space": {
                 "type": "string",
                 "enum": ["image", "screen", "norm1000"],
-                "description": "坐标来源：screen 直接用 inspect_screen 返回的 suggested_screen_coords（最推荐）；norm1000 为视觉模型 0-1000 归一化坐标；image 为截图图像像素坐标（默认）。",
+                "description": "screen/norm1000/image（默认 image）。",
             },
-            "text": {"type": "string", "minLength": 1, "maxLength": 2000, "description": "输入类动作的文本，或 focus_window 的窗口标题或应用名。"},
+            "text": {"type": "string", "minLength": 1, "maxLength": 2000, "description": "输入文本或 focus_window 标题。"},
             "wait_seconds": {"type": "number", "minimum": 0.2, "maximum": 5.0},
-            "submit": {"type": "boolean", "description": "可选：输入完成后是否自动按下回车键（Return/Enter），如搜索框检索联系人时可设 true，聊天框只填草稿不要设 true。"},
+            "submit": {"type": "boolean", "description": "输入后是否回车（搜索框可 true，聊天草稿勿 true）。"},
             "keys": {
                 "type": "array",
                 "items": {"type": "string", "minLength": 1, "maxLength": 24},
                 "minItems": 1,
                 "maxItems": 5,
-                "description": "当 action=hotkey 时的按键组合，如 [\"cmd\", \"c\"] 或 [\"ctrl\", \"shift\", \"esc\"]。",
+                "description": "hotkey 按键组合。",
             },
-            "scroll_y": {"type": "integer", "minimum": -50, "maximum": 50, "description": "当 action=scroll 时的垂直滚动量（正数向上、负数向下）。"},
+            "scroll_y": {"type": "integer", "minimum": -50, "maximum": 50, "description": "垂直滚动量（正上负下）。"},
             "node_id": _node_param(),
         },
         "additionalProperties": False,

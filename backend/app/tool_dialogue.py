@@ -1251,6 +1251,12 @@ class ToolConversation:
             return
         is_desktop = context_is_desktop_turn(self.context)
         excluded = set() if is_desktop else set(DESKTOP_TOOL_NAMES)
+        if is_desktop:
+            q_text = getattr(self.context, "question", "") or ""
+            if not re.search(r"知识库|我的资料|个人资料|上传的?文档|资料里|资料中", q_text, re.I):
+                excluded.add("search_personal_knowledge")
+            if not re.search(r"m5|atoms3|atom\s*s3|esp32|k147|gpio|引脚|接线|sdk|arduino", q_text, re.I):
+                excluded.add("search_m5stack")
         raw_definitions = [
             item for item in self.context.definitions(nested=True)
             if item.get("function", item).get("name") not in excluded

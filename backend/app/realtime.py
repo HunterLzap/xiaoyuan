@@ -833,7 +833,27 @@ class RealtimeTurn:
             return "continue"
         self.transcription_done = True
         self.tool_context.question = self.user
+        gateway_pre = getattr(self.tool_context, "tool_gateway", None)
+        confirmations_pre = getattr(gateway_pre, "confirmations", None) if gateway_pre is not None else None
+        prev_pending_approval = None
+        sessions_pre = getattr(confirmations_pre, "_sessions", None) if confirmations_pre is not None else None
+        if isinstance(sessions_pre, dict):
+            st_pre = sessions_pre.get(self.sid)
+            pending_pre = getattr(st_pre, "pending", None)
+            if pending_pre is not None and getattr(pending_pre, "status", "") == "pending":
+                prev_pending_approval = (
+                    str(getattr(pending_pre, "approval_id", "") or ""),
+                    str(getattr(pending_pre, "canonical_node_id", "") or ""),
+                )
         self.tool_context.begin_order_turn(self.user, self.session.history)
+        if prev_pending_approval is not None and confirmations_pre is not None and prev_pending_approval[0]:
+            prev_aid, prev_node = prev_pending_approval
+            status_fn = getattr(confirmations_pre, "approval_status", None)
+            if callable(status_fn) and status_fn(prev_aid) != "pending":
+                desktop_hub_clr = getattr(self.service, "desktop", None)
+                if desktop_hub_clr is not None and hasattr(desktop_hub_clr, "clear_bubble"):
+                    with suppress(Exception):
+                        await desktop_hub_clr.clear_bubble(approval_id=prev_aid, node_id=prev_node or None)
         if interrupted_delegation and hasattr(self.tool_context, "enable_desktop_steer"):
             steer_prompt = _build_steer_planner_question(steer_goal, steer_summaries, self.user)
             self.tool_context.enable_desktop_steer(goal=steer_goal, steer_prompt=steer_prompt)
@@ -1340,7 +1360,12 @@ class RealtimeTurn:
                     if self.tool_context.allowed and self.tool_context.registry is not None
                     else []
                 )
-                tool_names = [item["name"] for item in defs]
+                excluded_kb = set()
+                if not re.search(r"知识库|我的资料|个人资料|上传的?文档|资料里|资料中", question, re.I):
+                    excluded_kb.add("search_personal_knowledge")
+                if not re.search(r"m5|atoms3|atom\s*s3|esp32|k147|gpio|引脚|接线|sdk|arduino", question, re.I):
+                    excluded_kb.add("search_m5stack")
+                tool_names = [item["name"] for item in defs if item["name"] not in excluded_kb]
                 system_prompt = build_system_prompt(planner_cfg, "voice", tool_names)
                 state_getter = (
                     getattr(self.tool_context, "turn_state_text", None)

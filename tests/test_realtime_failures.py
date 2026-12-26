@@ -142,6 +142,28 @@ class RealtimeFailures(unittest.IsolatedAsyncioTestCase):
         self.assertIsNone(turn.session.desktop_task)
         turn.continue_in_session.assert_awaited_once_with("电脑操控已关闭，当前桌面任务已停止。")
 
+    def test_is_desktop_task_turn_ignores_casual_chat_after_completed_desktop(self):
+        from backend.app.text_tool_selection import is_desktop_task_turn
+
+        completed_desktop_hist = [
+            {"role": "user", "content": "打开推特"},
+            {"role": "assistant", "content": "好了", "tool_calls": [{"tool_name": "desktop_gui_action", "status": "ok"}]},
+        ]
+        # Pure casual chat after a completed desktop task must NOT route to desktop planner
+        self.assertFalse(is_desktop_task_turn("2点15了，等会要准备出发了。", completed_desktop_hist))
+        self.assertFalse(is_desktop_task_turn("今天天气真不错", completed_desktop_hist))
+        # Explicit follow-up / correction / ASR remote app / confirmation MUST route
+        self.assertTrue(is_desktop_task_turn("再帮我打开一下，悠悠园程。", completed_desktop_hist))
+        self.assertTrue(is_desktop_task_turn("继续", completed_desktop_hist))
+        self.assertTrue(is_desktop_task_turn("点左边第二个", completed_desktop_hist))
+        # Pending approval MUST route even for short replies
+        pending_hist = [
+            {"role": "user", "content": "打开记事本"},
+            {"role": "assistant", "content": "需要确认", "pending_approval": {"tool_name": "desktop_open", "status": "pending"}},
+        ]
+        self.assertTrue(is_desktop_task_turn("嗯", pending_hist))
+        self.assertTrue(is_desktop_task_turn("确认", pending_hist))
+
     async def test_local_transcription_exception_is_logged_and_reported(self):
         turn = self.make_turn()
         turn.tool_context.begin_order_turn.side_effect = AttributeError("transcription handler failed")
