@@ -50,6 +50,8 @@ class Session:
     active_task: asyncio.Task | None = None
     active_turn_id: UUID | None = None
     desktop_active: bool = False
+    desktop_node_id: str | None = None
+    desktop_task: asyncio.Task | None = None
     context_complete_turn_ids: set[str] = field(default_factory=set)
 
 
@@ -385,11 +387,18 @@ class ChatService:
             if history_tool.archived():
                 return registry.with_tool(history_tool) if registry else ToolRegistry([history_tool])
             return registry
+        def _bind_desktop_node(node_id: str) -> None:
+            clean = str(node_id or "").strip()
+            if clean:
+                session.desktop_node_id = clean
+
         context = TurnTools(current_registry(), self.audit, secrets, session_id, turn_id, source, question,
                             current_registry=current_registry,
                             tool_gateway=self.tool_gateway,
                             skill_store=self.skill_store,
-                            memory_store=self.memory_store)
+                            memory_store=self.memory_store,
+                            on_desktop_node=_bind_desktop_node,
+                            desktop_hub=self.desktop)
         context.history = list(session.history)
         return context
 
@@ -1233,6 +1242,8 @@ class ChatService:
             session.active_task = asyncio.current_task()
             session.active_turn_id = identity
             session.desktop_active = desktop_active
+            session.desktop_node_id = None
+            session.desktop_task = None
             if using_shared_provider:
                 self.acquire_provider(provider)
             started = perf_counter()
@@ -1360,6 +1371,8 @@ class ChatService:
                 session.active_task = None
                 session.active_turn_id = None
                 session.desktop_active = False
+                session.desktop_node_id = None
+                session.desktop_task = None
                 turn_status = ("complete" if model_success else
                                "interrupted" if error_code == "interrupted" else "failed")
                 if tool_context.calls:

@@ -38,13 +38,13 @@ from websockets.exceptions import ConnectionClosed  # noqa: E402
 from backend.app.config import ROOT, Settings  # noqa: E402
 
 PHRASES = [
-    "来了喵~",
-    "塔菲在~",
-    "在呢喵~",
-    "小菲来啦",
-    "小菲在~",
-    "塔菲来咯",
-    "来咯来咯",
+    "在呢",
+    "小圆在",
+    "来啦",
+    "在听呢",
+    "小圆来啦",
+    "嗯，你说",
+    "我在呢",
 ]
 
 OUT_DIR = ROOT / "data" / "acks"

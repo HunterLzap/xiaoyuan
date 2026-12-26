@@ -302,14 +302,29 @@ def create_app(settings: Settings | None = None, provider: ChatProvider | None =
             app.state.service.tool_gateway.desktop_decider = BochaJevDecider(
                 config_getter=_resolve_desktop_jev_config,
             )
-        def on_desktop_mode_off(_node_id: str) -> None:
+        def on_desktop_mode_off(node_id: str) -> None:
+            clean_node = (node_id or "").strip()
             confirmations = getattr(getattr(app.state.service, "tool_gateway", None), "confirmations", None)
-            if confirmations is not None and hasattr(confirmations, "revoke_all_desktop_leases"):
-                confirmations.revoke_all_desktop_leases()
+            if confirmations is not None:
+                if clean_node and hasattr(confirmations, "revoke_desktop_leases_for_node"):
+                    confirmations.revoke_desktop_leases_for_node(clean_node)
+                elif hasattr(confirmations, "revoke_all_desktop_leases"):
+                    confirmations.revoke_all_desktop_leases()
             current = None
             with suppress(RuntimeError):
                 current = asyncio.current_task()
             for sess in list(app.state.service.sessions.values()):
+                if not getattr(sess, "desktop_active", False):
+                    continue
+                target_node = str(getattr(sess, "desktop_node_id", "") or "").strip()
+                if clean_node and target_node != clean_node:
+                    continue
+                desktop_task = getattr(sess, "desktop_task", None)
+                if desktop_task is not None:
+                    # Realtime voice session: cancel only the desktop subtask, never the WS receive loop.
+                    if desktop_task is not current and not desktop_task.done() and not desktop_task.cancelling():
+                        desktop_task.cancel("desktop_mode_off")
+                    continue
                 task = getattr(sess, "active_task", None)
                 if task is not None and task is not current and not task.done() and not task.cancelling():
                     marker = app.state.cancel_markers.get(task)
@@ -690,8 +705,12 @@ def create_app(settings: Settings | None = None, provider: ChatProvider | None =
         result = await app.state.desktop.set_control_mode(mode, node_id=node_id)
         if result.get("control_mode") == "off":
             confirmations = getattr(getattr(app.state.service, "tool_gateway", None), "confirmations", None)
-            if confirmations is not None and hasattr(confirmations, "revoke_all_desktop_leases"):
-                confirmations.revoke_all_desktop_leases()
+            target_node = str(result.get("node_id") or node_id or "").strip()
+            if confirmations is not None:
+                if target_node and hasattr(confirmations, "revoke_desktop_leases_for_node"):
+                    confirmations.revoke_desktop_leases_for_node(target_node)
+                elif hasattr(confirmations, "revoke_all_desktop_leases"):
+                    confirmations.revoke_all_desktop_leases()
         return result
 
     @app.post("/api/desktop/pause")
@@ -706,14 +725,25 @@ def create_app(settings: Settings | None = None, provider: ChatProvider | None =
     async def stop_desktop_control(body: dict | None = None):
         node_id = str(body.get("node_id") or "").strip() or None if isinstance(body, dict) else None
         confirmations = getattr(getattr(app.state.service, "tool_gateway", None), "confirmations", None)
-        if confirmations is not None and hasattr(confirmations, "revoke_all_desktop_leases"):
-            confirmations.revoke_all_desktop_leases()
+        if confirmations is not None:
+            if node_id and hasattr(confirmations, "revoke_desktop_leases_for_node"):
+                confirmations.revoke_desktop_leases_for_node(node_id)
+            elif hasattr(confirmations, "revoke_all_desktop_leases"):
+                confirmations.revoke_all_desktop_leases()
         # Cancel only sessions actively running desktop control; leave pure chat turns untouched.
         current = None
         with suppress(RuntimeError):
             current = asyncio.current_task()
         for sess in list(app.state.service.sessions.values()):
             if not getattr(sess, "desktop_active", False):
+                continue
+            target_node = str(getattr(sess, "desktop_node_id", "") or "").strip()
+            if node_id and target_node and target_node != node_id:
+                continue
+            desktop_task = getattr(sess, "desktop_task", None)
+            if desktop_task is not None:
+                if desktop_task is not current and not desktop_task.done() and not desktop_task.cancelling():
+                    desktop_task.cancel("desktop_stop")
                 continue
             task = getattr(sess, "active_task", None)
             if task is not None and task is not current and not task.done() and not task.cancelling():

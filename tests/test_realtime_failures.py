@@ -71,6 +71,77 @@ class RealtimeFailures(unittest.IsolatedAsyncioTestCase):
         turn.release_output.assert_awaited_once()
         self.assertTrue(turn.input_closed)
 
+    async def test_empty_transcript_noise_in_continuous_mode_returns_listening(self):
+        turn = self.make_turn()
+        turn.continuous = True
+        turn.saved = False
+        turn.response_done = False
+        turn.reply = ""
+        turn.active_response = None
+        turn._delegating_desktop = False
+        turn.ws.recv.side_effect = [
+            json.dumps({"type": "input_audio_buffer.speech_stopped"}),
+            json.dumps({"type": "conversation.item.input_audio_transcription.completed", "transcript": "   "}),
+            asyncio.CancelledError(),
+        ]
+        with self.assertLogs("backend.app.realtime", level="INFO"):
+            with self.assertRaises(asyncio.CancelledError):
+                await turn.receive()
+        turn.refresh_tools.assert_not_awaited()
+        turn.emit.assert_any_await("activity", {"state": "listening", "turn_id": str(turn.turn_id)})
+        emitted_kinds = [call.args[0] for call in turn.emit.await_args_list]
+        self.assertNotIn("user", emitted_kinds)
+
+    async def test_desktop_mode_off_cancels_planner_without_crashing_ws(self):
+        turn = self.make_turn()
+        turn.sid = uuid4()
+        turn.continuous = True
+        turn.config = SimpleNamespace(
+            desktop_planner_base_url="",
+            desktop_planner_api_key=SecretStr(""),
+            desktop_planner_model="",
+            voice_mode="pipeline",
+            provider="tokendance",
+            base_url="https://example.invalid/v1",
+            api_key=SecretStr("test-key"),
+            model="gpt-test",
+            history_turns=6,
+            rt_provider="bailian",
+            rt_api_key=SecretStr(""),
+            rt_model="qwen-audio-3.1-realtime-flash",
+            rt_voice="longanqian_v3.1",
+            rt_ack_enabled=False,
+        )
+        turn.session = SimpleNamespace(
+            history=[], messages=[], active_task=None,
+            desktop_active=True, desktop_node_id="mac-1", desktop_task=None,
+        )
+        turn.service = SimpleNamespace(desktop=None, planner_factory=lambda _cfg: None, rebuild_context=Mock())
+        turn.tool_context = SimpleNamespace(
+            allowed={"desktop_open"},
+            registry=SimpleNamespace(),
+            calls=[],
+            tool_gateway=None,
+            is_desktop_steer=False,
+            pending_approval=None,
+            definitions=Mock(return_value=[]),
+            execute=AsyncMock(side_effect=asyncio.CancelledError("desktop_mode_off")),
+        )
+        turn.continue_in_session = AsyncMock(return_value=True)
+        turn.finish_notice_as_text = AsyncMock()
+        turn._match_instant_desktop = Mock(return_value=SimpleNamespace(
+            tool_name="desktop_open",
+            arguments={"target": "Notes"},
+            reply_text="已打开备忘录。",
+        ))
+        task = asyncio.create_task(turn._run_desktop_planner_turn("打开备忘录", turn.turn_id))
+        turn.session.desktop_task = task
+        await task
+        self.assertFalse(turn.session.desktop_active)
+        self.assertIsNone(turn.session.desktop_node_id)
+        self.assertIsNone(turn.session.desktop_task)
+        turn.continue_in_session.assert_awaited_once_with("电脑操控已关闭，当前桌面任务已停止。")
+
     async def test_local_transcription_exception_is_logged_and_reported(self):
         turn = self.make_turn()
         turn.tool_context.begin_order_turn.side_effect = AttributeError("transcription handler failed")
@@ -766,8 +837,7 @@ class RealtimeAcknowledgements(unittest.IsolatedAsyncioTestCase):
 
         cfg = Settings(
             _env_file=None,
-            rt_provider="bailian",
-            rt_model="qwen-audio-3.1-realtime-flash",
+
             rt_api_key="fixture-secret-key",
         )
         registry = ToolRegistry([

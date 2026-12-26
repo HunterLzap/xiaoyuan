@@ -4288,3 +4288,134 @@ def test_voice_spoken_allow_executes_preconfirmed_desktop_step_without_digest_mi
             assert ctx2.pending_approval is None
 
     asyncio.run(_run())
+
+
+def test_desktop_mode_off_scoped_to_node_and_preserves_realtime_ws(tmp_path):
+    """Idle Mac node timing out to 'off' must NOT cancel Windows desktop tasks, pure voice WS, or Windows leases."""
+    cfg = _base_settings(tmp_path)
+    hub = DesktopHub(path=tmp_path / "desktop_nodes.json")
+    app = create_app(
+        cfg,
+        provider=_ScriptedLLM([]),
+        desktop_hub=hub,
+        settings_store=SettingsStore(tmp_path / ".env"),
+    )
+
+    async def _run():
+        with TestClient(app):
+            svc = app.state.service
+            confirmations = svc.tool_gateway.confirmations
+
+            # Grant leases & pending approvals bound to Mac vs Windows.
+            sid_win = svc.new_session()
+            sid_mac = svc.new_session()
+            sid_voice = svc.new_session()
+            sid_http = svc.new_session()
+
+            tid_win = uuid4()
+            assert confirmations.authorize(
+                sid_win, tid_win, "desktop_open", {"target": "Notepad"},
+                permission="write", force_confirm=True, canonical_node_id="win-1",
+            ) == "ask"
+            win_approval = confirmations.latest_for_turn(sid_win, tid_win)
+            assert win_approval is not None
+
+            tid_mac = uuid4()
+            assert confirmations.authorize(
+                sid_mac, tid_mac, "desktop_open", {"target": "Notes"},
+                permission="write", force_confirm=True, canonical_node_id="mac-1",
+            ) == "ask"
+            mac_approval = confirmations.latest_for_turn(sid_mac, tid_mac)
+            assert mac_approval is not None
+
+            # Simulate an active Windows 10-min lease (via approval completion) vs Mac lease in separate sessions
+            # so the pending approvals created above stay pending until mode_off runs.
+            sid_win_lease = svc.new_session()
+            tid_win_lease = uuid4()
+            assert confirmations.authorize(
+                sid_win_lease, tid_win_lease, "desktop_open", {"target": "Calc"},
+                permission="write", force_confirm=False, canonical_node_id="win-1",
+            ) == "ask"
+            wl_app = confirmations.latest_for_turn(sid_win_lease, tid_win_lease)
+            assert wl_app is not None
+            confirmations.claim_for_execution(wl_app["approval_id"], "approve_desktop_lease")
+            confirmations.mark_finished(
+                wl_app["approval_id"], "completed", execution_status="completed", grant_lease=True,
+            )
+            assert confirmations.has_desktop_lease(sid_win_lease)
+
+            sid_mac_lease = svc.new_session()
+            tid_mac_lease = uuid4()
+            assert confirmations.authorize(
+                sid_mac_lease, tid_mac_lease, "desktop_open", {"target": "Finder"},
+                permission="write", force_confirm=False, canonical_node_id="mac-1",
+            ) == "ask"
+            ml_app = confirmations.latest_for_turn(sid_mac_lease, tid_mac_lease)
+            assert ml_app is not None
+            confirmations.claim_for_execution(ml_app["approval_id"], "approve_desktop_lease")
+            confirmations.mark_finished(
+                ml_app["approval_id"], "completed", execution_status="completed", grant_lease=True,
+            )
+            assert confirmations.has_desktop_lease(sid_mac_lease)
+
+            win_ws_task = asyncio.create_task(asyncio.sleep(10))
+            win_desktop_task = asyncio.create_task(asyncio.sleep(10))
+            mac_ws_task = asyncio.create_task(asyncio.sleep(10))
+            mac_desktop_task = asyncio.create_task(asyncio.sleep(10))
+            voice_ws_task = asyncio.create_task(asyncio.sleep(10))
+            mac_http_task = asyncio.create_task(asyncio.sleep(10))
+
+            s_win = svc.get_session(sid_win)
+            s_win.desktop_active = True
+            s_win.desktop_node_id = "win-1"
+            s_win.active_task = win_ws_task
+            s_win.desktop_task = win_desktop_task
+
+            s_mac = svc.get_session(sid_mac)
+            s_mac.desktop_active = True
+            s_mac.desktop_node_id = "mac-1"
+            s_mac.active_task = mac_ws_task
+            s_mac.desktop_task = mac_desktop_task
+
+            s_voice = svc.get_session(sid_voice)
+            s_voice.desktop_active = False
+            s_voice.active_task = voice_ws_task
+
+            s_http = svc.get_session(sid_http)
+            s_http.desktop_active = True
+            s_http.desktop_node_id = "mac-1"
+            s_http.active_task = mac_http_task
+            s_http.desktop_task = None
+
+            # Trigger idle mode_off specifically on mac-1.
+            try:
+                app.state.desktop.on_mode_off("mac-1")
+                await asyncio.sleep(0)
+
+                # Mac desktop subtask & Mac HTTP desktop turn cancelled; Mac WS reader stays alive!
+                assert mac_desktop_task.cancelled()
+                assert mac_http_task.cancelled()
+                assert not mac_ws_task.cancelled()
+
+                # Windows desktop task, Windows WS reader, and pure voice WS reader ALL stay alive!
+                assert not win_ws_task.cancelled()
+                assert not win_desktop_task.cancelled()
+                assert not voice_ws_task.cancelled()
+
+                # Only Mac lease/approval revoked; Windows lease/approval preserved!
+                assert not confirmations.has_desktop_lease(sid_mac_lease)
+                assert confirmations.approval_status(mac_approval["approval_id"]) == "expired"
+                assert confirmations.has_desktop_lease(sid_win_lease)
+                assert confirmations.approval_status(win_approval["approval_id"]) == "pending"
+            finally:
+                for s in (s_win, s_mac, s_voice, s_http):
+                    s.active_task = None
+                    s.desktop_task = None
+                for t in (win_ws_task, win_desktop_task, voice_ws_task, mac_ws_task):
+                    t.cancel()
+                await asyncio.gather(
+                    win_ws_task, win_desktop_task, mac_ws_task, mac_desktop_task, voice_ws_task, mac_http_task,
+                    return_exceptions=True,
+                )
+
+    asyncio.run(_run())

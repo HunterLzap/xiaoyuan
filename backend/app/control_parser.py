@@ -61,7 +61,7 @@ _NON_CONTROL_INTENT_RE = re.compile(
     re.I,
 )
 _RESIDUAL_STRIP_RE = re.compile(
-    r"(?:小?(?:塔|太)[菲妃]|小?菲|taffy|"
+    r"(?:小[圆元源]|xiaoyuan|小?(?:塔|太)[菲妃]|小?菲|taffy|"
     r"说话速度|speech.?rate|音量|声音|语速|音调|音高|声调|pitch|volume|"
     r"设备|机器人|状态|亮度|"
     r"调到|调至|设成|设为|改成|调成|降到|升到|调高|调低|调大|调小|"

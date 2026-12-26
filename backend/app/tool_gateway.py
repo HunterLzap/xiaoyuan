@@ -14,7 +14,7 @@ from .audit_store import redact_value
 from .desktop_decider import has_floor_risk, has_hard_deny, is_fast_safe_desktop_action
 from .llm import ProviderError
 
-_WAKE_PREFIX_RE = re.compile(r"^(?:(?:小?(?:塔|太)[菲妃]|小?菲|taffy)[，,、\s]*)+", re.I)
+_WAKE_PREFIX_RE = re.compile(r"^(?:(?:小[圆元源]|xiaoyuan|小?(?:塔|太)[菲妃]|小?菲|taffy)[，,、\s]*)+", re.I)
 _CONFIRM_RE = re.compile(
     r"^(?:(?:好[的呀啦]|是的|可以|那)[，,、\s]*)?"
     r"(?:好[的呀啦]|是[的啊呀]|没错|确定|确认|允许|同意|批准|可以|没问题|执行|继续|就这么[办定]|"
@@ -222,8 +222,10 @@ class _SessionConfirmationState:
     denied_for_turn: UUID | None = None
     denied_tool: str = ""
     desktop_lease_until: float = 0.0
+    desktop_lease_node_id: str = ""
     steer_lease_until: float = 0.0
     sensitive_leases: dict[str, float] = field(default_factory=dict)
+    sensitive_lease_nodes: dict[str, str] = field(default_factory=dict)
 
 
 DESKTOP_LEASE_TOOLS = frozenset({"desktop_open", "desktop_gui_action", "desktop_set_clipboard"})
@@ -291,6 +293,7 @@ class SideEffectConfirmationStore:
                 and pending.tool_name in DESKTOP_LEASE_TOOLS
             ):
                 state.desktop_lease_until = monotonic() + DESKTOP_CONFIRM_WINDOW_SECONDS
+                state.desktop_lease_node_id = (pending.canonical_node_id or "").strip()
                 state.steer_lease_until = 0.0
             state.pending = None
             return
@@ -435,8 +438,10 @@ class SideEffectConfirmationStore:
                 action.execution_status = "not_run"
                 action.decision = "deny"
                 state.desktop_lease_until = 0.0
+                state.desktop_lease_node_id = ""
                 state.steer_lease_until = 0.0
                 state.sensitive_leases.clear()
+                state.sensitive_lease_nodes.clear()
                 if state.pending is action:
                     state.pending = None
                 return action, "rejected"
@@ -482,8 +487,10 @@ class SideEffectConfirmationStore:
                 now = monotonic()
                 if action.sensitive_tag:
                     state.sensitive_leases[action.sensitive_tag] = now + DESKTOP_CONFIRM_WINDOW_SECONDS
+                    state.sensitive_lease_nodes[action.sensitive_tag] = (action.canonical_node_id or "").strip()
                 else:
                     state.desktop_lease_until = now + DESKTOP_CONFIRM_WINDOW_SECONDS
+                    state.desktop_lease_node_id = (action.canonical_node_id or "").strip()
                     state.steer_lease_until = 0.0
             return action
 
@@ -551,7 +558,9 @@ class SideEffectConfirmationStore:
             return "continue"
         state.steer_lease_until = 0.0
         state.desktop_lease_until = 0.0
+        state.desktop_lease_node_id = ""
         state.sensitive_leases.clear()
+        state.sensitive_lease_nodes.clear()
         return "new"
 
     def discard_steer_lease(self, session_id: UUID) -> None:
@@ -584,8 +593,10 @@ class SideEffectConfirmationStore:
         if decision == "deny":
             action.status = "denied"
             state.desktop_lease_until = 0.0
+            state.desktop_lease_node_id = ""
             state.steer_lease_until = 0.0
             state.sensitive_leases.clear()
+            state.sensitive_lease_nodes.clear()
             if state.pending is action:
                 state.pending = None
         elif decision == "approve":
@@ -600,19 +611,61 @@ class SideEffectConfirmationStore:
             if action.sensitive_tag:
                 # Scoped exclusively to this sensitive app family (never unlocks other sensitive apps).
                 state.sensitive_leases[action.sensitive_tag] = now + DESKTOP_CONFIRM_WINDOW_SECONDS
+                state.sensitive_lease_nodes[action.sensitive_tag] = (action.canonical_node_id or "").strip()
             else:
                 state.desktop_lease_until = now + DESKTOP_CONFIRM_WINDOW_SECONDS
+                state.desktop_lease_node_id = (action.canonical_node_id or "").strip()
                 state.steer_lease_until = 0.0
         else:
             raise ProviderError(422, "invalid_decision", "仅支持 approve、approve_desktop_lease 或 deny。")
         return action.to_public()
 
+    def revoke_desktop_leases_for_node(self, node_id: str) -> None:
+        clean_node = (node_id or "").strip()
+        if not clean_node:
+            self.revoke_all_desktop_leases()
+            return
+        with self._lock:
+            for state in self._sessions.values():
+                if not state.desktop_lease_node_id or state.desktop_lease_node_id == clean_node:
+                    state.desktop_lease_until = 0.0
+                    state.desktop_lease_node_id = ""
+                    state.steer_lease_until = 0.0
+                for fam in list(state.sensitive_leases.keys()):
+                    fam_node = state.sensitive_lease_nodes.get(fam, "")
+                    if not fam_node or fam_node == clean_node:
+                        state.sensitive_leases.pop(fam, None)
+                        state.sensitive_lease_nodes.pop(fam, None)
+                if state.pending is not None and state.pending.tool_name.startswith("desktop_"):
+                    pnode = (state.pending.canonical_node_id or "").strip()
+                    if not pnode or pnode == clean_node:
+                        if state.pending.status == "pending":
+                            state.pending.status = "expired"
+                        state.pending = None
+                if state.confirmed_tool.startswith("desktop_"):
+                    cnode = (state.confirmed_node_id or "").strip()
+                    if not cnode or cnode == clean_node:
+                        state.confirmed_for_turn = None
+                        state.confirmed_tool = ""
+                        state.confirmed_digest = ""
+                        state.confirmed_summary = ""
+                        state.confirmed_arguments = {}
+                        state.confirmed_node_id = ""
+                        state.confirmed_generation = 0
+            for item in self._approvals.values():
+                if item.status == "pending" and item.tool_name.startswith("desktop_"):
+                    inode = (item.canonical_node_id or "").strip()
+                    if not inode or inode == clean_node:
+                        item.status = "expired"
+
     def revoke_all_desktop_leases(self) -> None:
         with self._lock:
             for state in self._sessions.values():
                 state.desktop_lease_until = 0.0
+                state.desktop_lease_node_id = ""
                 state.steer_lease_until = 0.0
                 state.sensitive_leases.clear()
+                state.sensitive_lease_nodes.clear()
                 if state.pending is not None and state.pending.tool_name.startswith("desktop_"):
                     if state.pending.status == "pending":
                         state.pending.status = "expired"

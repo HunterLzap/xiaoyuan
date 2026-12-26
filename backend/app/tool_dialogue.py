@@ -331,7 +331,9 @@ _PRE_EXECUTION_ERROR_CODES = frozenset({
 class TurnTools:
     def __init__(self, registry, audit, secrets, session_id, turn_id, source, question="",
                  current_registry=None, tool_gateway: ToolGateway | None = None,
-                 skill_store=None, memory_store=None):
+                 skill_store=None, memory_store=None,
+                 on_desktop_node: Callable[[str], None] | None = None,
+                 desktop_hub: Any = None):
         self.registry, self.audit = registry, audit
         self.current_registry: Callable[[], ToolRegistry | None] | None = current_registry
         self.secrets = secrets
@@ -342,6 +344,8 @@ class TurnTools:
         self.tool_gateway = tool_gateway
         self.skill_store = skill_store
         self.memory_store = memory_store
+        self.on_desktop_node = on_desktop_node
+        self.desktop_hub = desktop_hub
         self.calls, self.snapshots, self.parse_errors = [], [], []
         self.outputs = {}
         self.pending_approval: dict | None = None
@@ -497,6 +501,19 @@ class TurnTools:
         self.outputs[call_id] = redacted
         return redacted
 
+    def _record_desktop_node(self, name: str, raw_node: Any = None, *, resolve: bool = False) -> None:
+        if self.on_desktop_node is None or name not in DESKTOP_TOOL_NAMES or name == "desktop_list_nodes":
+            return
+        resolved = str(raw_node or "").strip()
+        if resolve and self.desktop_hub is not None and callable(getattr(self.desktop_hub, "resolve_node", None)):
+            with suppress(Exception):
+                conn = self.desktop_hub.resolve_node(resolved or None)
+                if conn is not None and getattr(conn, "node_id", None):
+                    resolved = str(conn.node_id).strip()
+        if resolved:
+            with suppress(Exception):
+                self.on_desktop_node(resolved)
+
     async def execute(self, name, arguments, call_id):
         if call_id in self.outputs:
             return self.outputs[call_id]
@@ -537,6 +554,7 @@ class TurnTools:
                         "detail": call["detail"],
                     })
             self.authorize_control(name, args)
+            self._record_desktop_node(name, args.get("node_id"), resolve=True)
             target_norm = str(args.get("target") or "").strip().lower() if name == "desktop_open" else ""
             node_norm = str(args.get("node_id") or "").strip().lower() if name == "desktop_open" else ""
             desktop_mode = None
@@ -593,6 +611,8 @@ class TurnTools:
                 self.pending_vision_images.append(vision_frame)
             call["status"] = "ok"
             call["execution_status"] = "completed"
+            if isinstance(result, dict):
+                self._record_desktop_node(name, result.get("node_id"))
             output = result
         except SideEffectConfirmationRequired as error:
             call["status"] = "blocked"

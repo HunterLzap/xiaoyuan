@@ -165,11 +165,11 @@
     }
   }
   function setUserTranscript(text) {
-    if (typeof capsuleHydrateHistory === "function") capsuleHydrateHistory();
     const line = el("voice-current-user");
     const changed = line.hidden || line.textContent !== text;
     line.textContent = text;
     line.hidden = false;
+    if (typeof capsuleHydrateHistory === "function") capsuleHydrateHistory();
     if (changed && text) {
       triggerBubblePop(line);
       transcriptAutoFollow = true;
@@ -361,9 +361,16 @@
     clearReply();
     setStopActive(false);
     setOrbState("idle");
+    const assistantLine = el("voice-current-assistant");
+    if (assistantLine && !assistantLine.hidden && /^(正在思考…|正在播放回答…)$/.test(assistantLine.textContent.trim())) {
+      assistantLine.hidden = true;
+      assistantLine.textContent = "";
+      assistantLine.classList.remove("bubble-pop");
+    }
     if (voiceMode) {
       const stageText = el("voice-stage")?.textContent || "";
-      if (/连接|准备麦克风|正在听|已静音|思考/.test(stageText)) {
+      if (/^(正在|准备|已静音|点击开始|思考)/.test(stageText)
+          || /连接|准备麦克风|正在听|已静音|思考|回答|检索|处理|打开|观察|操作|执行|检查|搜索|识别|合成|续接/.test(stageText)) {
         setStage("点击开始对话");
       }
     }
@@ -500,7 +507,48 @@
     const sid = window.atoms3rVoiceMessages.sessionId();
     if (sid) url.searchParams.set("session",sid);
     let ws,source,mic,analyser,receivedDone = false,reply = "",ready = false,wasInterrupted = false,rotating = false;
+    let responseTimer = null, desktopToolActive = false;
+    const clearResponseTimer = () => {
+      if (responseTimer) {
+        clearTimeout(responseTimer);
+        responseTimer = null;
+      }
+    };
+    const clearStaleThinkingBubble = () => {
+      const assistantLine = el("voice-current-assistant");
+      if (assistantLine && !assistantLine.hidden && /^(正在思考…|正在播放回答…)$/.test(assistantLine.textContent.trim())) {
+        assistantLine.hidden = true;
+        assistantLine.textContent = "";
+        assistantLine.classList.remove("bubble-pop");
+      }
+    };
+    const armResponseTimer = (ms = 25000) => {
+      clearResponseTimer();
+      responseTimer = setTimeout(() => {
+        responseTimer = null;
+        if (id !== generation || receivedDone || sources.size > 0) return;
+        const pendingArticle = progress?.article;
+        if (pendingArticle && !progress.receivedText) {
+          window.atoms3rVoiceMessages.updateAssistant(pendingArticle, "未收到回复，请重新说话。");
+          pendingArticle.querySelector(".voice-inline-stop")?.remove();
+        }
+        progress = null;
+        setStopActive(false);
+        desktopToolActive = false;
+        const assistantLine = el("voice-current-assistant");
+        if (assistantLine && !assistantLine.hidden && /^正在/.test(assistantLine.textContent.trim())) {
+          assistantLine.textContent = "未收到回复，请重新说话。";
+        }
+        if (ready && recording && ws?.readyState === WebSocket.OPEN) {
+          setOrbState("listening");
+          setStage(muted ? "已静音" : "未收到回复，正在听…");
+        } else {
+          fail(new Error("响应超时，连接已断开，请重新开始录音。"), id);
+        }
+      }, ms);
+    };
     const closeCapture = () => {
+      clearResponseTimer();
       stream.getTracks().forEach(track => track.stop());
       source?.disconnect(); mic?.disconnect(); analyser?.disconnect();
       if (micAnalyser === analyser) micAnalyser = null;
@@ -535,17 +583,22 @@
         let msg;
         try { msg = JSON.parse(raw); } catch { return; }
         const {type,data} = msg;
-        if (type === "error") {fail(new Error(data),id); return;}
+        if (type === "error") {clearResponseTimer(); fail(new Error(data),id); return;}
         if (type === "interrupt") {
+          clearResponseTimer();
+          desktopToolActive = false;
           const hadAudio = sources.size > 0;
           stopPlayback();
           if (hadAudio) wasInterrupted = true;
           setStopActive(false);
+          clearStaleThinkingBubble();
           setOrbState(ready && recording ? "listening" : "idle");
           setStage(ready && recording ? (muted ? "已静音" : "已打断，正在听…") : "已打断");
           return;
         }
         if (type === "notice") {
+          clearResponseTimer();
+          desktopToolActive = false;
           const hadAudio = sources.size > 0;
           stopPlayback();
           if (hadAudio) wasInterrupted = true;
@@ -557,6 +610,8 @@
               window.atoms3rVoiceMessages.updateAssistant(progress.article, text);
               follow();
             }
+          } else {
+            clearStaleThinkingBubble();
           }
           setStopActive(false);
           setOrbState(ready && recording ? "listening" : "idle");
@@ -565,15 +620,39 @@
         if (type === "activity") {
           const act = data?.state;
           if (!sources.size) {
-            if (act === "searching") { setOrbState("thinking"); setStage("正在检索或处理…"); }
-            else if (act === "thinking") { setOrbState("thinking"); setStage("正在思考…"); }
-            else if (act === "listening") { setOrbState("listening"); setStage(muted ? "已静音" : "正在听…"); }
-            else if (act === "cancel") { setOrbState(ready && recording ? "listening" : "idle"); setStage("已取消"); }
-            else if (act === "error") { setOrbState("error"); }
+            if (act === "searching") {
+              setOrbState("thinking");
+              setStage("正在检索或处理…");
+              armResponseTimer(desktopToolActive ? 90000 : 35000);
+            } else if (act === "thinking") {
+              setOrbState("thinking");
+              setStage("正在思考…");
+              armResponseTimer(desktopToolActive ? 90000 : 25000);
+            } else if (act === "listening") {
+              clearResponseTimer();
+              desktopToolActive = false;
+              setStopActive(false);
+              clearStaleThinkingBubble();
+              setOrbState("listening");
+              setStage(muted ? "已静音" : "正在听…");
+            } else if (act === "cancel") {
+              clearResponseTimer();
+              desktopToolActive = false;
+              setStopActive(false);
+              clearStaleThinkingBubble();
+              setOrbState(ready && recording ? "listening" : "idle");
+              setStage("已取消");
+            } else if (act === "error") {
+              clearResponseTimer();
+              desktopToolActive = false;
+              setStopActive(false);
+              setOrbState("error");
+            }
           }
           return;
         }
         if (type === "rotate_session") {
+          clearResponseTimer();
           rotating = true;
           if (!sources.size) {
             setOrbState("listening");
@@ -582,15 +661,19 @@
           return;
         }
         if (type === "upstream_closed") {
+          clearResponseTimer();
           fail(new Error("实时语音连接已断开，请重新开始录音。"), id);
           return;
         }
         if (type === "idle") {
+          clearResponseTimer();
           if (sources.size || wasInterrupted) reportPlayback("interrupted");
           wasInterrupted = false;
           cancelTurn(); setStage("对话已结束"); return;
         }
         if (type === "next") {
+          clearResponseTimer();
+          desktopToolActive = false;
           if (sources.size || wasInterrupted) reportPlayback("interrupted");
           wasInterrupted = false;
           stopPlayback(); serverTurn = data; playbackReported = false; reply = "";
@@ -604,11 +687,14 @@
         } else if (type === "thinking") {
           if (!ready) setRecordActive(false);
           setStopActive(true); setOrbState("thinking"); setStage("正在回答…");
+          armResponseTimer(desktopToolActive ? 90000 : 25000);
         } else if (type === "user") {
           createVoiceMessage(data); window.atoms3rVoiceMessages.bindSession(serverTurn);
           if (reply) updateAssistant(reply);
+          else armResponseTimer(desktopToolActive ? 90000 : 25000);
         } else if (type === "text") {
           reply = data; setAssistantTranscript(data); if (progress) updateAssistant(data);
+          armResponseTimer(desktopToolActive ? 90000 : 45000);
         } else if (type === "tool") {
           if (data?.phase === "start") {
             const labels = {
@@ -624,8 +710,10 @@
             const base = labels[data.tool_name] || "正在处理";
             const line = `${base}${data.detail ? `：${data.detail}` : ""}…`;
             if (typeof data.tool_name === "string" && data.tool_name.startsWith("desktop_")) {
+              desktopToolActive = true;
               window.dispatchEvent(new CustomEvent("atoms3r:capsule-tool", { detail: { tool_name: data.tool_name, line } }));
             }
+            armResponseTimer(desktopToolActive ? 90000 : 35000);
             setOrbState("thinking");
             setStage(line);
             if (progress && !progress.receivedText) {
@@ -635,9 +723,12 @@
             }
           }
         } else if (type === "audio") {
+          clearResponseTimer();
           wasInterrupted = false;
           enqueuePacket(data,id);
         } else if (type === "done") {
+          clearResponseTimer();
+          desktopToolActive = false;
           receivedDone = true; streamDone = true;
           if (progress) updateAssistant(data.reply);
           window.atoms3rVoiceMessages.completed(data,progress?.article);
@@ -1200,8 +1291,12 @@
             if (sdHistory.children.length === 0) {
               const curUser = (!el("voice-current-user").hidden && el("voice-current-user").textContent.trim()) || "";
               const curAsst = (!el("voice-current-assistant").hidden && el("voice-current-assistant").textContent.trim()) || "";
+              const isPlaceholder = (text) => text === "正在思考…" || text === "正在播放回答…";
               let endIdx = items.length;
-              if (endIdx > 0 && curAsst && items[endIdx - 1].role === "assistant" && items[endIdx - 1].content === curAsst) {
+              while (endIdx > 0 && items[endIdx - 1].role === "assistant" && (
+                (curAsst && items[endIdx - 1].content === curAsst)
+                || isPlaceholder(items[endIdx - 1].content)
+              )) {
                 endIdx -= 1;
               }
               if (endIdx > 0 && curUser && items[endIdx - 1].role === "user" && items[endIdx - 1].content === curUser) {

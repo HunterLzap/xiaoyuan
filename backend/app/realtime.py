@@ -52,7 +52,7 @@ _ACK_TRIGGER_TOOLS = frozenset({
     "desktop_open", "desktop_gui_action", "desktop_run_command",
 })
 
-_WAKE_PREFIX = re.compile(r"^(?:(?:小?(?:塔|太)[菲妃]|小?菲|taffy)[，,、\s]*)+", re.I)
+_WAKE_PREFIX = re.compile(r"^(?:(?:小[圆元源]|xiaoyuan|小?(?:塔|太)[菲妃]|小?菲|taffy)[，,、\s]*)+", re.I)
 _TRAILING_PUNCT = re.compile(r"[。！!？?~～，,、.\s]+$")
 _POLITE_PREFIX = re.compile(r"^(?:(?:好[的啦呀了]?|行[的啦呀了]?|先去?|请|你|那|快去?|赶紧|麻烦|可以了?)[，,、\s]*)+")
 _POLITE_SUFFIX = re.compile(r"(?:[吧啦呀啊哦嘛了]|一下|好了|行吗|好吗)+$")
@@ -819,6 +819,18 @@ class RealtimeTurn:
                 confirmations.discard_steer_lease(self.sid)
 
         self.user = transcript
+        if (
+            not transcript.strip()
+            and self.continuous
+            and not self.response_done
+            and not self.reply.strip()
+            and not self.active_response
+            and not getattr(self, "_delegating_desktop", False)
+        ):
+            logger.info("realtime_empty_transcript_ignored turn_id=%s", self.turn_id)
+            self.begun = False
+            await self.emit("activity", {"state": "listening", "turn_id": str(self.turn_id)})
+            return "continue"
         self.transcription_done = True
         self.tool_context.question = self.user
         self.tool_context.begin_order_turn(self.user, self.session.history)
@@ -1184,9 +1196,11 @@ class RealtimeTurn:
         self._delegated_cancelled_response = False
         self._delegating_desktop = True
         self.session.desktop_active = True
+        self.session.desktop_node_id = None
         self.tool_task = asyncio.create_task(
             self._run_desktop_planner_turn(planner_question, self.turn_id)
         )
+        self.session.desktop_task = self.tool_task
 
     async def _push_tool_ack_if_ready(self, turn_id: UUID) -> None:
         if (self.turn_id == turn_id and self.config.rt_provider == "bailian"
@@ -1352,8 +1366,26 @@ class RealtimeTurn:
                 if self.source == "device_voice":
                     activity = "clarification" if self.tool_context.pending_approval else "success"
                     await self.emit("activity", {"state": activity, "turn_id": str(turn_id)})
-        except asyncio.CancelledError:
-            raise
+        except asyncio.CancelledError as exc:
+            if self.turn_id == turn_id and exc.args == ("desktop_mode_off",):
+                cur = asyncio.current_task()
+                if cur is not None and hasattr(cur, "uncancel"):
+                    cur.uncancel()
+                self.control_failure = "desktop_control_off"
+                has_uncertain = any(
+                    isinstance(c, dict) and c.get("execution_status") == "uncertain_outcome"
+                    for c in getattr(self.tool_context, "calls", ())
+                )
+                honest = (
+                    "电脑操控已关闭，部分在途操作结果未知，请先查看当前屏幕。"
+                    if has_uncertain
+                    else "电脑操控已关闭，当前桌面任务已停止。"
+                )
+                if self.source == "device_voice":
+                    with suppress(Exception):
+                        await self.emit("activity", {"state": "cancel", "turn_id": str(turn_id)})
+            else:
+                raise
         except ProviderError as error:
             if self.turn_id != turn_id:
                 return
@@ -1377,6 +1409,9 @@ class RealtimeTurn:
             if self.turn_id == turn_id:
                 self._delegating_desktop = False
                 self.session.desktop_active = False
+                self.session.desktop_node_id = None
+                if getattr(self.session, "desktop_task", None) is asyncio.current_task():
+                    self.session.desktop_task = None
             if turn_planner is not None:
                 if should_close_planner and hasattr(turn_planner, "close"):
                     with suppress(Exception):
