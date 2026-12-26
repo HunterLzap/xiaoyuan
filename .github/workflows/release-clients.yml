@@ -115,8 +115,7 @@ jobs:
         shell: bash
         run: |
           python desktop_node/build_tray.py --version "${{ steps.meta.outputs.version }}" --out-dir dist_release
-      - name: Retain artifact (dry-run mode)
-        if: github.event_name == 'workflow_dispatch' && inputs.upload == false
+      - name: Retain artifact
         uses: actions/upload-artifact@v4
         with:
           name: xiaoyuan-${{ steps.meta.outputs.version }}-windows-x64

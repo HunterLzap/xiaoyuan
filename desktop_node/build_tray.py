@@ -36,6 +36,17 @@ def _prebuild_macos_voice_capsule(build_dir: Path) -> Path:
     return compile_macos_voice_capsule_binary(out_bin, target=MACOS_UITREE_TARGET)
 
 
+def _prebuild_windows_voice_capsule(build_dir: Path) -> Path:
+    """Pre-compile the Windows WinForms+WebView2 voice capsule folder for bundling into XiaoyuanTray.exe."""
+    if str(ROOT) not in sys.path:
+        sys.path.insert(0, str(ROOT))
+    from desktop_node.voice_capsule import compile_windows_voice_capsule_binary
+
+    out_dir = build_dir / "prebuilt" / "win_capsule"
+    compile_windows_voice_capsule_binary(out_dir)
+    return out_dir
+
+
 def _zip_directory(src_dir: Path, zip_path: Path) -> None:
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         for item in sorted(src_dir.rglob("*")):
@@ -105,8 +116,15 @@ def main(argv: list[str] | None = None) -> int:
         if icon.is_file():
             cmd.extend(["--icon", str(icon)])
     elif sys_name == "windows":
+        win_capsule_dir = _prebuild_windows_voice_capsule(build_dir)
         icon = ASSETS_DIR / "icon.ico"
-        cmd.extend(["--onefile", "--name", "XiaoyuanTray"])
+        cmd.extend([
+            "--onefile",
+            "--name",
+            "XiaoyuanTray",
+            "--add-data",
+            f"{win_capsule_dir}{data_sep}desktop_node/bin/win_capsule",
+        ])
         if icon.is_file():
             cmd.extend(["--icon", str(icon)])
     else:

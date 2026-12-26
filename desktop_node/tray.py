@@ -622,6 +622,71 @@ def _show_macos_alert(title: str, message: str, *, confirm_button: str = "", can
     return False
 
 
+def inspect_windows_permissions() -> dict[str, Any]:
+    """Inspect Windows microphone privacy toggle and Edge WebView2 runtime availability."""
+    if os.environ.get("PYTEST_CURRENT_TEST") or platform.system().lower() != "windows":
+        return {"microphone": "authorized", "webview2": True, "missing": []}
+    mic_status = "authorized"
+    webview2_ok = False
+    try:
+        import winreg as _winreg
+
+        winreg: Any = _winreg
+        for subkey in (
+            r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone",
+            r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone\NonPackaged",
+        ):
+            try:
+                with winreg.OpenKey(winreg.HKEY_CURRENT_USER, subkey, 0, winreg.KEY_READ) as key:
+                    val, _ = winreg.QueryValueEx(key, "Value")
+                    if str(val).strip().lower() == "deny":
+                        mic_status = "denied"
+                        break
+            except OSError:
+                continue
+
+        wv2_guid = "{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"
+        for hive, path in (
+            (winreg.HKEY_LOCAL_MACHINE, rf"SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{wv2_guid}"),
+            (winreg.HKEY_LOCAL_MACHINE, rf"SOFTWARE\Microsoft\EdgeUpdate\Clients\{wv2_guid}"),
+            (winreg.HKEY_CURRENT_USER, rf"Software\Microsoft\EdgeUpdate\Clients\{wv2_guid}"),
+        ):
+            try:
+                with winreg.OpenKey(hive, path, 0, winreg.KEY_READ) as key:
+                    pv, _ = winreg.QueryValueEx(key, "pv")
+                    if str(pv).strip() and str(pv).strip() != "0.0.0.0":
+                        webview2_ok = True
+                        break
+            except OSError:
+                continue
+    except Exception:
+        webview2_ok = True
+
+    missing: list[str] = []
+    if mic_status == "denied":
+        missing.append("microphone")
+    if not webview2_ok:
+        missing.append("webview2")
+    return {"microphone": mic_status, "webview2": webview2_ok, "missing": missing}
+
+
+def _show_windows_alert(title: str, message: str, *, ask_confirm: bool = False) -> bool:
+    """Display a native Win32 MessageBoxW dialog; returns True if Yes/OK clicked."""
+    if os.environ.get("PYTEST_CURRENT_TEST") or platform.system().lower() != "windows":
+        return False
+    try:
+        import ctypes
+
+        windll: Any = getattr(ctypes, "windll", None)
+        if windll is None:
+            return False
+        flags = (0x00000004 | 0x00000030) if ask_confirm else (0x00000000 | 0x00000040)
+        res = int(windll.user32.MessageBoxW(0, str(message), str(title), flags))
+        return res == 6 if ask_confirm else True
+    except Exception:
+        return False
+
+
 class TrayCompanion:
     """Runs DesktopNodeController in a background thread controlled by a minimal tray menu."""
 
@@ -639,7 +704,10 @@ class TrayCompanion:
         self._notify_next_result: bool = False
         self._missing_permissions: list[str] = []
         self._perm_check_lock = threading.Lock()
-        self._voice_capsule = VoiceCapsuleController(on_exit=self._on_voice_capsule_exit)
+        self._voice_capsule = VoiceCapsuleController(
+            on_exit=self._on_voice_capsule_exit,
+            on_fallback=lambda _url: open_voice_app_window(self._cfg.get("web_url") or DEFAULT_WEB_URL),
+        )
 
     def _on_voice_capsule_exit(self) -> None:
         with self._lock:
@@ -781,7 +849,7 @@ class TrayCompanion:
             url = self._cfg.get("web_url") or DEFAULT_WEB_URL
             token = str(self._cfg.get("token") or "").strip()
             ctrl = self._controller
-        if platform.system().lower() == "darwin":
+        if platform.system().lower() in {"darwin", "windows"}:
             if self._voice_capsule.is_running():
                 self._voice_capsule.stop()
                 if ctrl is not None:
@@ -830,14 +898,48 @@ class TrayCompanion:
         self._refresh_menu()
 
     def check_permissions(self, *_args, interactive: bool = True) -> None:
-        """Inspect macOS permissions and guide the user directly to the missing System Settings pane."""
-        if platform.system().lower() != "darwin" or os.environ.get("PYTEST_CURRENT_TEST"):
+        """Inspect OS permissions/readiness and guide the user directly to the missing Settings pane."""
+        sys_name = platform.system().lower()
+        if sys_name not in {"darwin", "windows"} or os.environ.get("PYTEST_CURRENT_TEST"):
             return
 
         def _worker() -> None:
             if not self._perm_check_lock.acquire(blocking=False):
                 return
             try:
+                if sys_name == "windows":
+                    info = inspect_windows_permissions()
+                    missing = list(info.get("missing") or [])
+                    with self._lock:
+                        self._missing_permissions = missing
+                    self._refresh_menu()
+                    if not missing:
+                        if interactive:
+                            _show_windows_alert(
+                                "小圆桌面助手 · 权限检查",
+                                "全部权限与运行环境已就绪（麦克风隐私、WebView2 悬浮胶囊）。",
+                            )
+                        return
+                    lines = []
+                    if "microphone" in missing:
+                        lines.append("• 麦克风权限（系统隐私设置中未允许桌面应用访问麦克风）")
+                    if "webview2" in missing:
+                        lines.append("• Microsoft Edge WebView2 运行时（缺少时悬浮胶囊将自动降级为浏览器小窗）")
+                    msg = (
+                        "检测到以下项目未就绪：\n"
+                        + "\n".join(lines)
+                        + ("\n\n是否立即打开 Windows 麦克风隐私设置？" if "microphone" in missing else "")
+                    )
+                    if "microphone" in missing:
+                        if _show_windows_alert("小圆桌面助手 · 权限检查", msg, ask_confirm=True):
+                            try:
+                                os.startfile("ms-settings:privacy-microphone")  # type: ignore[attr-defined]
+                            except OSError:
+                                webbrowser.open("ms-settings:privacy-microphone")
+                    elif interactive:
+                        _show_windows_alert("小圆桌面助手 · 权限检查", msg, ask_confirm=False)
+                    return
+
                 from desktop_node.platform_macos import MacOSDesktopAdapter
 
                 info = inspect_macos_permissions()
@@ -966,7 +1068,7 @@ class TrayCompanion:
                 checked=lambda _item: self._allow_shell_enabled(),
             ),
         ]
-        if platform.system().lower() == "darwin":
+        if platform.system().lower() in {"darwin", "windows"}:
             settings_items.append(
                 pystray.MenuItem("检查系统权限...", lambda *_a: self.check_permissions(interactive=True))
             )
@@ -1018,7 +1120,7 @@ class TrayCompanion:
 
             self._dispatch_ui(_activate_on_main)
             self.start_node()
-            if platform.system().lower() == "darwin" and not os.environ.get("PYTEST_CURRENT_TEST"):
+            if platform.system().lower() in {"darwin", "windows"} and not os.environ.get("PYTEST_CURRENT_TEST"):
                 threading.Timer(1.8, lambda: self.check_permissions(interactive=False)).start()
 
         try:

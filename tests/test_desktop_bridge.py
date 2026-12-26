@@ -4227,6 +4227,13 @@ def test_tray_voice_app_window_launch_and_fallback(monkeypatch):
     assert tray.open_voice_app_window("https://ryan406.online/xiaoyuan/") is False
     assert fallback_urls == ["https://ryan406.online/xiaoyuan/?mode=voice&mini=1&autostart=1"]
 
+    # Windows native voice capsule lookup & controller dispatch mirrors macOS.
+    from desktop_node import voice_capsule
+
+    assert "DwmExtendFrameIntoClientArea" in voice_capsule.WINDOWS_CSHARP_VOICE_CAPSULE_SOURCE
+    assert "xiaoyuanCapsule" in voice_capsule.WINDOWS_CSHARP_VOICE_CAPSULE_SOURCE
+    assert "ms-settings:privacy-microphone" in voice_capsule.WINDOWS_CSHARP_VOICE_CAPSULE_SOURCE
+
 
 def test_voice_spoken_allow_executes_preconfirmed_desktop_step_without_digest_mismatch():
     """Spoken '允许'/'允许本次' must match confirmed_digest and execute on the original bound node."""
